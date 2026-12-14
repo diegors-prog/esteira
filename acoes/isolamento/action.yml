@@ -1,0 +1,113 @@
+name: Isolamento da esteira
+description: >-
+  Prepara o isolamento dos comandos do Claude (bubblewrap), tira do git as âncoras que o isolamento cria e copia o
+  gancho de envio do núcleo para fora do workspace. Nunca falha o passo: devolve pronto=true, ou pronto=false com o
+  motivo, e quem chama decide.
+
+inputs:
+  bwrap:
+    description: >-
+      obrigatorio: sem o bubblewrap funcionando no runner, pronto=false (as obras rodam aqui o código dos testes que o
+      Claude escreve). nao: não instala nada (a triagem não roda comandos).
+    required: true
+  gancho:
+    description: >-
+      sim: copia $NUCLEO/scripts/enviar-obra.mjs para $RUNNER_TEMP/esteira-gancho/, pasta que o isolamento esconde do
+      código dos testes. Precisa do acoes/localizar antes. nao: não copia.
+    required: true
+  trailer:
+    description: >-
+      Trailer que o hook commit-msg acrescenta a todo commit da sessão, no formato "Chave: valor" (corrigir-ci).
+      Vazio: sem hook.
+    required: false
+    default: ''
+
+outputs:
+  pronto:
+    description: "'true' quando tudo ficou pronto"
+    value: ${{ steps.isolamento.outputs.pronto }}
+  motivo:
+    description: Frase curta com o motivo, quando pronto não é 'true'
+    value: ${{ steps.isolamento.outputs.motivo }}
+
+runs:
+  using: composite
+  steps:
+    - name: Prepara o isolamento
+      id: isolamento
+      shell: bash
+      env:
+        BWRAP: ${{ inputs.bwrap }}
+        GANCHO: ${{ inputs.gancho }}
+        TRAILER: ${{ inputs.trailer }}
+      run: |
+        set -u
+        falha() {
+          echo "pronto=false" >> "$GITHUB_OUTPUT"
+          echo "motivo=$1" >> "$GITHUB_OUTPUT"
+          echo "::warning::$1"
+          exit 0
+        }
+
+        case "$BWRAP" in obrigatorio | nao) ;; *) falha "entrada bwrap inválida (use obrigatorio ou nao)" ;; esac
+        case "$GANCHO" in sim | nao) ;; *) falha "entrada gancho inválida (use sim ou nao)" ;; esac
+        if [ -n "$TRAILER" ] && ! printf '%s' "$TRAILER" | grep -qxE '[A-Z][A-Za-z-]{0,40}: [a-z0-9-]{1,40}'; then
+          falha "entrada trailer inválida (use Chave: valor)"
+        fi
+
+        if [ "$BWRAP" = obrigatorio ]; then
+          if command -v apt-get >/dev/null && command -v sudo >/dev/null; then
+            for i in 1 2 3; do
+              sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap socat && break
+              echo "apt-get: a tentativa $i falhou, tentando de novo"
+              sleep 5
+            done
+          fi
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && command -v sudo >/dev/null; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null || true
+          fi
+          # Obrigatório: nas obras, o Claude roda aqui o código dos testes que escreve. Sem isolamento, não roda.
+          if ! command -v bwrap >/dev/null || ! bwrap --ro-bind / / --unshare-pid true; then
+            falha "o isolamento dos comandos do Claude (bubblewrap) não ficou pronto no runner; tente de novo"
+          fi
+          echo "isolamento pronto: $(bwrap --version)"
+        fi
+
+        # O isolamento do Claude Code cria arquivos vazios na raiz (.bashrc, .gitconfig, .mcp.json, .vscode...) para
+        # proteger esses caminhos contra escrita; só aparecem dentro dele. Vão para o exclude, senão o git status do
+        # Claude os lista e um git add amplo os levaria ao PR. Só os que não existem no checkout: num repositório com
+        # uma pasta scripts/ de verdade, excluir /scripts esconderia do git os arquivos novos dela.
+        # A pasta de contexto da esteira (.esteira/saida/) também nunca vai para o PR.
+        if [ -d .git/info ]; then
+          for ancora in /.bash_profile /.bashrc /.gitconfig /.idea /.mcp.json /.profile /.ripgreprc /.vscode /.zprofile /.zshrc /scripts; do
+            if [ ! -e ".$ancora" ] && [ ! -L ".$ancora" ]; then
+              printf '%s\n' "$ancora" >> .git/info/exclude
+            fi
+          done
+          printf '%s\n' /.esteira/saida/ >> .git/info/exclude
+        fi
+
+        if [ "$GANCHO" = sim ]; then
+          origem="${NUCLEO:-}/scripts/enviar-obra.mjs"
+          if [ -z "${NUCLEO:-}" ] || [ ! -f "$origem" ]; then
+            falha "o gancho de envio do núcleo não foi achado (o acoes/localizar rodou antes?)"
+          fi
+          destino="$RUNNER_TEMP/esteira-gancho"
+          if ! { mkdir -p "$destino" && chmod 700 "$destino" && cp "$origem" "$destino/enviar-obra.mjs"; }; then
+            falha "não consegui copiar o gancho de envio para fora do workspace"
+          fi
+        fi
+
+        # O hook commit-msg acrescenta o trailer a todo commit da sessão. No isolamento, .git/hooks fica só de leitura
+        # para o Claude e para o código dos testes.
+        if [ -n "$TRAILER" ]; then
+          if [ ! -d .git/hooks ]; then
+            falha "não há .git/hooks para o hook do trailer"
+          fi
+          {
+            echo '#!/bin/sh'
+            echo "exec git interpret-trailers --in-place --if-exists doNothing --trailer '$TRAILER' \"\$1\""
+          } > .git/hooks/commit-msg && chmod 755 .git/hooks/commit-msg || falha "não consegui instalar o hook do trailer"
+        fi
+
+        echo "pronto=true" >> "$GITHUB_OUTPUT"

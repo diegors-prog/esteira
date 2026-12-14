@@ -1,0 +1,108 @@
+name: CI
+
+# CI do núcleo. Os três jobs são checks exigidos pelo ruleset da main (testes, actionlint, isolamento).
+# Roda no push de main, feature/**, fix/** e dependabot/**: o PR mostra os checks do push do mesmo commit, e a branch
+# tem resultado antes de o PR existir. Branch fora desses padrões não tem CI, e o ruleset barra o merge dela.
+on:
+  push:
+    branches:
+      - main
+      - "feature/**"
+      - "fix/**"
+      - "dependabot/**"
+  workflow_dispatch:
+
+# Um push novo na mesma ref cancela o run antigo: só o último commit importa.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Baixa o código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instala o Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      # Zero dependências: só node:test. O relatório JUnit vira anotações no passo seguinte.
+      - name: Testes
+        run: >-
+          node --test
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/testes.xml"
+          "scripts/test/**/*.test.mjs"
+
+      # O log do Actions só abre com login; as anotações aparecem para qualquer um (e pela API, sem token).
+      - name: Falhas dos testes como anotações
+        if: failure()
+        run: node scripts/ferramentas/anotar-junit.mjs "$RUNNER_TEMP/testes.xml"
+
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Baixa o código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Imagem oficial do actionlint fixada pelo digest (1.7.12): a tag do Docker pode ser movida, o digest não.
+      # Lê .github/workflows/ e .github/actionlint.yaml.
+      - name: Confere os workflows
+        uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # 1.7.12
+        with:
+          args: -color
+
+  # Prova, a cada push, que o runner aceita o isolamento obrigatório das obras, com a mesma action que os
+  # workflows reutilizáveis usam. É o único `uses: ./` do núcleo: este workflow não é reutilizável, então ./
+  # é sempre este repositório.
+  isolamento:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Baixa o código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepara o isolamento
+        id: isolamento
+        uses: ./acoes/isolamento
+        with:
+          bwrap: obrigatorio
+          gancho: nao
+
+      - name: Confere que ficou pronto
+        env:
+          PRONTO: ${{ steps.isolamento.outputs.pronto }}
+          MOTIVO: ${{ steps.isolamento.outputs.motivo }}
+        run: |
+          if [ "$PRONTO" != true ]; then
+            echo "::error::o isolamento não ficou pronto: ${MOTIVO:-sem motivo}"
+            exit 1
+          fi
+          # As âncoras do isolamento vão para o exclude do git, e a pasta scripts/ real deste repositório não.
+          grep -qxF /.mcp.json .git/info/exclude
+          grep -qxF /.esteira/saida/ .git/info/exclude
+          if grep -qxF /scripts .git/info/exclude; then
+            echo "::error::/scripts foi para o exclude, mas existe no checkout"
+            exit 1
+          fi
+          echo "isolamento pronto"
