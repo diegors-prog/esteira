@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {
   chaveDoJob,
   chaveDoTopo,
+  corposRun,
   existe,
   jobs,
   ler,
@@ -80,7 +81,11 @@ describe('workflows do núcleo', () => {
         for (const m of texto.matchAll(/node "\$NUCLEO\/scripts\/([a-z-]+\.mjs)"/g)) {
           assert.ok(existe(`scripts/${m[1]}`), m[1]);
         }
-        assert.doesNotMatch(texto, /node (?!"\$NUCLEO\/scripts\/)/, 'script fora do $NUCLEO/scripts');
+        for (const { corpo, numero } of corposRun(texto)) {
+          for (const m of corpo.matchAll(/(?:^|[;&|(])\s*node\s+(\S+)/gm)) {
+            assert.match(m[1], /^"\$NUCLEO\/scripts\/[a-z-]+\.mjs"$/, `${arquivo}:${numero}: script fora do $NUCLEO/scripts`);
+          }
+        }
       });
 
       it('setup-node sem cache de gerenciador de pacotes', () => {

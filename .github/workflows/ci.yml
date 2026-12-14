@@ -61,12 +61,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # Cada erro do actionlint vira anotação no check, que se lê sem login (o log do Actions exige login).
+      - name: Liga as anotações do actionlint
+        run: echo "::add-matcher::.github/actionlint-matcher.json"
+
       # Imagem oficial do actionlint fixada pelo digest (1.7.12): a tag do Docker pode ser movida, o digest não.
       # Lê .github/workflows/ e .github/actionlint.yaml.
       - name: Confere os workflows
         uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # 1.7.12
         with:
-          args: -color
+          args: -no-color
 
   # Prova, a cada push, que o runner aceita o isolamento obrigatório das obras, com a mesma action que os
   # workflows reutilizáveis usam. É o único `uses: ./` do núcleo: este workflow não é reutilizável, então ./

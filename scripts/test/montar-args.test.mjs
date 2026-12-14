@@ -18,7 +18,7 @@ const BASE = Object.freeze({
 function opcoes(claudeArgs) {
   const mapa = new Map();
   for (const linha of claudeArgs.split('\n')) {
-    const m = /^(--[a-z-]+) (.*)$/.exec(linha);
+    const m = /^(--[A-Za-z-]+) (.*)$/.exec(linha);
     assert.ok(m, `linha fora do formato: ${linha}`);
     let valor = m[2];
     if (/^'.*'$/.test(valor) || /^".*"$/.test(valor)) valor = valor.slice(1, -1);
@@ -96,7 +96,7 @@ describe('montar-args · triagem', () => {
 
   it('sem aspa simples fora das que delimitam o --settings e o --json-schema', () => {
     for (const linha of r.claudeArgs.split('\n')) {
-      const miolo = linha.replace(/^--[a-z-]+ /, '').replace(/^'(.*)'$/, '$1');
+      const miolo = linha.replace(/^--[A-Za-z-]+ /, '').replace(/^'(.*)'$/, '$1');
       assert.ok(!miolo.includes("'"), linha.slice(0, 60));
     }
   });
