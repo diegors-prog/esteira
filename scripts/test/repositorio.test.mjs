@@ -179,8 +179,11 @@ describe('arquivos de base', () => {
     assert.equal(valorNoPasso(lista[iLint], 'args'), '-no-color');
   });
 
-  it('o actionlint só ignora o $/ das actions do núcleo', () => {
+  it('o actionlint só ignora o $/ das actions do núcleo e o job.workflow_sha', () => {
     const ignores = ler('.github/actionlint.yaml').split('\n').filter((l) => /^\s+- '/.test(l));
-    assert.deepEqual(ignores.map((l) => l.trim()), [`- 'specifying action "\\$/acoes/[a-z-]+" in invalid format'`]);
+    assert.deepEqual(ignores.map((l) => l.trim()), [
+      `- 'specifying action "\\$/acoes/[a-z-]+" in invalid format'`,
+      `- 'property "workflow_sha" is not defined in object type \\{check_run_id: number; container:'`,
+    ]);
   });
 });
