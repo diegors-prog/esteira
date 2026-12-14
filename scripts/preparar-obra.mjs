@@ -1,0 +1,134 @@
+// Primeira fase da obra (sem Claude): decide se implementa, e prepara estado, comentário e branch.
+//   G → comentário "grande" e para | dependência aberta → esteira:bloqueada e para
+//   sem proposta / proposta editada depois do PO / sem tamanho / tamanho fora da config → alerta e para
+//   senão → esteira:implementando, comentário "comecei", branch feature|fix/<n>-<slug>
+// CLI: node preparar-obra.mjs <n>  → saídas: seguir, branch, base, acao, aviso, hash
+
+import {
+  caminhoRepo,
+  ehExecucaoDireta,
+  escreverSaida,
+  extrairPartes,
+  gh,
+  hashProposta,
+  inteiroPositivo,
+  lerConfig,
+  paginar,
+  rodarCli,
+  separarProposta,
+  slug,
+  tamanhoAtual,
+  tipoAtual,
+  trocarEstado,
+  ultimoHashProposta,
+  urlRun,
+} from './lib.mjs';
+import { dependenciasAbertas, estadosDasDependencias, extrairDependencias } from './dependencias.mjs';
+import {
+  avisoBloqueada,
+  avisoComecei,
+  avisoGrande,
+  avisoSimples,
+  comentarioAlerta,
+  comentarioBloqueada,
+  comentarioComecei,
+  comentarioGrande,
+} from './mensagens.mjs';
+
+export function nomeBranch(numero, titulo, tipo) {
+  return `${tipo === 'fix' ? 'fix' : 'feature'}/${numero}-${slug(titulo)}`;
+}
+
+/** Nome livre: se a base já existe (tentativa anterior), usa -t2, -t3... (a branch nova nasce da main). */
+export function escolherBranch(base, existentes) {
+  const nomes = new Set(existentes ?? []);
+  if (!nomes.has(base)) return base;
+  for (let i = 2; i < 100; i++) {
+    const candidato = `${base}-t${i}`;
+    if (!nomes.has(candidato)) return candidato;
+  }
+  throw new Error(`branches demais para ${base}`);
+}
+
+export const MENSAGEM_PROPOSTA_EDITADA = 'A proposta no corpo da issue foi editada depois que o PO a escreveu (ou não tem a marca do PO). '
+  + 'Não implemento texto que ninguém aprovou. Comente pedindo para o PO refazer a proposta e aprove de novo.';
+
+/**
+ * Decisão pura da obra.
+ * hashAprovado: hash que a esteira gravou no comentário da última proposta (ultimoHashProposta).
+ */
+export function planejarObra({ numero, titulo, corpo, labels, abertas, config, hashAprovado }) {
+  if (!separarProposta(corpo).proposta) {
+    return { acao: 'sem_proposta', mensagem: 'Não achei a proposta no corpo da issue. Rode a triagem antes de aprovar.' };
+  }
+  // O corpo da issue é editável pelo autor (inclusive um estranho): fail-closed se o bloco não é o do PO.
+  if (!hashAprovado || hashProposta(corpo) !== hashAprovado) {
+    return { acao: 'proposta_editada', mensagem: MENSAGEM_PROPOSTA_EDITADA };
+  }
+  const tamanho = tamanhoAtual(labels);
+  if (!tamanho) return { acao: 'sem_tamanho', mensagem: 'A issue está sem label tamanho:P/M/G. Rode a triagem antes de aprovar.' };
+  if (tamanho === 'G') return { acao: 'grande', partes: extrairPartes(corpo) };
+  if (!config.implementar_tamanhos.includes(tamanho)) {
+    return { acao: 'tamanho_nao_permitido', mensagem: `A config não implementa tamanho ${tamanho} automaticamente.` };
+  }
+  if (abertas.length) return { acao: 'bloqueada', abertas };
+  return { acao: 'implementar', branch: nomeBranch(numero, titulo, tipoAtual(labels)) };
+}
+
+async function branchesExistentes(prefixo) {
+  const caminho = prefixo.split('/').map(encodeURIComponent).join('/');
+  const refs = await gh('GET', `${caminhoRepo()}/git/matching-refs/heads/${caminho}`);
+  return (refs ?? []).map((r) => String(r.ref).replace(/^refs\/heads\//, ''));
+}
+
+async function comentar(numero, corpo) {
+  await gh('POST', `${caminhoRepo()}/issues/${numero}/comments`, { body: corpo });
+}
+
+async function main() {
+  const numero = inteiroPositivo(process.argv[2], 'issue');
+  const config = lerConfig();
+  const issue = await gh('GET', `${caminhoRepo()}/issues/${numero}`);
+  const dados = { numero, titulo: issue.title, urlIssue: issue.html_url };
+  const comentarios = await paginar(`${caminhoRepo()}/issues/${numero}/comments`);
+  const hashAprovado = ultimoHashProposta(comentarios);
+  // Dependências lidas do MESMO corpo cujo hash é conferido (sem segunda leitura da issue).
+  const deps = extrairDependencias(issue.body, numero);
+  const abertas = dependenciasAbertas(deps, await estadosDasDependencias(deps, { config }));
+  const plano = planejarObra({
+    numero, titulo: issue.title, corpo: issue.body, labels: issue.labels, abertas, config, hashAprovado,
+  });
+
+  let seguir = false;
+  let branch = '';
+  let aviso = '';
+  if (plano.acao === 'grande') {
+    const partes = plano.partes.length ? plano.partes : ['(veja a proposta na issue)'];
+    await comentar(numero, comentarioGrande(partes, { hash: hashAprovado }));
+    aviso = avisoGrande(partes, dados);
+  } else if (plano.acao === 'bloqueada') {
+    await trocarEstado(numero, 'esteira:bloqueada', { labelsAtuais: issue.labels });
+    await comentar(numero, comentarioBloqueada(plano.abertas));
+    aviso = avisoBloqueada(plano.abertas, dados);
+  } else if (plano.acao === 'implementar') {
+    branch = escolherBranch(plano.branch, await branchesExistentes(plano.branch));
+    await trocarEstado(numero, 'esteira:implementando', { labelsAtuais: issue.labels });
+    await comentar(numero, comentarioComecei(branch, urlRun()));
+    aviso = avisoComecei(branch, dados);
+    seguir = true;
+  } else {
+    await comentar(numero, comentarioAlerta(plano.mensagem));
+    aviso = avisoSimples(plano.mensagem, dados);
+  }
+
+  console.log(`obra #${numero}: ${plano.acao}${branch ? ` (${branch})` : ''}`);
+  escreverSaida('acao', plano.acao);
+  escreverSaida('seguir', seguir ? 'true' : 'false');
+  escreverSaida('branch', branch);
+  escreverSaida('base', config.branch_base);
+  escreverSaida('aviso', aviso);
+  // O contexto do Claude confere de novo este hash (a issue pode ser editada entre um passo e outro).
+  escreverSaida('hash', seguir ? hashAprovado : '');
+}
+
+if (ehExecucaoDireta(import.meta.url)) rodarCli(main);

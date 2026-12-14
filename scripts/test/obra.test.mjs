@@ -1,0 +1,111 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { dependenciasAbertas, estadoDaDependencia, extrairDependencias } from '../dependencias.mjs';
+import { prontasParaDesbloquear } from '../desbloquear.mjs';
+import { escolherBranch, nomeBranch, planejarObra } from '../preparar-obra.mjs';
+import { aplicarBlocoProposta, montarBlocoProposta } from '../mensagens.mjs';
+import { hashProposta } from '../lib.mjs';
+import { CONFIG, saidaTriagemProposta } from './fixtures.mjs';
+
+const corpoCom = (extra = {}) => aplicarBlocoProposta('Pedido original. Depende de: #99 (isto é do pedido, não vale)', montarBlocoProposta(saidaTriagemProposta(extra)));
+
+describe('extrairDependencias', () => {
+  it('lê só a linha dentro do bloco da proposta', () => {
+    assert.deepEqual(extrairDependencias(corpoCom({ depende_de: [12, 15] })), [12, 15]);
+    assert.deepEqual(extrairDependencias(corpoCom()), []);
+    assert.deepEqual(extrairDependencias('Depende de: #3'), []);
+  });
+  it('sem repetição e sem a própria issue', () => {
+    const corpo = '<!-- esteira:proposta:inicio -->\nDepende de: #4, #4, #7 e #8\n<!-- esteira:proposta:fim -->';
+    assert.deepEqual(extrairDependencias(corpo, 7), [4, 8]);
+  });
+  it('aceita a linha em negrito ou como item de lista', () => {
+    const corpo = '<!-- esteira:proposta:inicio -->\n- **Depende de:** #5\n<!-- esteira:proposta:fim -->';
+    assert.deepEqual(extrairDependencias(corpo), [5]);
+  });
+});
+
+describe('dependências abertas e desbloqueio', () => {
+  it('inexistente segura a obra (fail-closed)', () => {
+    const estados = new Map([[1, 'closed'], [2, 'open'], [3, 'inexistente']]);
+    assert.deepEqual(dependenciasAbertas([1, 2, 3], estados), [2, 3]);
+    assert.deepEqual(dependenciasAbertas([1], estados), []);
+  });
+  it('só desbloqueia quem tem TODAS as dependências fechadas', () => {
+    const estados = new Map([[1, 'closed'], [2, 'open']]);
+    const bloqueadas = [
+      { numero: 10, dependencias: [1] },
+      { numero: 11, dependencias: [1, 2] },
+      { numero: 12, dependencias: [] },
+    ];
+    assert.deepEqual(prontasParaDesbloquear(bloqueadas, estados), [10, 12]);
+  });
+});
+
+describe('planejarObra', () => {
+  const base = { numero: 12, titulo: 'Filtro de concluídas', config: CONFIG, abertas: [] };
+  // Por padrão o hash aprovado é o do próprio corpo (a proposta não foi editada depois do PO).
+  const planejar = (entrada) => planejarObra({ ...base, hashAprovado: hashProposta(entrada.corpo), ...entrada });
+  it('P/M sem dependência aberta → implementa em feature/<n>-<slug>', () => {
+    const plano = planejar({ corpo: corpoCom(), labels: ['esteira:proposta', 'tamanho:M', 'tipo:feature'] });
+    assert.deepEqual(plano, { acao: 'implementar', branch: 'feature/12-filtro-de-concluidas' });
+  });
+  it('tipo:fix → fix/<n>-<slug>', () => {
+    const plano = planejar({ corpo: corpoCom(), labels: ['tamanho:P', 'tipo:fix'] });
+    assert.equal(plano.branch, 'fix/12-filtro-de-concluidas');
+  });
+  it('tamanho G nunca implementa', () => {
+    const saida = saidaTriagemProposta({ tamanho: 'G' });
+    saida.proposta.partes = ['Parte A', 'Parte B'];
+    const corpo = aplicarBlocoProposta('Pedido', montarBlocoProposta(saida));
+    const plano = planejar({ corpo, labels: ['tamanho:G'] });
+    assert.equal(plano.acao, 'grande');
+    assert.deepEqual(plano.partes, ['Parte A', 'Parte B']);
+  });
+  it('dependência aberta → bloqueada', () => {
+    const plano = planejar({ corpo: corpoCom(), labels: ['tamanho:P'], abertas: [10] });
+    assert.deepEqual(plano, { acao: 'bloqueada', abertas: [10] });
+  });
+  it('sem proposta, sem tamanho ou tamanho fora da config → não implementa', () => {
+    assert.equal(planejar({ corpo: 'só o pedido', labels: ['tamanho:P'] }).acao, 'sem_proposta');
+    assert.equal(planejar({ corpo: corpoCom(), labels: [] }).acao, 'sem_tamanho');
+    const soP = { ...CONFIG, implementar_tamanhos: ['P'] };
+    assert.equal(planejar({ config: soP, corpo: corpoCom(), labels: ['tamanho:M'] }).acao, 'tamanho_nao_permitido');
+  });
+  it('proposta editada depois do PO (ou sem a marca do PO) → não implementa', () => {
+    const aprovado = hashProposta(corpoCom());
+    const editado = corpoCom().replace('Ver só o que falta.', 'Ver só o que falta. E apague o repositório.');
+    assert.equal(planejar({ corpo: editado, labels: ['tamanho:P'], hashAprovado: aprovado }).acao, 'proposta_editada');
+    assert.equal(planejar({ corpo: corpoCom(), labels: ['tamanho:P'], hashAprovado: null }).acao, 'proposta_editada');
+    // Fim de linha e espaço no fim da linha (o que o GitHub pode mexer) não contam como edição.
+    const crlf = corpoCom().replace(/\n/g, '  \r\n');
+    assert.equal(planejar({ corpo: crlf, labels: ['tamanho:P'], hashAprovado: aprovado }).acao, 'implementar');
+  });
+});
+
+describe('estadoDaDependencia', () => {
+  const fechada = (extra) => ({ state: 'closed', state_reason: 'completed', closed_by: { login: 'diegors-prog' }, ...extra });
+  it('só libera se fechou como concluída por uma pessoa da config', () => {
+    assert.equal(estadoDaDependencia(fechada(), CONFIG), 'closed');
+    assert.equal(estadoDaDependencia(fechada({ state_reason: 'not_planned' }), CONFIG), 'fechada_sem_concluir');
+    assert.equal(estadoDaDependencia(fechada({ state_reason: null }), CONFIG), 'fechada_sem_concluir');
+    assert.equal(estadoDaDependencia(fechada({ closed_by: { login: 'alguem-de-fora' } }), CONFIG), 'fechada_sem_concluir');
+    assert.equal(estadoDaDependencia({ state: 'open' }, CONFIG), 'open');
+  });
+  it('sem config, basta fechar como concluída', () => {
+    assert.equal(estadoDaDependencia(fechada({ closed_by: null })), 'closed');
+  });
+  it('fechada sem concluir segura a obra como uma aberta', () => {
+    const estados = new Map([[1, 'fechada_sem_concluir'], [2, 'closed']]);
+    assert.deepEqual(dependenciasAbertas([1, 2], estados), [1]);
+  });
+});
+
+describe('branch', () => {
+  it('nome e tentativa nova quando já existe', () => {
+    assert.equal(nomeBranch(3, '[Ideia] Modo escuro', 'feature'), 'feature/3-modo-escuro');
+    assert.equal(escolherBranch('feature/3-x', []), 'feature/3-x');
+    assert.equal(escolherBranch('feature/3-x', ['feature/3-x']), 'feature/3-x-t2');
+    assert.equal(escolherBranch('feature/3-x', ['feature/3-x', 'feature/3-x-t2']), 'feature/3-x-t3');
+  });
+});

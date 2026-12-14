@@ -1,0 +1,80 @@
+name: Avisa
+description: >-
+  Manda o aviso da esteira pelo canal do config (telegram ou nenhum). Texto puro, sem parse_mode e sem prévia de link.
+  Sem canal, sem token ou sem chat, só registra um notice. Falha de rede ou do Telegram vira warning: nunca derruba o job.
+
+inputs:
+  canal:
+    description: telegram | nenhum (aviso.canal do config)
+    required: true
+  texto:
+    description: Texto do aviso (a primeira linha identifica o repositório e a issue). Cortado em 3500 caracteres.
+    required: true
+  token:
+    description: Token do bot (secrets.TELEGRAM_BOT_TOKEN)
+    required: false
+    default: ''
+  chat:
+    description: Chat de destino (secrets.TELEGRAM_CHAT_ID)
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Envia o aviso
+      shell: bash
+      env:
+        CANAL: ${{ inputs.canal }}
+        TEXTO: ${{ inputs.texto }}
+        TG_TOKEN: ${{ inputs.token }}
+        TG_CHAT: ${{ inputs.chat }}
+      run: |
+        set -u
+        if [ "$CANAL" != telegram ]; then
+          echo "::notice::aviso pelo canal \"${CANAL:-nenhum}\": nada enviado"
+          exit 0
+        fi
+        if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then
+          echo "::notice::Telegram sem TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID; aviso pulado"
+          exit 0
+        fi
+        if [ -z "${TEXTO//[[:space:]]/}" ]; then
+          echo "::notice::aviso vazio; nada a enviar"
+          exit 0
+        fi
+        dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/esteira-aviso-XXXXXX")
+        # Corta em 3500 caracteres (pontos de código, não bytes), terminando com "…".
+        if ! python3 - "$dir/texto.txt" <<'PY'
+        import os, sys
+        texto = os.environ.get("TEXTO", "")
+        if len(texto) > 3500:
+            texto = texto[:3499] + "…"
+        with open(sys.argv[1], "w", encoding="utf-8") as f:
+            f.write(texto)
+        PY
+        then
+          echo "::warning::não consegui preparar o texto do aviso; aviso pulado"
+          rm -rf "$dir"
+          exit 0
+        fi
+        # Sem --retry: um POST repetido pode virar aviso duplicado. O token vai num arquivo de configuração do curl,
+        # não na linha de comando.
+        printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TG_TOKEN" > "$dir/curl.cfg"
+        codigo=$(curl -sS --max-time 20 -K "$dir/curl.cfg" \
+          -o "$dir/resposta.json" -w '%{http_code}' -X POST \
+          --data-urlencode "chat_id=${TG_CHAT}" \
+          --data-urlencode "text@$dir/texto.txt" \
+          --data-urlencode "disable_web_page_preview=true" 2>"$dir/erro.txt") || codigo="000"
+        if [ "$codigo" = "200" ] && grep -q '"ok":true' "$dir/resposta.json"; then
+          echo "aviso enviado ao Telegram"
+        else
+          descricao=$(python3 -c 'import json,sys
+        try:
+            print(json.load(open(sys.argv[1])).get("description", "")[:200])
+        except Exception:
+            print("")' "$dir/resposta.json" 2>/dev/null || true)
+          echo "::warning::o Telegram não aceitou o aviso (HTTP ${codigo}) ${descricao}"
+        fi
+        rm -rf "$dir"
+        exit 0
