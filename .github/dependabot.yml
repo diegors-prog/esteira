@@ -1,0 +1,19 @@
+# Atualiza as actions fixadas por SHA (o comentário "# vX.Y.Z" ao lado diz a versão) nos workflows e nas
+# actions compostas de acoes/. Entre elas está o anthropics/claude-code-action, que recebe a credencial do
+# Claude: antes do merge de uma troca dele, rode a fumaça com o canário (CHANGELOG.md).
+# O cooldown de 3 dias dá tempo de uma versão ruim ser retirada antes de chegar aqui.
+# A imagem do actionlint (docker://, por digest) não entra aqui: troca à mão.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /acoes/*
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      actions:
+        patterns:
+          - "*"

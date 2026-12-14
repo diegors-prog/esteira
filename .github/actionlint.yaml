@@ -1,0 +1,9 @@
+# Configuração do actionlint (job "actionlint" da CI).
+#
+# `uses: $/acoes/<nome>` é a sintaxe do GitHub para uma action do mesmo repositório e do mesmo commit do workflow
+# reutilizável em execução. O actionlint 1.7.12 ainda não a conhece e acusa formato inválido. Ignorado só esse
+# erro, e só para as actions de acoes/ (o teste repositorio.test.mjs garante que $/ não aponta para outro lugar).
+paths:
+  .github/workflows/**/*.{yml,yaml}:
+    ignore:
+      - 'specifying action "\$/acoes/[a-z-]+" in invalid format'

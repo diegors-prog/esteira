@@ -1,0 +1,172 @@
+// Invariantes do repositório do núcleo: actions fixadas, permissões declaradas, nada de `uses: ./` fora da CI,
+// nenhum ${{ dentro de run:, e os arquivos de base (VERSAO, CODEOWNERS, LICENSE, .gitattributes).
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { acoes, chaveDoJob, corposRun, existe, jobs, ler, passos, usos, valorNoPasso, workflows } from './yaml-texto.mjs';
+
+const ARQUIVOS_YAML = [...workflows(), ...acoes()];
+
+describe('actions de terceiros fixadas', () => {
+  it('toda action externa usa o SHA de 40 do commit, com a versão em comentário; imagem Docker usa o digest', () => {
+    for (const arquivo of ARQUIVOS_YAML) {
+      for (const { alvo, resto, numero } of usos(ler(arquivo))) {
+        const onde = `${arquivo}:${numero} (${alvo})`;
+        if (alvo.startsWith('./') || alvo.startsWith('$/')) continue;
+        if (alvo.startsWith('docker://')) {
+          assert.match(alvo, /@sha256:[0-9a-f]{64}$/, onde);
+          continue;
+        }
+        assert.match(alvo, /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._/-]+)?@[0-9a-f]{40}$/, onde);
+        assert.match(resto, /^\s+#\s*v\d+(\.\d+){0,2}\b/, `${onde}: falta a versão em comentário (# vX.Y.Z)`);
+      }
+    }
+  });
+});
+
+describe('actions do próprio núcleo', () => {
+  it('$/ só aponta para uma pasta que existe em acoes/, e só nos workflows', () => {
+    for (const arquivo of ARQUIVOS_YAML) {
+      for (const { alvo, numero } of usos(ler(arquivo))) {
+        if (!alvo.startsWith('$/')) continue;
+        assert.ok(arquivo.startsWith('.github/workflows/'), `${arquivo}:${numero}: $/ dentro de uma action composta`);
+        const m = /^\$\/acoes\/([a-z-]+)$/.exec(alvo);
+        assert.ok(m, `${arquivo}:${numero}: $/ fora de acoes/ (${alvo})`);
+        assert.ok(existe(`acoes/${m[1]}/action.yml`), `${arquivo}:${numero}: ${alvo} não existe`);
+      }
+    }
+  });
+
+  it('nenhum `uses: ./` fora do job isolamento da CI (num reutilizável, ./ é o workspace do repositório alvo)', () => {
+    for (const arquivo of ARQUIVOS_YAML) {
+      for (const { alvo, numero } of usos(ler(arquivo))) {
+        if (!alvo.startsWith('./')) continue;
+        assert.equal(arquivo, '.github/workflows/ci.yml', `${arquivo}:${numero}: uses: ${alvo}`);
+        assert.equal(alvo, './acoes/isolamento', `${arquivo}:${numero}: uses: ${alvo}`);
+      }
+    }
+  });
+});
+
+describe('expressões fora do run:', () => {
+  it('nenhum ${{ dentro de run: (tudo entra por env:, para texto de fora nunca virar comando)', () => {
+    for (const arquivo of ARQUIVOS_YAML) {
+      for (const { corpo, numero } of corposRun(ler(arquivo))) {
+        assert.ok(!corpo.includes('${{'), `${arquivo}:${numero}: \${{ dentro de run:`);
+      }
+    }
+  });
+});
+
+describe('permissões', () => {
+  for (const arquivo of workflows()) {
+    it(`${arquivo}: topo com permissions: {} e todo job com permissions próprias`, () => {
+      const texto = ler(arquivo);
+      assert.match(texto, /^permissions: \{\}\s*$/m, 'o topo precisa de permissions: {}');
+      const lista = jobs(texto);
+      assert.ok(lista.size > 0, 'nenhum job encontrado');
+      for (const [nome, linhas] of lista) {
+        assert.ok(chaveDoJob(linhas, 'permissions'), `job ${nome} sem permissions (num reutilizável, herdaria o teto inteiro)`);
+      }
+    });
+  }
+});
+
+describe('CI do núcleo', () => {
+  const ci = ler('.github/workflows/ci.yml');
+  const lista = jobs(ci);
+
+  it('os três checks exigidos pelo ruleset existem com o mesmo nome', () => {
+    assert.deepEqual([...lista.keys()].sort(), ['actionlint', 'isolamento', 'testes']);
+  });
+
+  it('nenhum job da CI escreve no GitHub', () => {
+    for (const [nome, linhas] of lista) {
+      const permissoes = chaveDoJob(linhas, 'permissions').join('\n');
+      assert.doesNotMatch(permissoes, /write/, `job ${nome}`);
+    }
+  });
+
+  it('o job isolamento usa a action com bwrap obrigatório e falha se não ficar pronto', () => {
+    const lista2 = passos(lista.get('isolamento'));
+    const usa = lista2.find((p) => valorNoPasso(p, 'uses') === './acoes/isolamento');
+    assert.ok(usa, 'passo com ./acoes/isolamento não encontrado');
+    assert.ok(usa.some((l) => /^\s+bwrap: obrigatorio\s*$/.test(l)), 'bwrap: obrigatorio');
+    assert.ok(usa.some((l) => /^\s+gancho: nao\s*$/.test(l)), 'gancho: nao');
+    assert.ok(!usa.some((l) => /continue-on-error/.test(l)), 'isolamento não pode ser opcional');
+    const confere = lista2[lista2.indexOf(usa) + 1]?.join('\n') ?? '';
+    assert.match(confere, /PRONTO: \$\{\{ steps\.isolamento\.outputs\.pronto \}\}/);
+    assert.match(confere, /exit 1/);
+  });
+
+  it('todo checkout sem credencial persistida', () => {
+    for (const arquivo of ARQUIVOS_YAML) {
+      for (const [nome, linhas] of jobs(ler(arquivo))) {
+        for (const passo of passos(linhas)) {
+          if (!/^actions\/checkout@/.test(valorNoPasso(passo, 'uses') ?? '')) continue;
+          assert.ok(passo.some((l) => /^\s+persist-credentials: false\s*$/.test(l)), `${arquivo}, job ${nome}`);
+        }
+      }
+    }
+  });
+});
+
+describe('acoes/isolamento', () => {
+  const texto = ler('acoes/isolamento/action.yml');
+  const [corpo] = corposRun(texto).map((r) => r.corpo);
+
+  it('prova o bubblewrap e nunca falha o passo (devolve pronto e motivo)', () => {
+    assert.match(corpo, /bwrap --ro-bind \/ \/ --unshare-pid true/);
+    assert.match(corpo, /echo "pronto=false" >> "\$GITHUB_OUTPUT"/);
+    assert.match(corpo, /echo "pronto=true" >> "\$GITHUB_OUTPUT"/);
+    assert.doesNotMatch(corpo, /^\s*exit 1\b/m, 'a action não derruba o passo: quem chama decide');
+  });
+
+  it('as âncoras do isolamento e a pasta de contexto vão para o exclude, só as que não existem no checkout', () => {
+    for (const ancora of ['/.bash_profile', '/.bashrc', '/.gitconfig', '/.idea', '/.mcp.json', '/.profile', '/.ripgreprc',
+      '/.vscode', '/.zprofile', '/.zshrc', '/scripts']) {
+      assert.ok(corpo.includes(` ${ancora}`), ancora);
+    }
+    assert.match(corpo, /\[ ! -e "\.\$ancora" \]/);
+    assert.match(corpo, /printf '%s\\n' \/\.esteira\/saida\/ >> \.git\/info\/exclude/);
+  });
+
+  it('o gancho vem do núcleo e vai para $RUNNER_TEMP/esteira-gancho, nunca do workspace', () => {
+    assert.match(corpo, /origem="\$\{NUCLEO:-\}\/scripts\/enviar-obra\.mjs"/);
+    assert.match(corpo, /destino="\$RUNNER_TEMP\/esteira-gancho"/);
+    assert.match(corpo, /chmod 700 "\$destino"/);
+  });
+
+  it('o trailer é validado antes de virar hook', () => {
+    assert.match(corpo, /grep -qxE '\[A-Z\]\[A-Za-z-\]\{0,40\}: \[a-z0-9-\]\{1,40\}'/);
+    assert.match(corpo, /git interpret-trailers --in-place --if-exists doNothing --trailer/);
+  });
+
+  it('as entradas chegam por env:', () => {
+    for (const nome of ['BWRAP: ${{ inputs.bwrap }}', 'GANCHO: ${{ inputs.gancho }}', 'TRAILER: ${{ inputs.trailer }}']) {
+      assert.ok(texto.includes(nome), nome);
+    }
+  });
+});
+
+describe('arquivos de base', () => {
+  it('VERSAO no formato vX.Y.Z', () => {
+    assert.match(ler('VERSAO'), /^v\d+\.\d+\.\d+\n?$/);
+  });
+
+  it('CODEOWNERS com dono para todo arquivo', () => {
+    assert.match(ler('.github/CODEOWNERS'), /^\* @diegors-prog$/m);
+  });
+
+  it('.gitattributes normaliza fim de linha', () => {
+    assert.equal(ler('.gitattributes').trim(), '* text=auto eol=lf');
+  });
+
+  it('LICENSE MIT', () => {
+    assert.match(ler('LICENSE'), /^MIT License\n/);
+  });
+
+  it('o actionlint só ignora o $/ das actions do núcleo', () => {
+    const ignores = ler('.github/actionlint.yaml').split('\n').filter((l) => /^\s+- '/.test(l));
+    assert.deepEqual(ignores.map((l) => l.trim()), [`- 'specifying action "\\$/acoes/[a-z-]+" in invalid format'`]);
+  });
+});
