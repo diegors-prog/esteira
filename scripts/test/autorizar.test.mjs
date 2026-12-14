@@ -1,6 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { CONTRATO, decidir, erroDaCredencial, errosDoContrato, filtroInicial, numeroDoEvento, pessoasCom } from '../autorizar.mjs';
+import {
+  CONTRATO,
+  decidir,
+  erroDaCredencial,
+  errosDoContrato,
+  filtroInicial,
+  linhaDaDecisao,
+  numeroDoEvento,
+  pessoasCom,
+} from '../autorizar.mjs';
 import { marcadorBot } from '../lib.mjs';
 import {
   BOT_ACTIONS,
@@ -86,6 +95,9 @@ describe('decidir · triagem', () => {
     assert.equal(triagem(eventoDispatch(7), { labels: ['esteira:ideia'] }).acao, 'manual');
     assert.equal(triagem(eventoDispatch(7, ESTRANHO), { ator: ESTRANHO.login }).rodar, false);
     assert.equal(filtroInicial({ modo: 'triagem', evento: eventoDispatch('7; echo'), config: CONFIG, ator: DIEGO.login }).rodar, false);
+  });
+  it('workflow_dispatch: "#7", como o GitHub mostra a issue, também roda', () => {
+    assert.equal(triagem(eventoDispatch('#7')).acao, 'manual');
   });
 });
 
@@ -207,6 +219,30 @@ describe('numeroDoEvento', () => {
     assert.equal(numeroDoEvento(eventoComentario('x', { numero: 3 })), 3);
     assert.equal(numeroDoEvento(eventoDispatch(' 12 ')), 12);
     assert.equal(numeroDoEvento(eventoDispatch('12abc')), null);
+  });
+  it('aceita um # na frente do número e nada além disso', () => {
+    assert.equal(numeroDoEvento(eventoDispatch('#12')), 12);
+    assert.equal(numeroDoEvento(eventoDispatch(' #12 ')), 12);
+    for (const sujo of ['##12', '#', '#0', '# 12', '12#', '#12abc', '#-1']) {
+      assert.equal(numeroDoEvento(eventoDispatch(sujo)), null, sujo);
+    }
+  });
+});
+
+describe('linhaDaDecisao', () => {
+  it('quando roda, é só a linha do log', () => {
+    assert.equal(linhaDaDecisao('triagem', { rodar: true, acao: 'manual', motivo: '' }), 'triagem: RODAR (manual)');
+  });
+  it('quando não roda, vira anotação com o motivo', () => {
+    assert.equal(
+      linhaDaDecisao('triagem', { rodar: false, acao: 'ignorar', motivo: 'input issue inválido' }),
+      '::notice::triagem: não roda (ignorar: input issue inválido)',
+    );
+  });
+  it('o motivo não abre outro comando do Actions', () => {
+    const linha = linhaDaDecisao('triagem', { rodar: false, acao: 'ignorar', motivo: 'a\r\n::error::b 100%' });
+    assert.ok(!/[\r\n]/.test(linha), linha);
+    assert.equal(linha, '::notice::triagem: não roda (ignorar: a%0D%0A::error::b 100%25)');
   });
 });
 

@@ -1,5 +1,6 @@
 // Portão da esteira: decide se um evento deve acordar o Claude. Roda ANTES de qualquer segredo.
-// Repo público: quem não está na config é ignorado em silêncio. Bot e marcador da esteira saem cedo (anti-loop).
+// Repo público: quem não está na config é ignorado sem resposta na issue. Bot e marcador da esteira saem cedo
+// (anti-loop). Quando não roda, o motivo vira anotação do run: o log do job exige login, a anotação não.
 //
 // CLI: node autorizar.mjs triagem|implementar|ajustar|corrigir-ci
 // Saídas: rodar, issue, motivo, acao, rodada, max_rodadas, titulo, linha, pr, branch, base, pessoas_responder
@@ -9,6 +10,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   caminhoRepo,
+  comandoAnotacao,
   contarMarcadores,
   ehBot,
   ehComando,
@@ -59,13 +61,23 @@ function branchDaEsteira(branch) {
   return typeof branch === 'string' && PREFIXOS_BRANCH.some((p) => branch.startsWith(p));
 }
 
-/** Número da issue do evento (payload) ou do input do workflow_dispatch. */
+/** Número da issue do evento (payload) ou do input do workflow_dispatch: "12" ou "#12", como o GitHub mostra. */
 export function numeroDoEvento(evento) {
   const p = evento?.payload ?? {};
   if (p.issue?.number) return p.issue.number;
   const input = p.inputs?.issue;
-  if (input !== undefined && /^[1-9]\d{0,9}$/.test(String(input).trim())) return Number(String(input).trim());
-  return null;
+  if (input === undefined || input === null) return null;
+  const texto = String(input).trim().replace(/^#/, '');
+  return /^[1-9]\d{0,9}$/.test(texto) ? Number(texto) : null;
+}
+
+/**
+ * Linha com a decisão do portão. Quando não roda, vira anotação (notice): sem ela, um run verde que não fez nada
+ * só explica o porquê no log, que exige login.
+ */
+export function linhaDaDecisao(modo, resultado) {
+  const linha = `${modo}: ${resultado.rodar ? 'RODAR' : 'não roda'} (${resultado.acao}${resultado.motivo ? `: ${resultado.motivo}` : ''})`;
+  return resultado.rodar ? linha : comandoAnotacao('notice', linha);
 }
 
 /**
@@ -411,7 +423,7 @@ async function main() {
   }
   if (resultado.rodar && MODOS_OBRA.includes(modo)) await exigirMainProtegida(config.branch_base);
 
-  console.log(`${modo}: ${resultado.rodar ? 'RODAR' : 'não roda'} (${resultado.acao}${resultado.motivo ? `: ${resultado.motivo}` : ''})`);
+  console.log(linhaDaDecisao(modo, resultado));
   escreverSaida('rodar', resultado.rodar ? 'true' : 'false');
   escreverSaida('issue', resultado.issue ?? '');
   escreverSaida('motivo', resultado.motivo ?? '');
