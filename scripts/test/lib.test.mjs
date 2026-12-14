@@ -7,6 +7,7 @@ import {
   ESTADOS,
   LABELS,
   acharSegredos,
+  comandoAnotacao,
   contarMarcadores,
   ehComando,
   ehComentarioDaEsteira,
@@ -227,6 +228,17 @@ describe('escreverSaida', () => {
       if (anterior === undefined) delete process.env.GITHUB_OUTPUT;
       else process.env.GITHUB_OUTPUT = anterior;
     }
+  });
+});
+
+describe('comandoAnotacao', () => {
+  it('escapa %, CR e LF, e o texto fica numa linha só', () => {
+    assert.equal(comandoAnotacao('notice', 'a%b\r\nc'), '::notice::a%25b%0D%0Ac');
+    assert.equal(comandoAnotacao('warning', ''), '::warning::');
+    assert.equal(comandoAnotacao('error', undefined), '::error::');
+  });
+  it('recusa nível desconhecido', () => {
+    assert.throws(() => comandoAnotacao('debug', 'x'), /nível de anotação inválido/);
   });
 });
 

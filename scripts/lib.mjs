@@ -80,6 +80,18 @@ export function rodarCli(main) {
   });
 }
 
+const NIVEIS_ANOTACAO = Object.freeze(['notice', 'warning', 'error']);
+
+/**
+ * Comando de anotação do Actions, com o texto escapado (%, CR e LF): nada no texto abre outro comando.
+ * A anotação aparece na página do run e na API pública; o log do job exige login.
+ */
+export function comandoAnotacao(nivel, texto) {
+  if (!NIVEIS_ANOTACAO.includes(nivel)) throw new Error(`nível de anotação inválido: ${nivel}`);
+  const seguro = String(texto ?? '').replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  return `::${nivel}::${seguro}`;
+}
+
 // ---------------------------------------------------------------------------
 // Configuração e evento
 // ---------------------------------------------------------------------------
