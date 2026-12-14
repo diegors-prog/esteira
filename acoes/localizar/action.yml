@@ -1,0 +1,45 @@
+name: Localiza o núcleo
+description: >-
+  Acha a pasta do núcleo da esteira no runner (o commit em que o workflow reutilizável roda, entregue pelo uses $/),
+  confere o VERSAO e grava NUCLEO, NUCLEO_VERSAO e NUCLEO_SHA no ambiente dos passos seguintes.
+
+inputs:
+  sha:
+    description: Commit do workflow reutilizável em execução (job.workflow_sha), registrado no resumo.
+    required: false
+    default: ''
+
+outputs:
+  pasta:
+    description: Pasta raiz do núcleo no runner
+    value: ${{ steps.localizar.outputs.pasta }}
+  versao:
+    description: Conteúdo do arquivo VERSAO do núcleo
+    value: ${{ steps.localizar.outputs.versao }}
+
+runs:
+  using: composite
+  steps:
+    - name: Localiza o núcleo
+      id: localizar
+      shell: bash
+      env:
+        SHA_DO_WORKFLOW: ${{ inputs.sha }}
+      run: |
+        set -euo pipefail
+        pasta=$(cd "$GITHUB_ACTION_PATH/../.." && pwd -P)
+        versao=$(head -n 1 "$pasta/VERSAO" 2>/dev/null || true)
+        if ! printf '%s' "$versao" | grep -qxE 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+          echo "::error::o núcleo da esteira em $pasta não tem um VERSAO válido"
+          exit 1
+        fi
+        sha=""
+        if printf '%s' "$SHA_DO_WORKFLOW" | grep -qxE '[0-9a-f]{40}'; then sha="$SHA_DO_WORKFLOW"; fi
+        {
+          echo "NUCLEO=$pasta"
+          echo "NUCLEO_VERSAO=$versao"
+          echo "NUCLEO_SHA=$sha"
+        } >> "$GITHUB_ENV"
+        echo "pasta=$pasta" >> "$GITHUB_OUTPUT"
+        echo "versao=$versao" >> "$GITHUB_OUTPUT"
+        echo "núcleo $versao @ ${sha:0:7} em $pasta"

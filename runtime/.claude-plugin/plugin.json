@@ -1,0 +1,5 @@
+{
+  "name": "esteira-ci",
+  "version": "0.1.0",
+  "description": "Plugin do CI da esteira: a skill de cada etapa e os especialistas. Entra só por --plugin-dir, dentro do GitHub Actions; nunca é instalado numa máquina."
+}

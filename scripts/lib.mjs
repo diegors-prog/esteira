@@ -1,0 +1,605 @@
+// Biblioteca comum da esteira. Node 22, ESM, zero dependências.
+// Tudo que é decisão fica em função pura exportada (testável); o que fala com o GitHub fica nas funções async.
+
+import { readFileSync, appendFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+
+// ---------------------------------------------------------------------------
+// Tabelas fixas (contrato §3 e §4)
+// ---------------------------------------------------------------------------
+
+export const LABELS = Object.freeze([
+  { nome: 'esteira:ideia', cor: '0E8A16', descricao: 'Ideia nova, esperando o PO', estado: true },
+  { nome: 'esteira:perguntas', cor: 'FBCA04', descricao: 'O PO perguntou; esperando quem pediu', estado: true },
+  { nome: 'esteira:proposta', cor: '1D76DB', descricao: 'Proposta pronta; esperando aprovação', estado: true },
+  { nome: 'esteira:bloqueada', cor: 'B60205', descricao: 'Aprovada, mas depende de issue ainda aberta', estado: true },
+  { nome: 'esteira:implementando', cor: '5319E7', descricao: 'Implementação rodando', estado: true },
+  { nome: 'esteira:pr-aberto', cor: '0052CC', descricao: 'PR aberto; revisão e merge são humanos', estado: true },
+  { nome: 'esteira:pausada', cor: 'D93F0B', descricao: 'Parou; responda "tentar de novo"', estado: true },
+  { nome: 'esteira:recusada', cor: '6A737D', descricao: 'O PO recusou', estado: true },
+  { nome: 'tamanho:P', cor: 'C5DEF5', descricao: 'Mudança pequena e localizada' },
+  { nome: 'tamanho:M', cor: 'C5DEF5', descricao: 'Várias partes, ainda um PR' },
+  { nome: 'tamanho:G', cor: 'C5DEF5', descricao: 'Grande demais para um PR; dividir' },
+  { nome: 'tipo:feature', cor: 'BFD4F2', descricao: 'Funcionalidade nova' },
+  { nome: 'tipo:fix', cor: 'BFD4F2', descricao: 'Correção' },
+]);
+
+export const LABEL_ALERTA = Object.freeze({
+  nome: 'esteira:alerta',
+  cor: '000000',
+  descricao: 'Alerta da esteira (ex.: push na main sem PR)',
+});
+
+export const ESTADOS = Object.freeze(LABELS.filter((l) => l.estado).map((l) => l.nome));
+
+export const TIPOS_MARCADOR = Object.freeze([
+  'perguntas', 'proposta', 'recusa', 'grande', 'bloqueada', 'comecei', 'pr', 'pausa', 'ci', 'alerta',
+]);
+
+export const PROPOSTA_INICIO = '<!-- esteira:proposta:inicio -->';
+export const PROPOSTA_FIM = '<!-- esteira:proposta:fim -->';
+export const MARCADOR_LADINO = '<!-- esteira:origem=ladino -->';
+
+export const LINHA_MAIN = '\u{1F6E0} Esteira · main';
+
+/** Único autor dos comentários da esteira: os scripts comentam com o GITHUB_TOKEN. */
+export const AUTOR_ESTEIRA = 'github-actions[bot]';
+
+/**
+ * Caminhos que nenhuma obra pode tocar (a esteira, a config do Claude, as regras e o que roda na CI).
+ * Termina em "/" = a pasta inteira; senão, o arquivo exato.
+ */
+export const CAMINHOS_PROTEGIDOS = Object.freeze([
+  '.github/',
+  '.claude/',
+  '.esteira/',
+  'CLAUDE.md',
+  'package.json',
+  '.gitignore',
+  '.mcp.json',
+]);
+
+// ---------------------------------------------------------------------------
+// Execução direta (CLI fino)
+// ---------------------------------------------------------------------------
+
+/** true quando o módulo foi chamado com `node arquivo.mjs` (e não importado por um teste). */
+export function ehExecucaoDireta(urlDoModulo) {
+  const script = process.argv[1];
+  if (!script) return false;
+  return urlDoModulo === pathToFileURL(script).href;
+}
+
+/** Roda o main de um CLI; erro vira ::error:: e código de saída 1 (nunca engole). */
+export function rodarCli(main) {
+  main().catch((erro) => {
+    const mensagem = String(erro?.message ?? erro).replace(/\r?\n/g, ' ');
+    console.error(`::error::${mensagem}`);
+    process.exitCode = 1;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Configuração e evento
+// ---------------------------------------------------------------------------
+
+export function validarConfig(config) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error('config inválida: não é um objeto');
+  }
+  const erros = [];
+  if (config.versao !== 1) erros.push('versao deve ser 1');
+  if (!config.pessoas || typeof config.pessoas !== 'object' || Array.isArray(config.pessoas)) {
+    erros.push('pessoas deve ser um objeto');
+  } else {
+    for (const [login, pessoa] of Object.entries(config.pessoas)) {
+      if (!pessoa || !Array.isArray(pessoa.pode)) erros.push(`pessoas.${login}.pode deve ser uma lista`);
+    }
+  }
+  if (!Array.isArray(config.implementar_tamanhos)) erros.push('implementar_tamanhos deve ser uma lista');
+  if (!Number.isInteger(config.max_rodadas_perguntas) || config.max_rodadas_perguntas < 1) {
+    erros.push('max_rodadas_perguntas deve ser inteiro >= 1');
+  }
+  if (!Array.isArray(config.especialistas)) erros.push('especialistas deve ser uma lista');
+  if (typeof config.branch_base !== 'string' || !/^[A-Za-z0-9._/-]+$/.test(config.branch_base)) {
+    erros.push('branch_base inválida');
+  }
+  if (!config.comandos || !Array.isArray(config.comandos.aprovar) || !Array.isArray(config.comandos.tentar_de_novo)) {
+    erros.push('comandos.aprovar e comandos.tentar_de_novo devem ser listas');
+  }
+  if (erros.length) throw new Error(`config inválida: ${erros.join('; ')}`);
+  return config;
+}
+
+/** Config do arquivo da branch padrão: só o job decidir e a guarda leem o arquivo. */
+export function lerConfigDoArquivo(caminho = '.esteira/config.json') {
+  return validarConfig(JSON.parse(readFileSync(caminho, 'utf8')));
+}
+
+/**
+ * Config já validada pelo decidir, vinda em ESTEIRA_CONFIG (a saída config do job). Fora dos workflows (testes,
+ * sessão local), sem ESTEIRA_CONFIG, lê o arquivo.
+ */
+export function lerConfig(env = process.env) {
+  const texto = String(env.ESTEIRA_CONFIG ?? '').trim();
+  if (!texto) return lerConfigDoArquivo();
+  let config;
+  try {
+    config = JSON.parse(texto);
+  } catch {
+    throw new Error('ESTEIRA_CONFIG não é JSON válido');
+  }
+  return validarConfig(config);
+}
+
+export function lerEvento(caminho = process.env.GITHUB_EVENT_PATH) {
+  if (!caminho) throw new Error('GITHUB_EVENT_PATH não definido');
+  return JSON.parse(readFileSync(caminho, 'utf8'));
+}
+
+/** Login com a permissão pedida na config? Comparação sem diferenciar maiúsculas (login do GitHub é assim). */
+export function pode(config, login, permissao) {
+  if (typeof login !== 'string' || !login) return false;
+  const alvo = login.toLowerCase();
+  for (const [nome, pessoa] of Object.entries(config?.pessoas ?? {})) {
+    if (nome.toLowerCase() === alvo) return Array.isArray(pessoa?.pode) && pessoa.pode.includes(permissao);
+  }
+  return false;
+}
+
+/** Pessoa listada na config (qualquer permissão). */
+export function ehPessoaDaConfig(config, login) {
+  if (typeof login !== 'string' || !login) return false;
+  const alvo = login.toLowerCase();
+  return Object.keys(config?.pessoas ?? {}).some((nome) => nome.toLowerCase() === alvo);
+}
+
+export function inteiroPositivo(valor, nome = 'número') {
+  const texto = String(valor ?? '').trim();
+  if (!/^[1-9]\d{0,9}$/.test(texto)) throw new Error(`${nome} inválido: "${texto.slice(0, 20)}"`);
+  return Number(texto);
+}
+
+// ---------------------------------------------------------------------------
+// API REST do GitHub
+// ---------------------------------------------------------------------------
+
+export function urlApi() {
+  return (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+}
+
+export function repo() {
+  const nome = process.env.GITHUB_REPOSITORY;
+  if (!nome || !/^[\w.-]+\/[\w.-]+$/.test(nome)) throw new Error('GITHUB_REPOSITORY ausente ou inválido');
+  return nome;
+}
+
+export function caminhoRepo() {
+  return `/repos/${repo()}`;
+}
+
+export function urlServidor() {
+  return (process.env.GITHUB_SERVER_URL || 'https://github.com').replace(/\/+$/, '');
+}
+
+export function urlRun() {
+  const id = process.env.GITHUB_RUN_ID;
+  return id ? `${urlServidor()}/${repo()}/actions/runs/${id}` : '';
+}
+
+/**
+ * Chamada REST. Token: opcoes.token > ESTEIRA_TOKEN > GITHUB_TOKEN.
+ * Erro HTTP vira exceção com .status e .corpo (quem chama decide o que é esperado, ex.: 404 ou 422).
+ */
+export async function gh(metodo, caminho, corpo, opcoes = {}) {
+  const token = opcoes.token || process.env.ESTEIRA_TOKEN || process.env.GITHUB_TOKEN;
+  if (!token) throw new Error('sem token do GitHub (defina GITHUB_TOKEN ou ESTEIRA_TOKEN)');
+  const url = /^https:\/\//.test(caminho) ? caminho : `${urlApi()}${caminho}`;
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    Authorization: `Bearer ${token}`,
+    'X-GitHub-Api-Version': opcoes.versaoApi || '2022-11-28',
+    'User-Agent': 'esteira',
+  };
+  const init = { method: metodo, headers };
+  if (corpo !== undefined && corpo !== null) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(corpo);
+  }
+  const resposta = await (opcoes.fetch ?? fetch)(url, init);
+  const texto = await resposta.text();
+  if (!resposta.ok) {
+    const erro = new Error(`GitHub ${metodo} ${caminho} -> ${resposta.status}: ${texto.slice(0, 400)}`);
+    erro.status = resposta.status;
+    erro.corpo = texto;
+    throw erro;
+  }
+  if (!texto) return null;
+  return JSON.parse(texto);
+}
+
+/** GET paginado de listas (per_page=100). */
+export async function paginar(caminho, opcoes = {}) {
+  const itens = [];
+  const separador = caminho.includes('?') ? '&' : '?';
+  const maxPaginas = opcoes.maxPaginas ?? 30;
+  for (let pagina = 1; pagina <= maxPaginas; pagina++) {
+    const lote = await gh('GET', `${caminho}${separador}per_page=100&page=${pagina}`, undefined, opcoes);
+    if (!Array.isArray(lote)) throw new Error(`esperava uma lista em ${caminho}`);
+    itens.push(...lote);
+    if (lote.length < 100) break;
+  }
+  return itens;
+}
+
+/** Saída de passo (GITHUB_OUTPUT) com delimitador único: suporta multilinha e texto de usuário. */
+export function escreverSaida(nome, valor) {
+  if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(nome)) throw new Error(`nome de saída inválido: ${nome}`);
+  const texto = valor === undefined || valor === null ? '' : String(valor);
+  const arquivo = process.env.GITHUB_OUTPUT;
+  if (!arquivo) {
+    console.log(`[saida] ${nome}=${texto}`);
+    return;
+  }
+  let delimitador = `ESTEIRA_${randomUUID()}`;
+  while (texto.includes(delimitador)) delimitador = `ESTEIRA_${randomUUID()}`;
+  appendFileSync(arquivo, `${nome}<<${delimitador}\n${texto}\n${delimitador}\n`, 'utf8');
+}
+
+// ---------------------------------------------------------------------------
+// Labels e estado
+// ---------------------------------------------------------------------------
+
+export function nomesLabels(labels) {
+  return (labels ?? [])
+    .map((l) => (typeof l === 'string' ? l : l?.name))
+    .filter((n) => typeof n === 'string' && n);
+}
+
+/** Primeiro label de estado encontrado (devia haver só um). */
+export function estadoAtual(labels) {
+  const nomes = nomesLabels(labels);
+  return ESTADOS.find((estado) => nomes.includes(estado)) ?? null;
+}
+
+export function tamanhoAtual(labels) {
+  const achado = nomesLabels(labels).find((n) => /^tamanho:[PMG]$/.test(n));
+  return achado ? achado.slice('tamanho:'.length) : null;
+}
+
+export function tipoAtual(labels) {
+  const achado = nomesLabels(labels).find((n) => n === 'tipo:feature' || n === 'tipo:fix');
+  return achado ? achado.slice('tipo:'.length) : null;
+}
+
+/** O que remover e o que pôr para que o grupo fique só com `novo`. */
+export function planoTrocaGrupo(atuais, ehDoGrupo, novo) {
+  const nomes = nomesLabels(atuais);
+  return {
+    remover: nomes.filter((n) => ehDoGrupo(n) && n !== novo),
+    adicionar: novo && !nomes.includes(novo) ? [novo] : [],
+  };
+}
+
+export function planoTrocaEstado(atuais, novo) {
+  if (!ESTADOS.includes(novo)) throw new Error(`estado desconhecido: ${novo}`);
+  return planoTrocaGrupo(atuais, (n) => ESTADOS.includes(n), novo);
+}
+
+/** Junta planos de grupos diferentes (estado + tamanho + tipo). */
+export function juntarPlanos(...planos) {
+  return {
+    remover: planos.flatMap((p) => p.remover),
+    adicionar: planos.flatMap((p) => p.adicionar),
+  };
+}
+
+/** Aplica um plano: adiciona primeiro (nunca fica sem estado), depois remove. 404 na remoção = já não estava. */
+export async function aplicarPlanoLabels(numero, plano, opcoes = {}) {
+  if (plano.adicionar.length) {
+    await gh('POST', `${caminhoRepo()}/issues/${numero}/labels`, { labels: plano.adicionar }, opcoes);
+  }
+  for (const nome of plano.remover) {
+    try {
+      await gh('DELETE', `${caminhoRepo()}/issues/${numero}/labels/${encodeURIComponent(nome)}`, undefined, opcoes);
+    } catch (erro) {
+      if (erro.status !== 404) throw erro;
+    }
+  }
+}
+
+export async function trocarEstado(numero, novo, opcoes = {}) {
+  const atuais = opcoes.labelsAtuais
+    ?? await gh('GET', `${caminhoRepo()}/issues/${numero}/labels?per_page=100`, undefined, opcoes);
+  await aplicarPlanoLabels(numero, planoTrocaEstado(atuais, novo), opcoes);
+}
+
+// ---------------------------------------------------------------------------
+// Texto
+// ---------------------------------------------------------------------------
+
+export function removerComentariosHtml(texto) {
+  return String(texto ?? '').replace(/<!--[\s\S]*?-->/g, '');
+}
+
+/** Uma linha só, espaços colapsados. */
+export function umaLinha(texto) {
+  return String(texto ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Normaliza um comentário para comparar com comandos: tira marcadores ocultos e linhas citadas (> ...),
+ * minúsculas, sem acento, espaços colapsados, sem pontuação nas pontas.
+ */
+export function normalizarComando(texto) {
+  const semCitacao = removerComentariosHtml(texto)
+    .split(/\r?\n/)
+    .filter((linha) => !/^\s*>/.test(linha))
+    .join(' ');
+  return semCitacao
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .replace(/[^\p{L}\p{N}]+$/u, '');
+}
+
+/** O texto COMEÇA com um dos comandos (fronteira de palavra: "aprovadoria" não conta). */
+export function ehComando(texto, lista) {
+  const normalizado = normalizarComando(texto);
+  if (!normalizado) return false;
+  return (lista ?? []).some((comando) => {
+    const alvo = normalizarComando(comando);
+    if (!alvo || !normalizado.startsWith(alvo)) return false;
+    const resto = normalizado.slice(alvo.length);
+    return resto === '' || /^[^\p{L}\p{N}]/u.test(resto);
+  });
+}
+
+/** Slug ASCII de até `max` caracteres; tira prefixo "[Ideia] ". */
+export function slug(titulo, max = 40) {
+  const s = String(titulo ?? '')
+    .replace(/^\s*\[[^\]]*\]\s*/, '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, max)
+    .replace(/-+$/g, '');
+  return s || 'issue';
+}
+
+/** Corta em `max` caracteres (pontos de código, não quebra emoji), terminando com "…". */
+export function truncar(texto, max) {
+  const t = String(texto ?? '');
+  const caracteres = Array.from(t);
+  if (caracteres.length <= max) return t;
+  return `${caracteres.slice(0, Math.max(0, max - 1)).join('')}…`;
+}
+
+export function linhaAviso(numero, titulo) {
+  return `\u{1F6E0} Esteira · #${numero} ${umaLinha(titulo)}`.trimEnd();
+}
+
+export function linhaAvisoPR(numero, titulo) {
+  return `\u{1F6E0} Esteira · PR #${numero} ${umaLinha(titulo)}`.trimEnd();
+}
+
+export function marcadorBot(tipo, extras = {}) {
+  if (!TIPOS_MARCADOR.includes(tipo)) throw new Error(`tipo de marcador inválido: ${tipo}`);
+  const partes = [`tipo=${tipo}`];
+  for (const [chave, valor] of Object.entries(extras)) {
+    if (!/^[a-z_]+$/.test(chave) || !/^[A-Za-z0-9_.:-]+$/.test(String(valor))) {
+      throw new Error(`extra de marcador inválido: ${chave}`);
+    }
+    partes.push(`${chave}=${valor}`);
+  }
+  return `<!-- esteira:bot ${partes.join(' ')} -->`;
+}
+
+/** Lê o marcador da PRIMEIRA linha; devolve { tipo, ... } ou null. */
+export function lerMarcadorBot(corpo) {
+  const m = /^<!-- esteira:bot ((?:[a-z_]+=[A-Za-z0-9_.:-]+ ?)+)-->/.exec(String(corpo ?? '').trimStart());
+  if (!m) return null;
+  const campos = Object.create(null);
+  for (const par of m[1].trim().split(/\s+/)) {
+    const i = par.indexOf('=');
+    campos[par.slice(0, i)] = par.slice(i + 1);
+  }
+  return campos;
+}
+
+export function ehBot(usuario) {
+  return usuario?.type === 'Bot';
+}
+
+/**
+ * Autor dos comentários da esteira: tipo Bot E login github-actions[bot].
+ * Outro bot (ex.: claude[bot], que comenta no modo menção) não forja pausa, perguntas nem proposta.
+ */
+export function ehAutorDaEsteira(usuario) {
+  return ehBot(usuario) && usuario?.login === AUTOR_ESTEIRA;
+}
+
+/** Comentário da esteira = autor da esteira E marcador na primeira linha (pessoa não forja só com o marcador). */
+export function ehComentarioDaEsteira(comentario) {
+  return ehAutorDaEsteira(comentario?.user) && lerMarcadorBot(comentario?.body) !== null;
+}
+
+/** Última pausa registrada pela esteira (comentários em ordem cronológica). */
+export function ultimaPausa(comentarios) {
+  let ultima = null;
+  for (const c of comentarios ?? []) {
+    if (!ehAutorDaEsteira(c?.user)) continue;
+    const marcador = lerMarcadorBot(c.body);
+    if (marcador?.tipo === 'pausa') {
+      ultima = { etapa: marcador.etapa ?? null, id: c.id ?? null, criado: c.created_at ?? null };
+    }
+  }
+  return ultima;
+}
+
+/** Quantos comentários da esteira de um tipo (e, opcionalmente, com um extra igual). */
+export function contarMarcadores(comentarios, tipo, filtro = {}) {
+  return (comentarios ?? []).filter((c) => {
+    if (!ehAutorDaEsteira(c?.user)) return false;
+    const m = lerMarcadorBot(c.body);
+    if (m?.tipo !== tipo) return false;
+    return Object.entries(filtro).every(([k, v]) => m[k] === v);
+  }).length;
+}
+
+/** "Closes #12" no corpo de um PR → 12 (ou null). */
+export function extrairCloses(corpo) {
+  const m = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b/i.exec(String(corpo ?? ''));
+  return m ? Number(m[1]) : null;
+}
+
+/** Texto livre que veio do Claude: sem comentários HTML (nada de marcador forjado), aparado. */
+export function limparTextoLivre(texto) {
+  return removerComentariosHtml(texto).trim();
+}
+
+/** Impede que texto do Claude feche issues sem querer ("fixes #3" → "fixes → #3"). */
+export function neutralizarFechamentos(texto) {
+  return String(texto ?? '').replace(
+    /\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+|:)(?=(?:[\w.-]+\/[\w.-]+)?#\d)/gi,
+    '$1 → ',
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Bloco da proposta no corpo da issue
+// ---------------------------------------------------------------------------
+
+/** Separa o corpo em { original, proposta } (proposta = conteúdo entre os marcadores, ou null). */
+export function separarProposta(corpo) {
+  const texto = String(corpo ?? '');
+  const inicio = texto.indexOf(PROPOSTA_INICIO);
+  if (inicio === -1) return { original: texto, proposta: null };
+  const fim = texto.indexOf(PROPOSTA_FIM, inicio);
+  const conteudo = fim === -1
+    ? texto.slice(inicio + PROPOSTA_INICIO.length)
+    : texto.slice(inicio + PROPOSTA_INICIO.length, fim);
+  return { original: texto.slice(0, inicio).trimEnd(), proposta: conteudo.trim() };
+}
+
+/**
+ * Impressão digital da proposta (sha256 do conteúdo entre os marcadores), ou null sem proposta.
+ * Normaliza só o que o GitHub pode mexer sem mudar o sentido (fim de linha e espaço no fim da linha):
+ * qualquer edição de verdade muda o hash.
+ */
+export function hashProposta(corpo) {
+  const { proposta } = separarProposta(corpo);
+  if (!proposta) return null;
+  const normalizada = proposta
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((linha) => linha.trimEnd())
+    .join('\n')
+    .trim();
+  return createHash('sha256').update(normalizada, 'utf8').digest('hex');
+}
+
+/**
+ * Hash gravado pela esteira no comentário da última proposta (tipo=proposta ou tipo=grande).
+ * null = nenhuma proposta da esteira com hash (quem chama trata como "não confere").
+ */
+export function ultimoHashProposta(comentarios) {
+  let hash = null;
+  for (const c of comentarios ?? []) {
+    if (!ehAutorDaEsteira(c?.user)) continue;
+    const m = lerMarcadorBot(c.body);
+    if (m?.tipo === 'proposta' || m?.tipo === 'grande') hash = /^[0-9a-f]{64}$/.test(m.hash ?? '') ? m.hash : null;
+  }
+  return hash;
+}
+
+/** Partes numeradas da seção "### Partes" do bloco da proposta. */
+export function extrairPartes(corpo) {
+  const { proposta } = separarProposta(corpo);
+  if (!proposta) return [];
+  const m = /^###\s+Partes\s*$([\s\S]*?)(?=^###\s|^Depende de:|(?![\s\S]))/im.exec(proposta);
+  if (!m) return [];
+  return m[1]
+    .split(/\r?\n/)
+    .map((linha) => /^\s*\d+[.)]\s+(.+)$/.exec(linha)?.[1]?.trim())
+    .filter(Boolean);
+}
+
+// ---------------------------------------------------------------------------
+// Consultas compostas
+// ---------------------------------------------------------------------------
+
+/** Primeira linha do aviso para um PR: usa a issue do "Closes #n" quando houver. */
+export async function linhaDoPR(numeroPR, opcoes = {}) {
+  const pr = await gh('GET', `${caminhoRepo()}/pulls/${numeroPR}`, undefined, opcoes);
+  const issue = extrairCloses(pr.body);
+  if (issue) {
+    try {
+      const dados = await gh('GET', `${caminhoRepo()}/issues/${issue}`, undefined, opcoes);
+      return { linha: linhaAviso(issue, dados.title), pr, issue };
+    } catch (erro) {
+      if (erro.status !== 404) throw erro;
+    }
+  }
+  return { linha: linhaAvisoPR(numeroPR, pr.title), pr, issue: null };
+}
+
+// ---------------------------------------------------------------------------
+// Guardas de publicação e de caminhos
+// ---------------------------------------------------------------------------
+
+/** Arquivos (caminhos relativos à raiz) que caem em CAMINHOS_PROTEGIDOS. */
+export function arquivosProibidos(arquivos) {
+  return (arquivos ?? []).filter((f) => {
+    const caminho = String(f ?? '').replace(/^\.\//, '');
+    return CAMINHOS_PROTEGIDOS.some((p) => (p.endsWith('/') ? caminho.startsWith(p) : caminho === p));
+  });
+}
+
+/** Formatos de segredo que nunca podem sair num comentário, PR ou aviso. */
+export const PADROES_SEGREDO = Object.freeze([
+  { nome: 'chave da Anthropic', regex: /sk-ant-[A-Za-z0-9_-]{10,}/ },
+  { nome: 'token do GitHub', regex: /\bgh[pousr]_[A-Za-z0-9]{20,}/ },
+  { nome: 'token fino do GitHub', regex: /\bgithub_pat_[A-Za-z0-9_]{20,}/ },
+  { nome: 'JWT', regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}/ },
+  { nome: 'token de bot do Telegram', regex: /\b\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/ },
+]);
+
+/** Nomes dos formatos de segredo achados no texto (lista vazia = nada achado). Nunca devolve o segredo. */
+export function acharSegredos(texto) {
+  const t = String(texto ?? '');
+  return PADROES_SEGREDO.filter((p) => p.regex.test(t)).map((p) => p.nome);
+}
+
+/**
+ * O que falta na main para a esteira acordar o Claude numa obra (lista vazia = pode).
+ * regras = resposta de GET /repos/{o}/{r}/rules/branches/{branch} (lista de { type, parameters }).
+ * Confere os PARÂMETROS que de fato impedem merge sem o dono, não só o tipo das regras: com 0 aprovações, ou
+ * sem a revisão de Code Owners, o app do Claude poderia aprovar e mesclar um PR da esteira (o autor desses PRs
+ * é o github-actions[bot], não o app).
+ */
+export const REGRAS_EXIGIDAS_MAIN = Object.freeze(['pull_request', 'non_fast_forward']);
+export const CHECKS_EXIGIDOS_MAIN = Object.freeze(['testes', 'actionlint']);
+
+export function regrasFaltandoNaMain(regras) {
+  const lista = Array.isArray(regras) ? regras.filter((r) => r && typeof r === 'object') : [];
+  const falta = REGRAS_EXIGIDAS_MAIN.filter((t) => !lista.some((r) => r.type === t));
+  const prs = lista.filter((r) => r.type === 'pull_request').map((r) => r.parameters ?? {});
+  if (prs.length) {
+    if (!prs.some((p) => Number(p.required_approving_review_count) >= 1)) falta.push('pelo menos 1 aprovação no PR');
+    if (!prs.some((p) => p.require_code_owner_review === true)) falta.push('revisão de Code Owners');
+    if (!prs.some((p) => p.dismiss_stale_reviews_on_push === true)) falta.push('descartar aprovação velha a cada push');
+  }
+  const checks = new Set(lista
+    .filter((r) => r.type === 'required_status_checks')
+    .flatMap((r) => (Array.isArray(r.parameters?.required_status_checks) ? r.parameters.required_status_checks : []))
+    .map((c) => c?.context));
+  for (const nome of CHECKS_EXIGIDOS_MAIN) if (!checks.has(nome)) falta.push(`check obrigatório ${nome}`);
+  return falta;
+}

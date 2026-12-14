@@ -121,3 +121,48 @@ export function corposRun(texto) {
   });
   return achados;
 }
+
+/** Pares "chave: valor" de um bloco (as linhas abaixo da primeira, um nível a mais) ou de um mapa em linha. */
+export function paresDoBloco(linhasDoBloco) {
+  const pares = new Map();
+  if (!linhasDoBloco?.length) return pares;
+  const emLinha = /:\s*\{(.*)\}\s*$/.exec(linhasDoBloco[0]);
+  if (emLinha) {
+    for (const parte of emLinha[1].split(',')) {
+      const m = /^\s*([A-Za-z0-9_-]+):\s*(.*?)\s*$/.exec(parte);
+      if (m) pares.set(m[1], m[2]);
+    }
+    return pares;
+  }
+  const nivel = linhasDoBloco.slice(1).find((l) => l.trim() && !l.trim().startsWith('#'));
+  if (!nivel) return pares;
+  const r = recuo(nivel);
+  for (const l of linhasDoBloco.slice(1)) {
+    if (recuo(l) !== r) continue;
+    const m = /^\s*([A-Za-z0-9_-]+):\s*(.*?)\s*$/.exec(l);
+    if (m) pares.set(m[1], m[2]);
+  }
+  return pares;
+}
+
+/** Permissões de um job como objeto { escopo: 'read' | 'write' }. */
+export function permissoesDoJob(linhasDoJob) {
+  return Object.fromEntries(paresDoBloco(chaveDoJob(linhasDoJob, 'permissions')));
+}
+
+/** Linhas de uma chave de topo do arquivo ("on:", "permissions:"…), com o bloco abaixo dela. */
+export function chaveDoTopo(texto, chave) {
+  const linhas = texto.split('\n');
+  const i = linhas.findIndex((l) => new RegExp(`^${chave}:`).test(l));
+  if (i < 0) return null;
+  let fim = i + 1;
+  while (fim < linhas.length && (!linhas[fim].trim() || /^\s/.test(linhas[fim]) || linhas[fim].startsWith('#'))) fim++;
+  return linhas.slice(i, fim);
+}
+
+/** Jobs de que um job depende (needs: x ou needs: [x, y]). */
+export function needsDoJob(linhasDoJob) {
+  const linha = chaveDoJob(linhasDoJob, 'needs')?.[0] ?? '';
+  const valor = linha.replace(/^\s*needs:\s*/, '').replace(/[[\]]/g, '');
+  return valor.split(',').map((s) => s.trim()).filter(Boolean);
+}

@@ -1,0 +1,276 @@
+name: Esteira · triagem (núcleo)
+
+# Workflow reutilizável, chamado pelo .github/workflows/esteira-triagem.yml do repositório alvo (o chamador, que
+# filtra o evento e põe a corrida na fila esteira-conversa). Três jobs:
+#   decidir  → portão, sem Claude: config da branch padrão, pessoa, estado, contrato e credencial; devolve o commit.
+#   claude   → o único job com o Claude, só leitura: baixa o commit conferido, monta o pedido e roda o PO.
+#   concluir → runner novo, sem a credencial do Claude: confere se o Claude rodou, aplica a triagem, pausa e avisa.
+# Texto de issue e comentário entra só como dado, por env: (nenhum ${{ }} dentro de run:).
+
+on:
+  workflow_call:
+    inputs:
+      chamador:
+        description: Versão do contrato do chamador (CONTRATO.md)
+        type: string
+        required: false
+        default: '0'
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      TELEGRAM_BOT_TOKEN:
+        required: false
+      TELEGRAM_CHAT_ID:
+        required: false
+      ESTEIRA_WEBHOOK_URL:
+        required: false
+      # Chave da App de envio (B+). Só as obras usam; declarada aqui para os 4 chamadores com Claude serem iguais.
+      ESTEIRA_APP_PRIVATE_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  decidir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      rodar: ${{ steps.portao.outputs.rodar }}
+      issue: ${{ steps.portao.outputs.issue }}
+      rodada: ${{ steps.portao.outputs.rodada }}
+      linha: ${{ steps.portao.outputs.linha }}
+      sha: ${{ steps.portao.outputs.sha }}
+      config: ${{ steps.portao.outputs.config }}
+      node: ${{ steps.portao.outputs.node }}
+      modelo: ${{ steps.portao.outputs.modelo }}
+    steps:
+      - name: Localiza o núcleo
+        id: nucleo
+        uses: $/acoes/localizar
+        with:
+          sha: ${{ job.workflow_sha }}
+
+      - name: Baixa a branch padrão
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Instala o Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      # A credencial do Claude só aparece aqui dentro desta expressão, que devolve ok, falta ou quebra.
+      - name: Portão (pessoa, estado, contrato, credencial)
+        id: portao
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHAMADOR: ${{ inputs.chamador }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          CREDENCIAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && 'falta' || (contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('"\n"')) || contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('"\r"'))) && 'quebra' || 'ok' }}
+        run: node "$NUCLEO/scripts/autorizar.mjs" triagem
+
+  claude:
+    needs: decidir
+    if: needs.decidir.outputs.rodar == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      issues: read
+    env:
+      # Tira as credenciais (OAuth do Claude) do ambiente dos subprocessos que o Claude abrir.
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+    outputs:
+      conclusao: ${{ steps.claude.outputs.conclusion }}
+      saida: ${{ steps.claude.outputs.structured_output }}
+      preparo: ${{ steps.preparar.outputs.motivo || steps.isolamento.outputs.motivo }}
+      envio: ${{ steps.fim.outputs.envio }}
+      erro_api: ${{ steps.fim.outputs.erro_api }}
+      subtipo: ${{ steps.fim.outputs.subtipo }}
+      libera: ${{ steps.fim.outputs.libera }}
+      modo: ${{ steps.fim.outputs.modo }}
+    steps:
+      - name: Localiza o núcleo
+        id: nucleo
+        uses: $/acoes/localizar
+        with:
+          sha: ${{ job.workflow_sha }}
+
+      # Pelo SHA que o portão conferiu, nunca pelo nome da branch.
+      - name: Baixa o commit conferido
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.decidir.outputs.sha }}
+          persist-credentials: false
+
+      - name: Instala o Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ needs.decidir.outputs.node }}
+          package-manager-cache: false
+
+      - name: Confere o checkout e monta o pedido
+        id: preparar
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ESTEIRA_CONFIG: ${{ needs.decidir.outputs.config }}
+          SHA: ${{ needs.decidir.outputs.sha }}
+          ISSUE: ${{ needs.decidir.outputs.issue }}
+          RODADA: ${{ needs.decidir.outputs.rodada }}
+          MODELO: ${{ needs.decidir.outputs.modelo }}
+        run: node "$NUCLEO/scripts/preparar-claude.mjs" triagem
+
+      - name: Isolamento e gancho
+        id: isolamento
+        if: steps.preparar.outputs.pronto == 'true'
+        uses: $/acoes/isolamento
+        with:
+          bwrap: nao
+          gancho: sim
+
+      # O GITHUB_TOKEN só de leitura do job vai para o action, que pula a troca OIDC: nenhum job pede o token OIDC.
+      - name: PO faz a triagem (Claude, só leitura)
+        id: claude
+        if: steps.isolamento.outputs.pronto == 'true'
+        timeout-minutes: 20
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        env:
+          CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: '1'
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          allowed_bots: 'github-actions[bot]'
+          prompt: ${{ steps.preparar.outputs.prompt }}
+          claude_args: ${{ steps.preparar.outputs.claude_args }}
+
+      - name: Descarta o .git e lê o resultado
+        id: fim
+        if: always()
+        shell: /usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        env:
+          EXECUCAO: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          # 1. Neutraliza o git da limpeza do actions/checkout antes de qualquer coisa que possa falhar.
+          { echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_0=core.fsmonitor"; echo "GIT_CONFIG_VALUE_0=false"
+            echo "GIT_CONFIG_KEY_1=core.hooksPath"; echo "GIT_CONFIG_VALUE_1=/dev/null"; } >> "$GITHUB_ENV"
+          # 2. Devolve as permissões e apaga o .git. Nada aqui derruba o passo.
+          chmod u+rwx "$GITHUB_WORKSPACE" 2>/dev/null || true
+          chmod -R u+rwX "$GITHUB_WORKSPACE/.git" 2>/dev/null || true
+          rm -rf -- "$GITHUB_WORKSPACE/.git" || true
+          # 3. Só códigos, com regex estrita: do gancho e do arquivo de execução do action.
+          r="$RUNNER_TEMP/esteira-gancho/resultado"
+          for chave in envio erro_api; do
+            v=$(sed -n "s/^${chave}=\([a-z_]\{1,40\}\)\$/\1/p" "$r" 2>/dev/null | tail -n 1) || v=
+            echo "${chave}=${v}" >> "$GITHUB_OUTPUT"
+          done
+          cod() { jq -r "$1" "$EXECUCAO" 2>/dev/null | head -n 1 | grep -xE "$2" || true; }
+          echo "subtipo=$(cod '[.[]|select(.type=="result")]|last|.subtype//empty' '[a-z_]{1,40}')" >> "$GITHUB_OUTPUT"
+          echo "libera=$(cod '[.[]|select(.type=="rate_limit_event" and .rate_limit_info.status=="rejected")]|last|.rate_limit_info.resetsAt//empty' '[0-9]{1,13}')" >> "$GITHUB_OUTPUT"
+          echo "modo=$(cod '[.[]|select(.type=="system" and .subtype=="init")]|first|.permissionMode//empty' '[A-Za-z]{1,20}')" >> "$GITHUB_OUTPUT"
+          # 4. Só isto falha o passo.
+          if pgrep -f esteira-canario >/dev/null; then echo "::error::um processo do isolamento sobreviveu ao Claude"; exit 1; fi
+          if [ -e "$GITHUB_WORKSPACE/.git" ]; then echo "::error::o .git do job não pôde ser apagado"; exit 1; fi
+
+  concluir:
+    needs: [decidir, claude]
+    if: always() && needs.decidir.outputs.rodar == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Localiza o núcleo
+        id: nucleo
+        uses: $/acoes/localizar
+        with:
+          sha: ${{ job.workflow_sha }}
+
+      # Sem checkout: a triagem só fala com a API, e o config chega validado pela saída do decidir.
+      - name: Instala o Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ needs.decidir.outputs.node }}
+          package-manager-cache: false
+
+      - name: O Claude rodou de verdade?
+        id: resultado
+        env:
+          FLUXO: triagem
+          ISSUE: ${{ needs.decidir.outputs.issue }}
+          RESULTADO_JOB: ${{ needs.claude.result }}
+          CONCLUSAO: ${{ needs.claude.outputs.conclusao }}
+          PREPARO: ${{ needs.claude.outputs.preparo }}
+          ENVIO: ${{ needs.claude.outputs.envio }}
+          ERRO_API: ${{ needs.claude.outputs.erro_api }}
+          SUBTIPO: ${{ needs.claude.outputs.subtipo }}
+          LIBERA: ${{ needs.claude.outputs.libera }}
+          MODO: ${{ needs.claude.outputs.modo }}
+          SAIDA: ${{ needs.claude.outputs.saida }}
+        run: node "$NUCLEO/scripts/resultado.mjs"
+
+      - name: Garante os labels
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node "$NUCLEO/scripts/labels.mjs"
+
+      - name: Aplica a triagem na issue
+        id: aplicar
+        if: steps.resultado.outputs.rodou == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ESTEIRA_CONFIG: ${{ needs.decidir.outputs.config }}
+          SAIDA: ${{ needs.claude.outputs.saida }}
+          ISSUE: ${{ needs.decidir.outputs.issue }}
+          RODADA: ${{ needs.decidir.outputs.rodada }}
+        run: node "$NUCLEO/scripts/aplicar-triagem.mjs"
+
+      - name: Avisa
+        if: steps.aplicar.outputs.aviso != ''
+        uses: $/acoes/avisar
+        with:
+          canal: telegram
+          texto: ${{ steps.aplicar.outputs.aviso }}
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          chat: ${{ secrets.TELEGRAM_CHAT_ID }}
+
+      # ---- falha: pausa a issue com o motivo e avisa (um aviso só) ----
+      - name: Pausa a issue
+        id: pausar
+        if: always() && (steps.resultado.outputs.rodou != 'true' || steps.aplicar.outcome == 'failure')
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ISSUE: ${{ needs.decidir.outputs.issue }}
+          MOTIVO: ${{ steps.resultado.outputs.rodou != 'true' && steps.resultado.outputs.motivo || steps.aplicar.outputs.motivo || 'erro inesperado na triagem' }}
+        run: node "$NUCLEO/scripts/pausar.mjs" "$ISSUE" triagem "$MOTIVO"
+
+      - name: Avisa a pausa
+        if: always() && steps.pausar.outputs.aviso != ''
+        uses: $/acoes/avisar
+        with:
+          canal: telegram
+          texto: ${{ steps.pausar.outputs.aviso }}
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          chat: ${{ secrets.TELEGRAM_CHAT_ID }}
+
+      - name: Avisa que nem a pausa deu certo
+        if: always() && steps.pausar.outcome == 'failure'
+        uses: $/acoes/avisar
+        with:
+          canal: telegram
+          texto: |-
+            ${{ needs.decidir.outputs.linha }}
+            A triagem falhou e não consegui registrar a pausa na issue. Veja: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          chat: ${{ secrets.TELEGRAM_CHAT_ID }}

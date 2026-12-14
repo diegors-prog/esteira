@@ -1,0 +1,38 @@
+# Esteira · triagem. Gerado a partir do núcleo {{VERSAO}}. Não edite à mão: a atualização regenera este arquivo.
+# Lógica e segurança em diegors-prog/esteira. Os filtros do if: fazem parte do contrato 1 (CONTRATO.md).
+name: Esteira · triagem
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue: { description: Número da issue, required: true, type: string }
+permissions: {}
+jobs:
+  esteira:
+    if: >-
+      vars.ESTEIRA_DESLIGADA != 'true' && (github.event_name == 'workflow_dispatch' || (
+        github.event_name == 'issues' && github.event.label.name == 'esteira:ideia' &&
+        github.event.sender.type != 'Bot' &&
+        (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) ||
+         github.event.sender.login == github.repository_owner)) || (
+        github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+        github.event.comment.user.type != 'Bot' &&
+        !contains(github.event.comment.body, '<!-- esteira:bot') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+        (contains(github.event.issue.labels.*.name, 'esteira:perguntas') ||
+         contains(github.event.issue.labels.*.name, 'esteira:proposta') ||
+         contains(github.event.issue.labels.*.name, 'esteira:pausada'))))
+    concurrency: { group: esteira-conversa, cancel-in-progress: false, queue: max }
+    permissions: { contents: read, issues: write }
+    uses: diegors-prog/esteira/.github/workflows/esteira-triagem.yml@{{SHA}} # {{VERSAO}}
+    with: { chamador: '1' }
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      ESTEIRA_WEBHOOK_URL: ${{ secrets.ESTEIRA_WEBHOOK_URL }}
+      ESTEIRA_APP_PRIVATE_KEY: ${{ secrets.ESTEIRA_APP_PRIVATE_KEY }}

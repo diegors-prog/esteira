@@ -165,8 +165,25 @@ describe('arquivos de base', () => {
     assert.match(ler('LICENSE'), /^MIT License\n/);
   });
 
-  it('o actionlint só ignora o $/ das actions do núcleo', () => {
+  it('os erros do actionlint viram anotação (o matcher é registrado antes do passo que roda o actionlint)', () => {
+    const matcher = JSON.parse(ler('.github/actionlint-matcher.json'));
+    const [padrao] = matcher.problemMatcher[0].pattern;
+    const re = new RegExp(padrao.regexp);
+    const m = re.exec('.github/workflows/x.yml:12:7: property "y" is not defined in object type {} [expression]');
+    assert.ok(m, 'o padrão não reconhece a saída do actionlint');
+    assert.deepEqual([m[padrao.file], m[padrao.line], m[padrao.column], m[padrao.code]], ['.github/workflows/x.yml', '12', '7', 'expression']);
+    const lista = passos(jobs(ler('.github/workflows/ci.yml')).get('actionlint'));
+    const iMatcher = lista.findIndex((p) => p.some((l) => l.includes('::add-matcher::.github/actionlint-matcher.json')));
+    const iLint = lista.findIndex((p) => /^docker:\/\/rhysd\/actionlint@/.test(valorNoPasso(p, 'uses') ?? ''));
+    assert.ok(iMatcher >= 0 && iLint > iMatcher);
+    assert.equal(valorNoPasso(lista[iLint], 'args'), '-no-color');
+  });
+
+  it('o actionlint só ignora o $/ das actions do núcleo e o job.workflow_sha', () => {
     const ignores = ler('.github/actionlint.yaml').split('\n').filter((l) => /^\s+- '/.test(l));
-    assert.deepEqual(ignores.map((l) => l.trim()), [`- 'specifying action "\\$/acoes/[a-z-]+" in invalid format'`]);
+    assert.deepEqual(ignores.map((l) => l.trim()), [
+      `- 'specifying action "\\$/acoes/[a-z-]+" in invalid format'`,
+      `- 'property "workflow_sha" is not defined in object type \\{check_run_id: number; container:'`,
+    ]);
   });
 });
