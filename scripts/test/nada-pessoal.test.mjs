@@ -6,6 +6,8 @@
 //   o login sozinho só no LICENSE (as duas exceções valem para o conteúdo deles, não para os caminhos);
 // - e-mail, só com o domínio reservado .invalid;
 // - o nome do agente pessoal do dono, montado aqui na hora, em arquivo nenhum;
+// - caminho de home (/Users/<x>/, /home/<x>/, C:\Users\<x>\), que traz o usuário da máquina;
+// - IPv4 fora do 127.0.0.0/8, do 0.0.0.0 e das faixas de documentação;
 // - nenhum formato de segredo do lib (PADROES_SEGREDO);
 // - termos proibidos (nomes, clientes, projetos) só pelo hash sha256, para a lista não publicar o que protege;
 // - nada da demo no código do núcleo: nada fixo que seja de um repositório alvo (pasta, comando, checks, base).
@@ -132,6 +134,36 @@ function emailsProibidos(texto) {
   return [...texto.matchAll(REGEX_EMAIL)].filter((m) => !/\.invalid$/i.test(m[1])).map((m) => linhaDe(texto, m.index));
 }
 
+/**
+ * Caminho de home, que traz o usuário da máquina: /Users/<x>/ e /home/<x>/ (menos /home/runner/, a home do runner do
+ * GitHub) e C:\Users\<x>\ (também com a barra dobrada de uma string ou com "/"). Só no começo de um caminho: em
+ * "exemplo.invalid/home/x/" é pedaço de URL. <x> é um nome de usuário (letras, números, ".", "_" e "-"; no Windows,
+ * também espaço): "<usuario>", "$USER" e "%USERNAME%" são marcadores, não alguém.
+ */
+const HOME_UNIX = /\/(?:Users|home)\/(?!runner\/)[\p{L}\p{N}._-]+\//u;
+const HOME_WINDOWS = /[A-Za-z]:(?:\\{1,2}|\/)[Uu]sers(?:\\{1,2}|\/)[\p{L}\p{N}._-][\p{L}\p{N}._ -]*[\\/]/u;
+// As duas numa regex só: o "/Users/<x>/" de dentro de um "C:/Users/<x>/" não conta de novo.
+const REGEX_HOME = new RegExp(`(?<![\\p{L}\\p{N}_.-])(?:${HOME_WINDOWS.source}|${HOME_UNIX.source})`, 'gu');
+
+/** Linhas com caminho de home. */
+function caminhosDeHome(texto) {
+  return [...texto.matchAll(REGEX_HOME)].map((m) => linhaDe(texto, m.index));
+}
+
+/**
+ * IPv4: quatro números de 0 a 255 separados por ponto, sem letra, número, ponto, "_" ou "-" grudado antes nem letra,
+ * número ou ".<número>" depois. Assim v1.2.3.4, 1.7.12, 2.1.345 e pedaço de SHA ou de um número maior não são IP.
+ */
+const REGEX_IPV4 = /(?<![\p{L}\p{N}_.-])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\p{L}\p{N}_]|\.\p{N})/gu;
+
+/** Os IPs liberados: 127.0.0.0/8, 0.0.0.0 e as faixas de documentação (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24). */
+const IP_LIBERADO = /^(?:127\.|0\.0\.0\.0$|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.)/;
+
+/** Linhas com IPv4 fora de IP_LIBERADO. */
+function ipsProibidos(texto) {
+  return [...texto.matchAll(REGEX_IPV4)].filter((m) => !IP_LIBERADO.test(m[0])).map((m) => linhaDe(texto, m.index));
+}
+
 /** Os formatos de segredo do lib (PADROES_SEGREDO) no texto, linha a linha: [{ linha, nome }]. */
 function segredosDoTexto(texto) {
   return texto.split('\n').flatMap((linha, i) => PADROES_SEGREDO
@@ -206,6 +238,8 @@ const REGRAS = Object.freeze({
     .map(({ linha, forma }) => `${arquivo}:${linha}: login do dono (${forma})`),
   email: (arquivo, texto) => emailsProibidos(texto).map((linha) => `${arquivo}:${linha}: e-mail fora do .invalid`),
   agente: (arquivo, texto) => linhasComPalavra(texto, AGENTE).map((linha) => `${arquivo}:${linha}: o nome do agente pessoal`),
+  home: (arquivo, texto) => caminhosDeHome(texto).map((linha) => `${arquivo}:${linha}: caminho de home`),
+  ip: (arquivo, texto) => ipsProibidos(texto).map((linha) => `${arquivo}:${linha}: IPv4 fora das faixas liberadas`),
   segredo: (arquivo, texto) => segredosDoTexto(texto).map(({ linha, nome }) => `${arquivo}:${linha}: ${nome}`),
   termo: (arquivo, texto, memoria) => acharProibidos(texto, PROIBIDOS_SHA256, memoria).map((a) => mensagemDoTermo(arquivo, a)),
 });
@@ -316,6 +350,50 @@ describe('nada pessoal nos arquivos versionados', () => {
     assert.deepEqual(varrer(arquivosComTexto(), ['agente']), []);
   });
 
+  it('nenhum caminho de home: /Users/<x>/, /home/<x>/ (menos o do runner) e C:\\Users\\<x>\\, só no começo de um caminho', () => {
+    // Caminhos montados na hora: este arquivo não carrega nenhum.
+    const unix = (...partes) => ['', ...partes].join('/');
+    const amostra = [
+      `cd ${unix('Users', 'fulano', 'repositorios', 'esteira')}`,
+      `PATH=${unix('usr', 'bin')}:${unix('home', 'fulano.detal_2', 'bin')}`,
+      `file://${unix('Users', 'Fulano-Detal', 'x')}`,
+      ['C:', 'Users', 'Fulano Detal', 'Documents'].join('\\'),
+      `"${['c:', 'users', 'fulano', 'x'].join('\\\\')}"`,
+      ['D:', 'Users', 'fulano', 'x'].join('/'),
+      unix('home', 'runnerx', 'work'),
+    ];
+    assert.deepEqual(caminhosDeHome(amostra.join('\n')), [1, 2, 3, 4, 5, 6, 7]);
+    const nada = [
+      'Read(//home/runner/work/_temp/**) e /home/runner/work',
+      'https://exemplo.invalid/home/fulano/ e repo/Users/fulano/',
+      '/Users/<usuario>/, /home/$USER/, C:\\Users\\%USERNAME%\\, ~/repositorios e $HOME/x',
+      'GET /users/fulano/repos (a API, em minúsculas), /usr/local/bin e /home/',
+    ];
+    assert.deepEqual(caminhosDeHome(nada.join('\n')), []);
+    assert.deepEqual(varrer(arquivosComTexto(), ['home']), []);
+  });
+
+  it('IPv4 só no 127.0.0.0/8, no 0.0.0.0 e nas faixas de documentação; versão, SHA e número maior não são IP', () => {
+    // IPs montados na hora: este arquivo não carrega nenhum fora das faixas liberadas.
+    const ip = (...numeros) => numeros.join('.');
+    const amostra = [
+      `ssh ${ip(10, 0, 0, 1)}`,
+      `tailnet ${ip(100, 87, 10, 20)}:22`,
+      `(${ip(192, 168, 0, 10)}).`,
+      `${ip(8, 8, 8, 8)}/32 e ${ip(255, 255, 255, 255)}`,
+      `${ip(0, 0, 0, 1)} e ${ip(192, 0, 20, 1)}`,
+      `usuario@${ip(172, 16, 5, 4)}`,
+    ];
+    assert.deepEqual(ipsProibidos(amostra.join('\n')), [1, 2, 3, 4, 4, 5, 5, 6]);
+    const nada = [
+      '127.0.0.1:8080, 127.255.255.254, 0.0.0.0/0, 192.0.2.10, 198.51.100.7 e 203.0.113.45',
+      'v1.2.3.4, 1.7.12, 2.1.345, 1.2.3.4.5, 1234.5.6.7 e 1.2.3.4567',
+      'abc1.2.3.4, a1b2c3d4.5.6.7, 256.1.1.1, 1.2.3.256 e 10.0.0',
+    ];
+    assert.deepEqual(ipsProibidos(nada.join('\n')), []);
+    assert.deepEqual(varrer(arquivosComTexto(), ['ip']), []);
+  });
+
   it('nenhum arquivo versionado casa um formato de segredo (PADROES_SEGREDO, do lib)', () => {
     assert.ok(PADROES_SEGREDO.length >= 5, 'sem formatos de segredo, a varredura passaria à toa');
     assert.deepEqual(varrer(arquivosComTexto(), ['segredo']), []);
@@ -371,6 +449,7 @@ describe('nada pessoal nos caminhos versionados (num repositório de teste)', ()
     mencao: `notas/@${DONO}.md`,
     agente: `notas/${AGENTE}-config.md`,
     email: `notas/${email('fulano.detal', 'exemplo.com.br')}.txt`,
+    ip: `notas/${[10, 1, 2, 3].join('.')}.md`,
     segredo: `notas/gh${'p'}_${'a'.repeat(30)}.txt`,
   });
   let raiz;
@@ -392,7 +471,7 @@ describe('nada pessoal nos caminhos versionados (num repositório de teste)', ()
   });
   after(() => { rmSync(raiz, { recursive: true, force: true }); });
 
-  it('um nome com o login, o agente, um e-mail ou um segredo é acusado; o LICENSE e o CODEOWNERS não liberam caminho', () => {
+  it('um nome com o login, o agente, um e-mail, um IP ou um segredo é acusado; o LICENSE e o CODEOWNERS não liberam caminho', () => {
     const lista = versionados(raiz);
     const em = (nome, regra) => `${CAMINHOS}:${lista.indexOf(nome) + 1}: ${regra}`;
     assert.ok(Object.values(NOMES).every((nome) => lista.includes(nome)), 'o git não listou os nomes do teste');
@@ -401,6 +480,7 @@ describe('nada pessoal nos caminhos versionados (num repositório de teste)', ()
       em(NOMES.mencao, 'login do dono (mencao)'),
       em(NOMES.agente, 'o nome do agente pessoal'),
       em(NOMES.email, 'e-mail fora do .invalid'),
+      em(NOMES.ip, 'IPv4 fora das faixas liberadas'),
       em(NOMES.segredo, 'token do GitHub'),
     ].sort());
   });
