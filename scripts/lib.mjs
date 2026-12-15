@@ -737,27 +737,36 @@ export function ehProtegido(caminho, extras) {
     || extras.some(casa);
 }
 
-/** Caractere que fica como está no JSON de nomeSeguro: letra (com acento), número, espaço, ".", "_", "/" e "-". */
-const CARACTERE_LEGIVEL = /^[\p{L}\p{M}\p{N} ._/-]$/u;
+/**
+ * Caractere que fica como está no JSON de nomeSeguro: letra (com acento), número, espaço, ".", "_", "/" e "-". Os
+ * ignoráveis (\p{Default_Ignorable_Code_Point}) ficam de fora: há letras e marcas invisíveis entre eles.
+ */
+const CARACTERE_LEGIVEL = /^(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{M}\p{N} ._/-]$/u;
 const ESCAPE_CURTO = Object.freeze({ '\n': '\\n', '\r': '\\r', '\t': '\\t' });
 
+/** O caractere como \uXXXX, uma por unidade UTF-16: o JSON.parse devolve o caractere. */
+function escaparUnidades(c) {
+  let escapado = '';
+  for (let i = 0; i < c.length; i++) escapado += `\\u${c.charCodeAt(i).toString(16).padStart(4, '0')}`;
+  return escapado;
+}
+
 /**
- * Nome de arquivo para um texto público (comentário, resumo, anotação). Só com [A-Za-z0-9._/-], sai como está. O
- * resto sai em JSON, cortado em 120 caracteres: letra com acento e espaço ficam legíveis; quebra de linha, retorno e
- * tabulação viram \n, \r e \t; qualquer outro caractere vira \uXXXX (aspas, crase, @, #, <, >, colchetes, os
- * invisíveis e os que mudam a direção do texto). Assim o nome não quebra a linha nem vira markdown, menção ou
+ * Nome de arquivo para um texto público (comentário, resumo, anotação). Só com [A-Za-z0-9._/-] e sem começar com
+ * "www.", sai como está. O resto sai em JSON, cortado em 120 caracteres: letra com acento e espaço ficam legíveis;
+ * quebra de linha, retorno e tabulação viram \n, \r e \t; qualquer outro caractere vira \uXXXX (aspas, crase, @, #,
+ * <, >, colchetes, os invisíveis e os que mudam a direção do texto), e também o ponto de "www." (sem diferenciar
+ * maiúsculas), que o GitHub transformaria em link. Assim o nome não quebra a linha nem vira markdown, menção, link ou
  * marcador da esteira, e JSON.parse devolve o nome original quando não houve corte.
  */
 export function nomeSeguro(caminho) {
   const texto = String(caminho ?? '');
-  if (/^[A-Za-z0-9._/-]+$/.test(texto)) return texto;
+  if (/^[A-Za-z0-9._/-]+$/.test(texto) && !/^www\./i.test(texto)) return texto;
   const corpo = Array.from(texto, (c) => {
     if (CARACTERE_LEGIVEL.test(c)) return c;
     if (Object.hasOwn(ESCAPE_CURTO, c)) return ESCAPE_CURTO[c];
-    let escapado = '';
-    for (let i = 0; i < c.length; i++) escapado += `\\u${c.charCodeAt(i).toString(16).padStart(4, '0')}`;
-    return escapado;
-  }).join('');
+    return escaparUnidades(c);
+  }).join('').replace(/(www)\./gi, (_, www) => `${www}${escaparUnidades('.')}`);
   return truncar(`"${corpo}"`, 120);
 }
 

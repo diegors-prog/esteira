@@ -719,6 +719,36 @@ describe('nomeSeguro', () => {
     assert.ok(seguro.startsWith('"lib/éé'));
     assert.ok(seguro.endsWith('…'));
   });
+
+  /** O escape \uXXXX de cada unidade, montado aqui: o arquivo de teste não carrega a sequência escrita. */
+  const u = (...unidades) => unidades.map((unidade) => `\\u${unidade.toString(16).padStart(4, '0')}`).join('');
+
+  it('"www." no começo, sem diferenciar maiúsculas: sai em JSON com o ponto escapado, e o GitHub não faz link', () => {
+    assert.equal(nomeSeguro('www.exemplo-malicioso.com/CLAUDE.md'), `"www${u(0x2e)}exemplo-malicioso.com/CLAUDE.md"`);
+    assert.equal(nomeSeguro('WWW.exemplo.com'), `"WWW${u(0x2e)}exemplo.com"`);
+    assert.equal(nomeSeguro('Www.x'), `"Www${u(0x2e)}x"`);
+    // No JSON o espaço fica legível, e "www." depois de espaço também viraria link.
+    assert.equal(nomeSeguro('docs/x www.exemplo.com/CLAUDE.md'), `"docs/x www${u(0x2e)}exemplo.com/CLAUDE.md"`);
+    for (const nome of ['www.exemplo-malicioso.com/CLAUDE.md', 'WWW.exemplo.com', 'docs/x www.exemplo.com/CLAUDE.md']) {
+      const seguro = nomeSeguro(nome);
+      assert.equal(JSON.parse(seguro), nome, seguro);
+      assert.doesNotMatch(seguro, /www\./i, seguro);
+    }
+  });
+  it('só com [A-Za-z0-9._/-] e sem começar com "www.": continua saindo cru', () => {
+    for (const nome of ['lib/www.js', 'a/www.exemplo.com', 'wwwx.js', 'www', '.www.x', 'lib/a-b_c.js', 'CLAUDE.md']) {
+      assert.equal(nomeSeguro(nome), nome);
+    }
+  });
+  it('os ignoráveis saem como \\uXXXX, também os que são letra ou marca', () => {
+    for (const ponto of [0x034F, 0xFE0F, 0x3164, 0x115F, 0xFFA0, 0x1160, 0x180B, 0x17B4, 0x00AD, 0x200B]) {
+      const seguro = nomeSeguro(`CLAUDE${cp(ponto)}.md`);
+      assert.equal(seguro, `"CLAUDE${u(ponto)}.md"`, `U+${ponto.toString(16)}`);
+      assert.equal(JSON.parse(seguro), `CLAUDE${cp(ponto)}.md`);
+    }
+    assert.equal(nomeSeguro(`a${cp(0xE0100)}b`), `"a${u(0xDB40, 0xDD00)}b"`);
+    assert.equal(nomeSeguro('.claude/é/x'), '".claude/é/x"');
+  });
 });
 
 describe('branches da esteira', () => {
