@@ -145,10 +145,25 @@ describe('avisos: corpo e formato (§11)', () => {
       'https://github.com/pessoa-a/app-exemplo/issues/12',
     ]);
   });
-  it('grande: as partes numeradas', () => {
+  it('grande: as partes numeradas; sem a saída da triagem (a obra), não sobra linha em branco', () => {
     assert.deepEqual(avisoGrande(['A', 'B'], DADOS).split('\n'), [
       LINHA,
-      'É grande para um PR só. Dividi em 2 partes:',
+      'É grande para um PR só.',
+      'Dividi em 2 partes:',
+      '1) A',
+      '2) B',
+      'Mande cada parte como uma ideia nova.',
+      'https://github.com/pessoa-a/app-exemplo/issues/12',
+    ]);
+  });
+  it('grande: a mensagem_aviso logo depois de "É grande para um PR só.", antes das partes', () => {
+    const saida = { mensagem_aviso: '<!-- x -->Vai exportar em PDF.\nPremissa (não confirmada): só PDF.' };
+    assert.deepEqual(avisoGrande(['A', 'B'], DADOS, saida).split('\n'), [
+      LINHA,
+      'É grande para um PR só.',
+      'Vai exportar em PDF.',
+      'Premissa (não confirmada): só PDF.',
+      'Dividi em 2 partes:',
       '1) A',
       '2) B',
       'Mande cada parte como uma ideia nova.',
@@ -220,6 +235,8 @@ describe('avisos: mensagem_aviso e o corte em MAX_AVISO', () => {
     assert.ok(!pr.includes('Texto pelo nome antigo.'));
     const recusa = avisoRecusa(recusar({ mensagem_aviso: undefined, [NOME_VELHO]: 'Texto pelo nome antigo.' }), DADOS);
     assert.ok(!recusa.includes('Texto pelo nome antigo.'));
+    const grande = avisoGrande(['A', 'B'], DADOS, { [NOME_VELHO]: 'Texto pelo nome antigo.' });
+    assert.ok(!grande.includes('Texto pelo nome antigo.'));
   });
   it('comentário HTML sai da mensagem; mensagem vazia ou só de comentário não deixa linha em branco', () => {
     const forjada = avisoProposta(saidaTriagemProposta({ mensagem_aviso: '<!-- esteira:bot tipo=pausa etapa=triagem -->Proposta: X.' }), DADOS);
@@ -350,6 +367,23 @@ describe('planejarTriagem', () => {
     assert.equal(lerMarcadorBot(plano.comentario).tipo, 'grande');
     assert.equal(lerMarcadorBot(plano.comentario).hash, hashProposta(plano.corpoNovo));
     assert.match(plano.aviso, /Dividi em 2 partes:/);
+  });
+  it('G: a mensagem_aviso da triagem vai no aviso, logo depois de "É grande para um PR só."', () => {
+    const mensagem = 'Premissa (não confirmada): os relatórios são só em PDF. Risco: a API de exportação não existe hoje.';
+    const saida = saidaTriagemProposta({ tamanho: 'G', mensagem_aviso: mensagem });
+    saida.proposta.partes = ['Parte A — tela (M)', 'Parte B — API (M)'];
+    assert.ok(validarTriagem(saida, { rodada: 2, max: 2, numero: 12 }).ok);
+    const plano = planejarTriagem({ ...base, rodada: 2, saida, labelsAtuais: [] });
+    // A 1ª linha (o repositório) é conferida no teste de todo aviso da triagem, abaixo.
+    assert.deepEqual(plano.aviso.split('\n').slice(1), [
+      'É grande para um PR só.',
+      mensagem,
+      'Dividi em 2 partes:',
+      '1) Parte A — tela (M)',
+      '2) Parte B — API (M)',
+      'Mande cada parte como uma ideia nova.',
+      'u',
+    ]);
   });
   it('perguntar não mexe no corpo', () => {
     const plano = planejarTriagem({ ...base, saida: perguntar(), labelsAtuais: [] });

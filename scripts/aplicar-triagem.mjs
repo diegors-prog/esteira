@@ -106,7 +106,8 @@ export function planejarTriagem({ saida, repositorio, numero, titulo, corpo, url
     if (saida.tamanho === 'G') {
       const partes = saida.proposta.partes.filter((p) => !vazio(p));
       comentario = comentarioGrande(partes, extras);
-      aviso = avisoGrande(partes, dados);
+      // A mensagem_aviso vai junto: em G ela leva a premissa ou o risco, como numa proposta.
+      aviso = avisoGrande(partes, dados, saida);
     } else {
       comentario = comentarioProposta(saida, extras);
       aviso = avisoProposta(saida, dados);

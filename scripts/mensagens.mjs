@@ -136,10 +136,16 @@ export function comentarioGrande(partes, extras = {}) {
   ].join('\n');
 }
 
-export function avisoGrande(partes, { repositorio, numero, titulo, urlIssue }) {
+/**
+ * saida (opcional) é a da triagem: a mensagem_aviso (o que muda e o principal risco ou premissa) vai logo depois de
+ * "É grande para um PR só.", antes das partes. A obra (preparar-obra) chama sem ela, só com as partes do corpo.
+ */
+export function avisoGrande(partes, { repositorio, numero, titulo, urlIssue }, saida = null) {
   return finalizarAviso([
     linhaAviso(repositorio, numero, titulo),
-    `É grande para um PR só. Dividi em ${partes.length} ${plural(partes.length, 'parte', 'partes')}:`,
+    'É grande para um PR só.',
+    textoDoAviso(saida?.mensagem_aviso),
+    `Dividi em ${partes.length} ${plural(partes.length, 'parte', 'partes')}:`,
     ...partes.map((p, i) => `${i + 1}) ${umaLinha(textoDoAviso(p))}`),
     'Mande cada parte como uma ideia nova.',
     urlIssue,
