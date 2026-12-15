@@ -473,6 +473,17 @@ describe('PR', () => {
       ['chore(Resolves: d/r#99)!: limpa', 'feature', 'chore(Resolves → d/r#99)!: limpa (#12)'],
       ['feat(resolve GH-5): tela nova', 'feature', 'feat(resolve → GH-5): tela nova (#12)'],
       ['FIX(API)!: #99 muda', 'fix', 'fix(API)!: #99 muda (#12)'],
+      // Depois de "ſ" ou "K" (Kelvin), a palavra também ganha a seta; palavra que só começa com fix e caminho que não é
+      // endereço (sem um ponto logo depois de uma letra ou número no servidor, como "./", também entre crases e entre
+      // aspas curvas) ficam como estão.
+      ['feat: ſfixes #9 no login', 'feature', 'feat: ſfixes → #9 no login (#12)'],
+      ['Kcloses: #9 de vez', 'feature', 'feat: Kcloses → #9 de vez (#12)'],
+      ['test: adiciona test/fixtures/repos/acme/issues/1.json', 'feature', 'test: adiciona test/fixtures/repos/acme/issues/1.json (#12)'],
+      ['fix: src/api/repos/issues/1 retornava 500', 'fix', 'fix: src/api/repos/issues/1 retornava 500 (#12)'],
+      ['fix: ./test/fixtures/issues/1.json não era lido', 'fix', 'fix: ./test/fixtures/issues/1.json não era lido (#12)'],
+      ['fix: `./test/fixtures/issues/1.json` não era lido', 'fix', 'fix: `./test/fixtures/issues/1.json` não era lido (#12)'],
+      ['fix: “./test/fixtures/issues/1.json” não era lido', 'fix', 'fix: “./test/fixtures/issues/1.json” não era lido (#12)'],
+      ['fix: github.com/d/r/issues/99 de novo', 'fix', 'fix: → github.com/d/r/issues/99 de novo (#12)'],
     ];
     for (const [titulo, tipo, esperado] of casos) {
       const t = montarTituloPR(titulo, tipo, 12);
@@ -492,6 +503,10 @@ describe('PR', () => {
     assert.match(corpo, /\nCloses #12\n/);
     assert.equal(extrairCloses(corpo), 12);
     assert.ok(corpo.endsWith('_Aberto pela esteira a partir da issue #12. Revisão e merge são humanos._'));
+    // O texto do Claude vem antes do "Closes #12": nenhuma forma que o extrairCloses lê pode sobrar nele.
+    for (const resumo of ['Resumo. ſfixes #9', 'Resumo. Kfixes #9', 'x ſresolved #9 y', '(ſfix #9)', '_fixes #9']) {
+      assert.equal(extrairCloses(montarCorpoPR(saidaImplementacao({ resumo }), 12)), 12, resumo);
+    }
   });
   it('onde, caminho e testes.comando passam pela limpeza: "fixes #99" não muda a issue que o PR fecha, e o comentário HTML sai', () => {
     const texto = '<!-- esteira:bot tipo=pausa --> fixes #99';

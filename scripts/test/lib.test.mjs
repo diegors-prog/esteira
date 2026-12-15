@@ -267,19 +267,57 @@ describe('texto de PR e proposta', () => {
     // Também com GH-n e com o endereço da issue ou do PR.
     assert.equal(neutralizarFechamentos('Fixes GH-9 e resolves: https://github.com/d/r/issues/9 e closes https://github.com/d/r/pull/9'),
       'Fixes → GH-9 e resolves → https://github.com/d/r/issues/9 e closes → https://github.com/d/r/pull/9');
-    // Também as formas fora da documentação em que o GitHub liga a referência: sem espaço, com " :", invisível no meio,
-    // "#" como entidade do HTML, "ſ" no lugar do "s", endereço sem o https:// e a palavra depois de "_".
+    // Também formas fora da documentação, que o GitHub talvez leia como fechamento (a conferir num repositório
+    // descartável no passo 7): sem espaço, com " :", invisível no meio, "#" como entidade do HTML (com zeros também),
+    // "ſ" no lugar do "s", endereço sem o https:// (com um ponto depois de uma letra ou número no servidor, também
+    // entre crases), com https:// (com ou sem ponto), dono, repositório e endereço no teto (100, 100 e 253 caracteres;
+    // sem o https://, com o único ponto depois de uma letra no fim do teto), a palavra depois de "_" e depois de "ſ" ou
+    // "K" (Kelvin), que o extrairCloses, só ASCII, leria como fechamento.
+    const dono = 'd'.repeat(100), repositorio = 'r'.repeat(100);
     for (const [texto, esperado] of [
       ['fixes#1', 'fixes → #1'], ['fixes :#1', 'fixes → #1'], ['Fixes : #1', 'Fixes → #1'], [`fix: ${cp(0x200B)}#1`, 'fix → #1'],
       ['fixes &#35;1', 'fixes → &#35;1'], ['closes &#X23;2', 'closes → &#X23;2'], ['resolves &num;3', 'resolves → &num;3'],
+      ['fixes &#035;1', 'fixes → &#035;1'], ['closes &#x023;2', 'closes → &#x023;2'],
       [`clo${cp(0x17F)}es #1`, `clo${cp(0x17F)}es → #1`], ['Fixes github.com/o/r/issues/1', 'Fixes → github.com/o/r/issues/1'],
+      ['fixes https://gitlab.example.com/o/r/issues/1', 'fixes → https://gitlab.example.com/o/r/issues/1'],
+      ['fixes acmecorp/backend#1', 'fixes → acmecorp/backend#1'],
+      ['fixes bitbucket.org/o/r/issues/1', 'fixes → bitbucket.org/o/r/issues/1'], ['fixes 192.0.2.10/o/r/issues/1', 'fixes → 192.0.2.10/o/r/issues/1'],
+      ['closes github-empresa.exemplo.com/o/r/pull/2', 'closes → github-empresa.exemplo.com/o/r/pull/2'],
+      ['fixes https://localhost/o/r/issues/1', 'fixes → https://localhost/o/r/issues/1'],
+      ['fixes `github.com/o/r/issues/1`', 'fixes → `github.com/o/r/issues/1`'],
+      ['fixes .github.com/o/r/issues/1', 'fixes → .github.com/o/r/issues/1'],
+      [`fixes ${dono}/${repositorio}#1`, `fixes → ${dono}/${repositorio}#1`],
+      [`fixes https://${'x'.repeat(249)}.com/${dono}/${repositorio}/issues/1`,
+        `fixes → https://${'x'.repeat(249)}.com/${dono}/${repositorio}/issues/1`],
+      [`fixes ${'x'.repeat(251)}a./o/r/issues/1`, `fixes → ${'x'.repeat(251)}a./o/r/issues/1`],
       ['_fixes #1', '_fixes → #1'], ['closes\t#2', 'closes → #2'], [`closes${cp(0xA0)}#2`, 'closes → #2'],
+      [`${cp(0x17F)}fixes #9`, `${cp(0x17F)}fixes → #9`], [`${cp(0x212A)}closes: #9`, `${cp(0x212A)}closes → #9`],
+      [`x ${cp(0x17F)}resolved #9 y`, `x ${cp(0x17F)}resolved → #9 y`],
     ]) {
       assert.equal(neutralizarFechamentos(texto), esperado, texto);
+      assert.equal(extrairCloses(neutralizarFechamentos(texto)), null, texto);
     }
-    // O que não é referência, ou não vem depois de uma palavra de fechamento, fica como está.
+    // O que não é referência, ou não vem depois de uma palavra de fechamento inteira, fica como está: caminhos e links
+    // com palavras que só começam com fix, close ou resolve, a palavra seguida de "_" ou ".", a palavra grudada numa letra do
+    // ASCII antes ("HOTFIX #3") e o caminho que não é endereço, sem um ponto logo depois de uma letra ou número no nome
+    // do servidor: "./" e "../", também entre crases, aspas (retas, curvas ou « »), parênteses, <>, "_" ou "*" do
+    // Markdown, no destino de um link e colados no ":", e o ponto logo depois de um traço (nome de servidor não acaba em
+    // traço).
     for (const texto of ['fixes the flaky test', 'closes the modal on esc', 'fix: corrige o login', 'veja https://github.com/d/r',
-      'prefixes #1', 'suffix #1', '1fixes #1', 'fixed in v2', 'resolve o problema #1 depois']) {
+      'prefixes #1', 'suffix #1', '1fixes #1', 'fixed in v2', 'resolve o problema #1 depois',
+      'test/fixtures/repos/acme/issues/1.json', '__fixtures__/github/repos/issues/123.json', 'docs/fixes/README.md#1-instalacao',
+      'Ver [a seção 1](docs/fixes/README.md#1-instalacao)', 'src/resolvers/user.ts#10', 'closeButton/index.tsx#1',
+      'fixed-header/x#1', 'closest/a/b/issues/1', 'fix: src/api/repos/issues/1 retornava 500',
+      'docs em fix.example.com/o/r/issues/1', 'fix_utils/helpers#2', 'HOTFIX #3', 'AUTOFIX #12', 'BUGFIX: #7',
+      'fix: ./test/fixtures/issues/1.json não era lido', 'resolve ../shared/mocks/pull/2.json',
+      'fixes .github/fixtures/repo/issues/3.json', 'a pasta fixes.d/rede#1 ficou de fora',
+      'fix `./test/fixtures/issues/1.json`', 'Isso resolve "./fixtures/github/issues/1.json" no teste',
+      "fixes './fixtures/github/pull/3.json'", 'Ver [o fix](./test/fixtures/issues/1.json)',
+      'fix (../shared/mocks/pull/2.json)', 'fix: <./docs/adr/issues/12-notas.md>', 'fix:./test/fixtures/issues/1.json',
+      'fixes `.github/fixtures/repo/issues/3.json`', 'fixes *../shared/mocks/pull/2.json*',
+      'resolve _./test/fixtures/issues/1.json_', 'fix __./test/fixtures/issues/1.json__',
+      'fix “./test/fixtures/issues/1.json”', 'fixes ‘../shared/mocks/pull/2.json’',
+      'fixes «./docs/adr/issues/12-notas.md»', 'fixes a-.b/o/r/issues/1']) {
       assert.equal(neutralizarFechamentos(texto), texto);
     }
     // Muitos "fixes:" seguidos não fazem reler o texto todo a cada um.
