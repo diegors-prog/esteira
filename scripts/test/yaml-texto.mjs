@@ -9,6 +9,16 @@ export const RAIZ = fileURLToPath(new URL('../../', import.meta.url));
 export const ler = (relativo) => readFileSync(join(RAIZ, relativo), 'utf8');
 export const existe = (relativo) => existsSync(join(RAIZ, relativo));
 
+/**
+ * O dono do núcleo (login do GitHub), lido da linha "Copyright (c) <ano> <login>" do LICENSE: nenhum teste escreve o
+ * login. Sem a linha, lança, para nenhuma regra que dependa do dono passar à toa.
+ */
+export function donoDoNucleo() {
+  const m = /^Copyright \(c\) \d{4}(?:-\d{4})? ([A-Za-z0-9][A-Za-z0-9-]{0,38})[ \t]*$/m.exec(ler('LICENSE'));
+  if (!m) throw new Error('o LICENSE não tem a linha "Copyright (c) <ano> <login do dono>"');
+  return m[1];
+}
+
 /** Workflows do núcleo (.github/workflows/*.yml), como caminhos relativos à raiz. */
 export function workflows() {
   return readdirSync(join(RAIZ, '.github/workflows'))

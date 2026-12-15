@@ -7,7 +7,7 @@ import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  RAIZ, acoes, chaveDoJob, corposRun, existe, jobs, ler, passos, usos, valorNoPasso, workflows,
+  RAIZ, acoes, chaveDoJob, corposRun, donoDoNucleo, existe, jobs, ler, passos, usos, valorNoPasso, workflows,
 } from './yaml-texto.mjs';
 
 const ARQUIVOS_YAML = [...workflows(), ...acoes()];
@@ -159,8 +159,10 @@ describe('arquivos de base', () => {
     assert.match(ler('VERSAO'), /^v\d+\.\d+\.\d+\n?$/);
   });
 
-  it('CODEOWNERS com dono para todo arquivo', () => {
-    assert.match(ler('.github/CODEOWNERS'), /^\* @diegors-prog$/m);
+  it('CODEOWNERS com dono para todo arquivo: o dono do LICENSE (o teste não escreve o login)', () => {
+    const dono = donoDoNucleo();
+    assert.match(dono, /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/);
+    assert.ok(ler('.github/CODEOWNERS').split('\n').includes(`* @${dono}`), 'falta a linha "* @<dono do LICENSE>"');
   });
 
   it('.gitattributes normaliza fim de linha', () => {

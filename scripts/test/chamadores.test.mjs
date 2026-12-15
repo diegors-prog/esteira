@@ -86,7 +86,7 @@ describe('modelos de chamador', () => {
         const marcadores = [...new Set(texto.match(/\{\{[A-Z]+\}\}/g))].sort();
         assert.deepEqual(marcadores, ['{{SHA}}', '{{VERSAO}}']);
         const pronto = texto.replaceAll('{{SHA}}', '0123456789abcdef0123456789abcdef01234567').replaceAll('{{VERSAO}}', 'v0.1.0');
-        const l = pronto.split('\n').find((x) => /^\s+uses: diegors-prog\/esteira\//.test(x));
+        const l = pronto.split('\n').find((x) => /^\s/.test(x) && x.trimStart().startsWith('uses: diegors-prog/esteira/'));
         assert.match(l, /@([0-9a-f]{40}) # (v[0-9]+\.[0-9]+\.[0-9]+)$/);
       });
     });
