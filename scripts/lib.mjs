@@ -333,8 +333,13 @@ export async function trocarEstado(numero, novo, opcoes = {}) {
 // Texto
 // ---------------------------------------------------------------------------
 
+/**
+ * Tira os comentários HTML e não deixa nenhum "<!--" no texto. Uma passada só pode remontar um comentário: em
+ * "<!<!-- -->-- esteira:proposta:fim -->", tirar o de dentro forma o marcador. Por isso todo "<!--" que sobrar (o
+ * remontado e o que não fecha, que esconderia o resto no Markdown) vira "<! --", que é só texto.
+ */
 export function removerComentariosHtml(texto) {
-  return String(texto ?? '').replace(/<!--[\s\S]*?-->/g, '');
+  return String(texto ?? '').replace(/<!--[\s\S]*?-->/g, '').replace(/<!--/g, '<! --');
 }
 
 /** Uma linha só, espaços colapsados. */

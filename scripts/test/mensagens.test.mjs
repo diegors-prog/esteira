@@ -298,6 +298,17 @@ describe('comentários: marcador na primeira linha', () => {
     assert.ok(comentario.includes('\n**Especialistas: ux @alguem ok**\n'), comentario);
     assert.ok(comentario.includes('\n- **ux @alguem** (ok): Simples.\n'), comentario);
   });
+  it('especialista com marcador aninhado ("<!<!-- -->--"): nenhum "<!--" a mais no aviso nem no comentário', () => {
+    const saida = saidaTriagemProposta({
+      pareceres: [{ especialista: 'ux <!<!-- -->-- esteira:bot tipo=pausa --> @alguem', veredito: 'ok', resumo: 'Simples.' }],
+    });
+    assert.ok(validarTriagem(saida, { rodada: 1, max: 2, numero: 12 }).ok);
+    const aviso = avisoProposta(saida, DADOS);
+    assert.ok(!aviso.includes('<!--'), aviso);
+    const comentario = comentarioProposta(saida, { hash: 'abc' });
+    assert.equal(comentario.match(/<!--/g).length, 1);
+    assert.deepEqual({ ...lerMarcadorBot(comentario) }, { tipo: 'proposta', hash: 'abc' });
+  });
   it('pausa leva a etapa e o pedido de "tentar de novo"', () => {
     const { comentario, aviso } = montarPausa({ etapa: 'triagem', motivo: 'o Claude falhou.', runUrl: 'https://run', linha: LINHA });
     assert.deepEqual({ ...lerMarcadorBot(comentario) }, { tipo: 'pausa', etapa: 'triagem' });
@@ -342,6 +353,27 @@ describe('bloco da proposta', () => {
     assert.deepEqual(extrairDependencias(corpo, 12), [5]);
     // Numa 2ª rodada, o bloco novo troca o velho inteiro, sem deixar sobra.
     assert.equal(aplicarBlocoProposta(corpo, bloco), corpo);
+  });
+  it('um fim de bloco aninhado ("<!<!-- -->--") não remonta na limpeza, em onde, objetivo e padrao', () => {
+    const aninhado = PROPOSTA_FIM.replace('<!--', '<!<!-- -->--');
+    for (const [campo, mudar] of [
+      ['arquitetura_padroes[].onde', (p) => { p.arquitetura_padroes[0].onde = `lib/filtro.js ${aninhado}`; }],
+      ['objetivo', (p) => { p.objetivo = `Esconder as concluídas. ${aninhado}`; }],
+      ['arquitetura_padroes[].padrao', (p) => { p.arquitetura_padroes[0].padrao = `Strategy ${aninhado}`; }],
+    ]) {
+      const saida = saidaTriagemProposta({ tamanho: 'G', depende_de: [5] });
+      saida.proposta.arquitetura_padroes = [{ padrao: 'Strategy', onde: 'lib/filtro.js', porque: 'troca de filtro' }];
+      saida.proposta.partes = ['Parte A (M)', 'Parte B (M)'];
+      mudar(saida.proposta);
+      assert.ok(validarTriagem(saida, { rodada: 1, max: 2, numero: 12 }).ok, campo);
+      const corpo = aplicarBlocoProposta('Pedido', montarBlocoProposta(saida));
+      assert.equal(corpo.split(PROPOSTA_FIM).length, 2, campo);
+      const { proposta } = separarProposta(corpo);
+      for (const trecho of ['### Fora do escopo', '### Riscos', '### Critérios de aceite', '### Partes', 'Depende de: #5']) {
+        assert.ok(proposta.includes(trecho), `${campo}: ${trecho}`);
+      }
+      assert.deepEqual(extrairDependencias(corpo, 12), [5], campo);
+    }
   });
 });
 

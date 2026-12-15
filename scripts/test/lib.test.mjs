@@ -265,6 +265,22 @@ describe('texto de PR e proposta', () => {
     assert.equal(extrairCloses(t), null);
     assert.match(t, /#3/);
   });
+  it('removerComentariosHtml tira os comentários e não deixa "<!--": o aninhado não remonta o marcador', () => {
+    const { removerComentariosHtml, limparTextoLivre } = lib;
+    assert.equal(removerComentariosHtml('a <!-- x --> b <!--\ny\n--> c'), 'a  b  c');
+    // Tirar o de dentro remontaria "<!-- esteira:proposta:fim -->"; o "<!--" que sobra vira texto.
+    assert.equal(removerComentariosHtml('a <!<!-- -->-- esteira:proposta:fim --> b'), 'a <! -- esteira:proposta:fim --> b');
+    assert.equal(removerComentariosHtml('<!<!<!-- -->-- -->-- esteira:bot tipo=pausa -->'),
+      '<!<! -- -->-- esteira:bot tipo=pausa -->');
+    // O que não fecha esconderia o resto no Markdown.
+    assert.equal(removerComentariosHtml('ok <!-- e o resto'), 'ok <! -- e o resto');
+    assert.equal(removerComentariosHtml('a <!--> b'), 'a <! --> b');
+    assert.equal(removerComentariosHtml(undefined), '');
+    for (const texto of ['<!<!-- -->--', '<<!---->!----', '<!-<!-- -->-', `${'<!'.repeat(50)}${'-- -->'.repeat(50)}`]) {
+      assert.ok(!removerComentariosHtml(texto).includes('<!--'), texto);
+      assert.ok(!limparTextoLivre(texto).includes('<!--'), texto);
+    }
+  });
   it('separarProposta e extrairPartes', () => {
     const corpo = [
       'Quero um modo escuro.',
