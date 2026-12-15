@@ -1,0 +1,22 @@
+{
+  "versao": 2,
+  "pessoas": { "seu-login": { "pode": ["pedir", "responder", "aprovar"] } },
+  "auth": { "credencial": "assinatura", "titular": "seu-login" },
+  "branches": { "base": "main" },
+  "stack": { "node": "22" },
+  "verificacao": { "teste": "npm test", "comandos": ["npm test"] },
+  "caminhos": {
+    "editaveis": ["src/**", "test/**", "README.md"],
+    "protegidos": ["package.json", "package-lock.json"]
+  },
+  "ci": { "workflow": "CI", "checks": ["testes", "esteira-pin"] },
+  "modelos": { "triagem": "sonnet", "obra": "opus" },
+  "rodadas_perguntas": 2,
+  "implementar_tamanhos": ["P"],
+  "especialistas": ["ux", "front-web", "back-end", "seguranca", "arquiteto"],
+  "comandos": {
+    "aprovar": ["aprovado", "aprovada", "aprovo", "pode implementar"],
+    "tentar_de_novo": ["tentar de novo", "tenta de novo"]
+  },
+  "aviso": { "canal": "nenhum", "origens": {} }
+}

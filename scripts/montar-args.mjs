@@ -24,7 +24,8 @@ export const AGENTES_EMBUTIDOS = Object.freeze(['general-purpose', 'Explore', 'P
 
 const REGRA_CAMINHO = /^\/[A-Za-z0-9._/-]{1,300}$/;
 const REGRA_NOME = /^[a-z0-9][a-z0-9-]{0,40}$/;
-const REGRA_MODELO = /^(haiku|sonnet|opus|claude-[a-z0-9.-]{3,60})$/;
+/** O config.mjs valida os modelos do config com uma cópia (REGEX_MODELO); o config.test exige as duas iguais. */
+export const REGRA_MODELO = /^(haiku|sonnet|opus|claude-[a-z0-9.-]{3,60})$/;
 const PROIBIDOS_EM_REGRA = /['"`$\\,()\r\n]/;
 
 function exigir(condicao, mensagem) {
