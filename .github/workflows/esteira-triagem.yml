@@ -48,6 +48,7 @@ jobs:
       config: ${{ steps.portao.outputs.config }}
       node: ${{ steps.portao.outputs.node }}
       modelo: ${{ steps.portao.outputs.modelo }}
+      canal: ${{ steps.portao.outputs.canal }}
     steps:
       - name: Localiza o núcleo
         id: nucleo
@@ -196,11 +197,12 @@ jobs:
         with:
           sha: ${{ job.workflow_sha }}
 
-      # Sem checkout: a triagem só fala com a API, e o config chega validado pela saída do decidir.
+      # Sem checkout: a triagem só fala com a API, e o config chega validado pela saída do decidir. O Node é o do
+      # núcleo (o mesmo da CI dele), não o stack.node do alvo: aqui só rodam scripts do núcleo.
       - name: Instala o Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ needs.decidir.outputs.node }}
+          node-version: "22"
           package-manager-cache: false
 
       - name: O Claude rodou de verdade?
@@ -236,14 +238,16 @@ jobs:
           RODADA: ${{ needs.decidir.outputs.rodada }}
         run: node "$NUCLEO/scripts/aplicar-triagem.mjs"
 
+      # O canal vem do config (aviso.canal, pela saída do decidir); a ação recebe os segredos de todos os canais.
       - name: Avisa
         if: steps.aplicar.outputs.aviso != ''
         uses: $/acoes/avisar
         with:
-          canal: telegram
+          canal: ${{ needs.decidir.outputs.canal }}
           texto: ${{ steps.aplicar.outputs.aviso }}
           token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat: ${{ secrets.TELEGRAM_CHAT_ID }}
+          url: ${{ secrets.ESTEIRA_WEBHOOK_URL }}
 
       # ---- falha: pausa a issue com o motivo e avisa (um aviso só) ----
       - name: Pausa a issue
@@ -259,18 +263,20 @@ jobs:
         if: always() && steps.pausar.outputs.aviso != ''
         uses: $/acoes/avisar
         with:
-          canal: telegram
+          canal: ${{ needs.decidir.outputs.canal }}
           texto: ${{ steps.pausar.outputs.aviso }}
           token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat: ${{ secrets.TELEGRAM_CHAT_ID }}
+          url: ${{ secrets.ESTEIRA_WEBHOOK_URL }}
 
       - name: Avisa que nem a pausa deu certo
         if: always() && steps.pausar.outcome == 'failure'
         uses: $/acoes/avisar
         with:
-          canal: telegram
+          canal: ${{ needs.decidir.outputs.canal }}
           texto: |-
             ${{ needs.decidir.outputs.linha }}
             A triagem falhou e não consegui registrar a pausa na issue. Veja: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat: ${{ secrets.TELEGRAM_CHAT_ID }}
+          url: ${{ secrets.ESTEIRA_WEBHOOK_URL }}

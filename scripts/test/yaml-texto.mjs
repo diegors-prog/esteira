@@ -79,6 +79,21 @@ export function passos(linhas) {
   return lista;
 }
 
+/**
+ * Linhas de uma chave direta de um passo ("chave:" e o bloco abaixo dela, mais recuado), ou null. Serve para os
+ * blocos with: e env:, lidos depois com paresDoBloco.
+ */
+export function chaveDoPasso(passo, chave) {
+  if (!passo?.length) return null;
+  const nivel = recuo(passo[0]) + 2;
+  const re = new RegExp(`^\\s*(?:- )?${chave}:`);
+  const i = passo.findIndex((l, j) => re.test(l) && (j === 0 || recuo(l) === nivel));
+  if (i < 0) return null;
+  let fim = i + 1;
+  while (fim < passo.length && (!passo[fim].trim() || recuo(passo[fim]) > nivel)) fim++;
+  return passo.slice(i, fim);
+}
+
 /** Valor (texto depois de "chave:") de uma chave de um passo, ou null. Só a primeira linha. */
 export function valorNoPasso(passo, chave) {
   for (const l of passo) {
