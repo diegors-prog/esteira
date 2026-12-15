@@ -184,11 +184,11 @@ describe('decidir · implementar', () => {
 });
 
 describe('decidir · ajustar', () => {
-  const pr = { numero: 9, estado: 'open', branch: 'feature/7-filtro', mesmoRepo: true, corpo: 'texto\n\nCloses #7' };
+  const pr = { numero: 9, estado: 'open', branch: 'esteira/7-filtro', mesmoRepo: true, corpo: 'texto\n\nCloses #7' };
   const evento = (body, user = TITULAR) => eventoComentario(body, { user, numero: 9, pr: true });
   const ajustar = (ev, prDados = pr) => decidir({ modo: 'ajustar', evento: ev, config: CONFIG, ator: TITULAR.login, pr: prDados });
 
-  it('@claude de quem pode responder num PR feature/ → roda e acha a issue', () => {
+  it('@claude de quem pode responder num PR da esteira (esteira/<n>-<slug>) → roda e acha a issue', () => {
     const r = ajustar(evento('@claude troca o texto do botão'));
     assert.equal(r.rodar, true);
     assert.equal(r.pr, 9);
@@ -201,6 +201,13 @@ describe('decidir · ajustar', () => {
     assert.equal(ajustar(evento('@claude oi'), { ...pr, mesmoRepo: false }).rodar, false);
     assert.equal(ajustar(evento('@claude oi'), { ...pr, branch: 'main' }).rodar, false);
   });
+  it('branch que não é esteira/<n>-<slug> (as feature/ e fix/ de antes, a base) → não roda, com o motivo', () => {
+    for (const branch of ['feature/7-filtro', 'fix/7-filtro', 'main', 'trunk', 'esteira/x', '']) {
+      const r = ajustar(evento('@claude oi'), { ...pr, branch });
+      assert.equal(r.rodar, false, branch);
+      assert.equal(r.motivo, 'branch não é da esteira (esteira/<n>-<slug>)', branch);
+    }
+  });
 });
 
 describe('decidir · corrigir-ci', () => {
@@ -212,7 +219,7 @@ describe('decidir · corrigir-ci', () => {
       workflow_run: {
         conclusion: 'failure',
         event: 'push',
-        head_branch: 'feature/7-filtro',
+        head_branch: 'esteira/7-filtro',
         head_sha: 'abc',
         head_repository: { full_name: 'dono/repo' },
         head_commit: { message: 'feat: filtro' },
@@ -221,7 +228,7 @@ describe('decidir · corrigir-ci', () => {
       },
     },
   });
-  const pr = { numero: 9, estado: 'open', branch: 'feature/7-filtro', mesmoRepo: true, corpo: 'Closes #7' };
+  const pr = { numero: 9, estado: 'open', branch: 'esteira/7-filtro', mesmoRepo: true, corpo: 'Closes #7' };
   const corrigir = (evento, extra = {}) => decidir({ modo: 'corrigir-ci', evento, config: CONFIG, pr, topoAtual: 'abc', comentarios: [], ...extra });
 
   it('falha de push do app do Claude numa branch da esteira → corrige', () => {
@@ -241,6 +248,14 @@ describe('decidir · corrigir-ci', () => {
     assert.equal(corrigir(wr({ actor: ESTRANHO })).rodar, false);
     assert.equal(corrigir(wr(), { topoAtual: 'def' }).rodar, false);
     assert.equal(corrigir(wr(), { pr: null }).rodar, false);
+  });
+  it('CI de branch que não é esteira/<n>-<slug> → ignora, com o motivo', () => {
+    for (const branch of ['feature/7-filtro', 'fix/7-filtro', 'main', 'trunk', undefined]) {
+      const r = corrigir(wr({ head_branch: branch }));
+      assert.equal(r.rodar, false, String(branch));
+      assert.equal(r.acao, 'ignorar', String(branch));
+      assert.equal(r.motivo, 'branch não é da esteira (esteira/<n>-<slug>)', String(branch));
+    }
   });
   it('teto de correções por PR', () => {
     const feitas = [1, 2, 3].map(() => comentario(BOT_ACTIONS, marcadorBot('ci', { acao: 'corrigi' })));

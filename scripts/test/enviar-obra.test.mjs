@@ -9,12 +9,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  ENVIOS, ERROS_DA_API, REGEX_REF, classificarErroPush, codigoDoErroPush, configBlindada, contarPendentes, enviarObra,
-  gitBlindado, linhaDoResumo, protocolosDoAmbiente, registrarCodigo, tokenDeEnvio,
+  ENVIOS, ERROS_DA_API, PREFIXO_BRANCH, REGEX_BRANCH_ESTEIRA, REGEX_REF, baseValida, classificarErroPush, codigoDoErroPush,
+  configBlindada, contarPendentes, enviarObra, gitBlindado, linhaDoResumo, protocolosDoAmbiente, registrarCodigo,
+  tokenDeEnvio,
 } from '../enviar-obra.mjs';
 import { REGEX_REF as REGEX_REF_CAMINHOS } from '../caminhos.mjs';
+import { PREFIXO_BRANCH as PREFIXO_BRANCH_LIB, REGEX_BRANCH_ESTEIRA as REGEX_BRANCH_ESTEIRA_LIB } from '../lib.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../enviar-obra.mjs', import.meta.url));
+
+/** A base dos repositórios de teste (git init --initial-branch=main); no gancho, ela vem do config. */
+const BASE = 'main';
 
 const IDENTIDADE = ['-c', 'user.name=Teste', '-c', 'user.email=teste@exemplo.invalid', '-c', 'commit.gpgsign=false'];
 
@@ -31,17 +36,17 @@ function gitNoRemoto(remoto) {
 const COM_FILE = { protocolos: ['https', 'file'] };
 
 /** Repositório com remoto falso (bare) em pasta temporária, main enviada e a branch da obra criada. */
-function montar(raiz, nome, branch = 'feature/2-contador') {
+function montar(raiz, nome, branch = 'esteira/2-contador') {
   const remoto = join(raiz, `${nome}-remoto.git`);
   const repo = join(raiz, nome);
   execFileSync('git', ['init', '--quiet', '--bare', remoto]);
-  execFileSync('git', ['init', '--quiet', '--initial-branch=main', repo]);
+  execFileSync('git', ['init', '--quiet', `--initial-branch=${BASE}`, repo]);
   const git = gitEm(repo);
   writeFileSync(join(repo, 'a.txt'), 'a\n');
   git(['add', 'a.txt']);
   git([...IDENTIDADE, 'commit', '--quiet', '-m', 'inicio']);
   git(['remote', 'add', 'origin', remoto]);
-  git(['push', '--quiet', 'origin', 'main']);
+  git(['push', '--quiet', 'origin', BASE]);
   git(['checkout', '--quiet', '-b', branch]);
   return { repo, remoto, git, gitRemoto: gitNoRemoto(remoto), branch };
 }
@@ -72,52 +77,81 @@ describe('enviar-obra: o gancho envia a branch da obra', () => {
     assert.deepEqual(chamadas, []);
   });
 
-  it('recusa branch inválida ou a própria base, sem tocar no git', () => {
+  it('recusa a branch que não é esteira/<n>-<slug> (as feature/ e fix/ de antes, a base, main e master), sem tocar no git', () => {
     const chamadas = [];
     const gitFn = (a) => { chamadas.push(a); return ''; };
-    for (const branch of ['main', 'master', 'producao', '--force', 'a..b', 'com espaço']) {
-      assert.equal(enviarObra({ branch, base: 'producao', gitFn }).status, 'recusado', branch);
+    for (const branch of ['main', 'master', 'producao', '--force', 'a..b', 'com espaço', 'feature/2-contador', 'fix/2-x',
+      'esteirax/2-x', 'Esteira/2-x', 'esteira/02-x', 'esteira/2-X', 'esteira/2-x/y', 'refs/heads/esteira/2-x']) {
+      const r = enviarObra({ branch, base: 'producao', gitFn });
+      assert.deepEqual(r, { status: 'recusado', codigo: 'recusado_branch', motivo: ENVIOS.recusado_branch }, branch);
     }
     assert.deepEqual(chamadas, []);
+  });
+
+  it('sem base válida nada é enviado, nem a branch da esteira: recusado_base, sem tocar no git', () => {
+    const chamadas = [];
+    const gitFn = (a) => { chamadas.push(a); return ''; };
+    for (const base of [undefined, null, '', ' ', ' main', 'a..b', '--x', 'esteira', 'Esteira', 'esteira/1-x', 'ESTEIRA/X', 42]) {
+      const r = enviarObra({ branch: 'esteira/2-contador', base, gitFn });
+      assert.deepEqual(r, { status: 'recusado', codigo: 'recusado_base', motivo: ENVIOS.recusado_base }, String(base));
+    }
+    assert.deepEqual(chamadas, []);
+  });
+
+  it('baseValida: a regra do config (nome de branch válido que não é da esteira), sem padrão', () => {
+    for (const base of ['main', 'trunk', 'producao', 'release/1.0', 'esteirax', 'minha-esteira']) {
+      assert.equal(baseValida(base), true, base);
+    }
+    for (const base of [undefined, null, '', 'esteira', 'Esteira', 'esteira/', 'esteira/1-x', 'ESTEIRA/X', '-x', 'a..b', 'a b', 7]) {
+      assert.equal(baseValida(base), false, String(base));
+    }
   });
 
   it('envia os commits da obra', () => {
     const { repo, git, gitRemoto, branch } = montar(raiz, 'com-commits');
     commitar(git, repo, 'b.txt', 'b\n');
-    const r = enviarObra({ branch, gitFn: git });
-    assert.equal(r.status, 'enviado');
+    const r = enviarObra({ branch, base: BASE, gitFn: git });
+    assert.deepEqual(r, { status: 'enviado', codigo: 'enviado' });
     assert.equal(topoRemoto(gitRemoto, branch), git(['rev-parse', 'HEAD']));
+  });
+
+  it('a base é só conferida: qualquer base válida do config serve, e o envio vai para a branch da obra', () => {
+    const { repo, git, gitRemoto, branch } = montar(raiz, 'outra-base');
+    commitar(git, repo, 'b.txt', 'b\n');
+    assert.equal(enviarObra({ branch, base: 'trunk', gitFn: git }).status, 'enviado');
+    assert.equal(topoRemoto(gitRemoto, branch), git(['rev-parse', 'HEAD']));
+    assert.equal(topoRemoto(gitRemoto, 'trunk'), '');
   });
 
   it('envia mesmo sem commit novo: a branch existir separa "não mudou nada" de "o envio falhou"', () => {
     const { git, gitRemoto, branch } = montar(raiz, 'sem-commits');
-    assert.equal(enviarObra({ branch, gitFn: git }).status, 'enviado');
-    assert.equal(topoRemoto(gitRemoto, branch), topoRemoto(gitRemoto, 'main'));
+    assert.equal(enviarObra({ branch, base: BASE, gitFn: git }).status, 'enviado');
+    assert.equal(topoRemoto(gitRemoto, branch), topoRemoto(gitRemoto, BASE));
   });
 
   it('é idempotente: enviar de novo o mesmo topo dá certo', () => {
     const { repo, git, branch } = montar(raiz, 'duas-vezes');
     commitar(git, repo, 'c.txt', 'c\n');
-    assert.equal(enviarObra({ branch, gitFn: git }).status, 'enviado');
-    assert.equal(enviarObra({ branch, gitFn: git }).status, 'enviado');
+    assert.equal(enviarObra({ branch, base: BASE, gitFn: git }).status, 'enviado');
+    assert.equal(enviarObra({ branch, base: BASE, gitFn: git }).status, 'enviado');
   });
 
   it('não envia se o Claude saiu da branch da obra', () => {
     const { git, gitRemoto, branch } = montar(raiz, 'outra-branch');
-    git(['checkout', '--quiet', 'main']);
-    const r = enviarObra({ branch, gitFn: git });
-    assert.equal(r.status, 'recusado');
+    git(['checkout', '--quiet', BASE]);
+    const r = enviarObra({ branch, base: BASE, gitFn: git });
+    assert.deepEqual(r, { status: 'recusado', codigo: 'saiu_da_branch', motivo: ENVIOS.saiu_da_branch });
     assert.equal(topoRemoto(gitRemoto, branch), '');
   });
 
   it('branch que mudou no GitHub: recusa sem force push e diz por quê, sem a saída do git', () => {
     const { repo, git, gitRemoto, branch } = montar(raiz, 'divergente');
     commitar(git, repo, 'd.txt', 'd\n');
-    assert.equal(enviarObra({ branch, gitFn: git }).status, 'enviado');
+    assert.equal(enviarObra({ branch, base: BASE, gitFn: git }).status, 'enviado');
     const topoAntes = topoRemoto(gitRemoto, branch);
     git(['reset', '--quiet', '--hard', 'HEAD~1']);
     commitar(git, repo, 'e.txt', 'e\n');
-    const r = enviarObra({ branch, gitFn: git });
+    const r = enviarObra({ branch, base: BASE, gitFn: git });
     assert.equal(r.status, 'falhou');
     assert.match(r.motivo, /mudou no GitHub/);
     assert.doesNotMatch(r.motivo, /remoto|\.git|To /);
@@ -131,7 +165,7 @@ describe('enviar-obra: o gancho envia a branch da obra', () => {
     writeFileSync(hook, `#!/bin/sh\ntouch "${marca}"\nexit 1\n`);
     chmodSync(hook, 0o755);
     commitar(git, repo, 'f.txt', 'f\n');
-    assert.equal(enviarObra({ branch, gitFn: git }).status, 'enviado');
+    assert.equal(enviarObra({ branch, base: BASE, gitFn: git }).status, 'enviado');
     assert.equal(existsSync(marca), false);
     assert.equal(topoRemoto(gitRemoto, branch), git(['rev-parse', 'HEAD']));
   });
@@ -160,7 +194,7 @@ describe('enviar-obra: o git do gancho é blindado contra um .git plantado', () 
   it('em produção (só https) o envio para um remoto local é recusado', () => {
     const { repo, git, gitRemoto, branch } = montar(raiz, 'so-https');
     commitar(git, repo, 'p.txt', 'p\n');
-    assert.equal(enviarObra({ branch, gitFn: gitBlindado(repo) }).status, 'falhou');
+    assert.equal(enviarObra({ branch, base: BASE, gitFn: gitBlindado(repo) }).status, 'falhou');
     assert.equal(topoRemoto(gitRemoto, branch), '');
   });
 
@@ -182,7 +216,7 @@ describe('enviar-obra: o git do gancho é blindado contra um .git plantado', () 
     rmSync(marca, { force: true });
     const gitFn = gitBlindado(repo, COM_FILE);
     assert.ok(contarPendentes(gitFn) >= 1, 'o status blindado precisa ter rodado (há a pasta nova test/fx-gd)');
-    assert.equal(enviarObra({ branch, gitFn }).status, 'enviado');
+    assert.equal(enviarObra({ branch, base: BASE, gitFn }).status, 'enviado');
     assert.equal(existsSync(marca), false, 'o git blindado executou o fsmonitor do repositório aninhado');
     assert.equal(topoRemoto(gitRemoto, branch), git(['rev-parse', 'HEAD']));
   });
@@ -210,7 +244,7 @@ describe('enviar-obra: o git do gancho é blindado contra um .git plantado', () 
     rmSync(marca, { force: true });
     // O envio blindado ainda conecta no receive-pack (mesmo sem nada novo): se seguisse o commondir, rodaria o plantado.
     const gitFn = gitBlindado(repo, COM_FILE);
-    assert.equal(enviarObra({ branch, gitFn }).status, 'enviado');
+    assert.equal(enviarObra({ branch, base: BASE, gitFn }).status, 'enviado');
     assert.equal(existsSync(marca), false, 'o git blindado seguiu o commondir plantado');
     assert.equal(topoRemoto(gitRemoto, branch), gitFn(['rev-parse', 'HEAD']));
   });
@@ -219,7 +253,7 @@ describe('enviar-obra: o git do gancho é blindado contra um .git plantado', () 
 describe('enviar-obra: falha do git vira frase segura', () => {
   it('classifica os casos comuns', () => {
     assert.match(classificarErroPush('remote: error: GH013: Repository rule violations found'), /regras do repositório/);
-    assert.match(classificarErroPush(' ! [rejected] HEAD -> feature/x (non-fast-forward)'), /mudou no GitHub/);
+    assert.match(classificarErroPush(' ! [rejected] HEAD -> esteira/2-x (non-fast-forward)'), /mudou no GitHub/);
     assert.match(classificarErroPush('fatal: Authentication failed for https://github.com/o/r.git/'), /credencial/);
     assert.match(classificarErroPush("fatal: could not read Username for 'https://github.com'"), /credencial/);
     assert.match(classificarErroPush('remote: Permission to o/r.git denied to x. error: 403'), /credencial/);
@@ -304,14 +338,26 @@ describe('enviar-obra: textos e regras', () => {
   it('a regra de nome de branch é a mesma de caminhos.mjs', () => {
     assert.equal(REGEX_REF.source, REGEX_REF_CAMINHOS.source);
   });
+  it('a branch da esteira é a mesma regra do lib (cópia: o gancho roda sozinho, fora do núcleo)', () => {
+    assert.equal(REGEX_BRANCH_ESTEIRA.source, REGEX_BRANCH_ESTEIRA_LIB.source);
+    assert.equal(REGEX_BRANCH_ESTEIRA.flags, REGEX_BRANCH_ESTEIRA_LIB.flags);
+    assert.equal(PREFIXO_BRANCH, PREFIXO_BRANCH_LIB);
+  });
+  it('o gancho só importa módulos do node (é copiado sozinho para a pasta do gancho)', () => {
+    const texto = readFileSync(SCRIPT, 'utf8');
+    const origens = [...texto.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
+    assert.ok(origens.length >= 1, 'nenhum import achado');
+    for (const origem of origens) assert.match(origem, /^node:/, origem);
+    assert.doesNotMatch(texto, /\bimport\s*\(/);
+  });
   it('erro de rede numa branch com 401 no nome não vira "credencial"', () => {
     const gitFn = (args) => {
-      if (args[0] === 'rev-parse') return 'feature/401-algo';
-      const erro = new Error('Command failed: git push --quiet origin HEAD:refs/heads/feature/401-algo');
+      if (args[0] === 'rev-parse') return 'esteira/401-algo';
+      const erro = new Error('Command failed: git push --quiet origin HEAD:refs/heads/esteira/401-algo');
       erro.stderr = "fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com";
       throw erro;
     };
-    const r = enviarObra({ branch: 'feature/401-algo', gitFn });
+    const r = enviarObra({ branch: 'esteira/401-algo', base: BASE, gitFn });
     assert.equal(r.status, 'falhou');
     assert.match(r.motivo, /sem conexão/);
   });
@@ -336,13 +382,15 @@ describe('enviar-obra: códigos no arquivo de resultado', () => {
   after(() => { rmSync(raiz, { recursive: true, force: true }); });
 
   let n = 0;
-  function rodar({ repo, branch = '', evento = 'Stop', erro, token }) {
+  /** base null = sem a variável ESTEIRA_OBRA_BASE no ambiente. */
+  function rodar({ repo, branch = '', evento = 'Stop', erro, token, base = BASE }) {
     n += 1;
     const temp = join(raiz, `temp-${n}`);
     mkdirSync(join(temp, 'esteira-gancho'), { recursive: true });
     if (token !== undefined) writeFileSync(join(temp, 'esteira-gancho', 'token'), token);
-    const env = { ...process.env, ESTEIRA_OBRA_BRANCH: branch, ESTEIRA_OBRA_BASE: 'main', RUNNER_TEMP: temp,
+    const env = { ...process.env, ESTEIRA_OBRA_BRANCH: branch, ESTEIRA_OBRA_BASE: base, RUNNER_TEMP: temp,
       ESTEIRA_GIT_PROTOCOLOS: 'https,file' };
+    if (base === null) delete env.ESTEIRA_OBRA_BASE;
     if (repo) env.CLAUDE_PROJECT_DIR = repo;
     delete env.GITHUB_WORKSPACE;
     delete env.GITHUB_STEP_SUMMARY;
@@ -378,6 +426,22 @@ describe('enviar-obra: códigos no arquivo de resultado', () => {
     assert.equal(rodar({ repo, branch }), 'envio=recusado_git\n');
   });
 
+  it('sem ESTEIRA_OBRA_BASE, ou com a base vazia ou da esteira: envio=recusado_base e nada sai', () => {
+    const { repo, git, gitRemoto, branch } = montar(raiz, 'codigo-sem-base');
+    commitar(git, repo, 'b.txt', 'b\n');
+    for (const base of [null, '', '   ', 'esteira/1-x', 'Esteira']) {
+      assert.equal(rodar({ repo, branch, base }), 'envio=recusado_base\n', String(base));
+    }
+    assert.equal(topoRemoto(gitRemoto, branch), '');
+  });
+
+  it('branch fora de esteira/<n>-<slug> (a feature/ de antes): envio=recusado_branch e nada sai', () => {
+    const { repo, git, gitRemoto, branch } = montar(raiz, 'codigo-feature', 'feature/2-contador');
+    commitar(git, repo, 'b.txt', 'b\n');
+    assert.equal(rodar({ repo, branch }), 'envio=recusado_branch\n');
+    assert.equal(topoRemoto(gitRemoto, branch), '');
+  });
+
   it('registrarCodigo só aceita chave e valor no formato de código', () => {
     const temp = join(raiz, 'direto');
     const env = { RUNNER_TEMP: temp };
@@ -391,10 +455,14 @@ describe('enviar-obra: códigos no arquivo de resultado', () => {
 
   it('todo código de envio tem frase, e o erro do push vira código', () => {
     for (const codigo of ['enviado', 'falhou_regras', 'falhou_nao_ff', 'falhou_credencial', 'falhou_rede', 'falhou',
-      'recusado_branch', 'recusado_git', 'recusado_segredo', 'saiu_da_branch']) {
+      'recusado_base', 'recusado_branch', 'recusado_git', 'recusado_segredo', 'saiu_da_branch']) {
       assert.match(codigo, /^[a-z_]{1,40}$/);
       assert.ok(ENVIOS[codigo], codigo);
     }
+    assert.equal(ENVIOS.recusado_base, 'a base da obra não veio ou não é válida');
+    assert.equal(ENVIOS.recusado_branch, 'a branch da obra não é uma branch da esteira (no formato esteira/12-titulo)');
+    // As frases vão para o comentário de pausa (markdown): nada que vire tag ou some na página.
+    for (const [codigo, frase] of Object.entries(ENVIOS)) assert.doesNotMatch(frase, /[<>`]/, codigo);
     assert.equal(codigoDoErroPush('remote: error: GH013: Repository rule violations found'), 'falhou_regras');
     assert.equal(codigoDoErroPush(' ! [rejected] HEAD -> x (non-fast-forward)'), 'falhou_nao_ff');
     assert.equal(codigoDoErroPush('fatal: Authentication failed'), 'falhou_credencial');
@@ -408,7 +476,7 @@ describe('enviar-obra: códigos no arquivo de resultado', () => {
       chamadas.push({ args, extra });
       return args[0] === 'rev-parse' ? 'esteira/3-x' : '';
     };
-    const r = enviarObra({ branch: 'esteira/3-x', gitFn, envPush: { GH_TOKEN: 'ghs_abc' } });
+    const r = enviarObra({ branch: 'esteira/3-x', base: BASE, gitFn, envPush: { GH_TOKEN: 'ghs_abc' } });
     assert.equal(r.codigo, 'enviado');
     assert.equal(chamadas[0].extra, undefined);
     assert.deepEqual(chamadas[1].extra, { GH_TOKEN: 'ghs_abc' });

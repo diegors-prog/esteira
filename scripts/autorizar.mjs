@@ -19,6 +19,7 @@ import {
   comandoAnotacao,
   contarMarcadores,
   ehBot,
+  ehBranchDaEsteira,
   ehComando,
   ehExecucaoDireta,
   escreverSaida,
@@ -41,7 +42,8 @@ export const MODOS = Object.freeze(['triagem', 'implementar', 'ajustar', 'corrig
 export const BOT_DISPATCH = 'github-actions[bot]';
 /** Quem faz push nas branches da esteira (app do Claude). */
 export const BOTS_CI = Object.freeze(['claude[bot]']);
-export const PREFIXOS_BRANCH = Object.freeze(['feature/', 'fix/']);
+/** Motivo quando o PR ou a CI é de uma branch que não é da esteira (ehBranchDaEsteira, do lib). */
+const MOTIVO_BRANCH_DE_FORA = 'branch não é da esteira (esteira/<n>-<slug>)';
 /** Teto de correções automáticas de CI por PR (cinto de segurança além do trailer). */
 export const MAX_CORRECOES_CI = 3;
 export const TRAILER_CI = /^Esteira-Correcao:\s*ci\s*$/im;
@@ -60,10 +62,6 @@ function rodar(acao, extra = {}) {
 
 function temMarcadorBot(texto) {
   return String(texto ?? '').includes('<!-- esteira:bot');
-}
-
-function branchDaEsteira(branch) {
-  return typeof branch === 'string' && PREFIXOS_BRANCH.some((p) => branch.startsWith(p));
 }
 
 /** Número da issue do evento (payload) ou do input do workflow_dispatch: "12" ou "#12", como o GitHub mostra. */
@@ -141,7 +139,7 @@ export function filtroInicial({ modo, evento, config, ator }) {
     if (!wr.head_repository?.full_name || wr.head_repository.full_name !== p.repository?.full_name) {
       return ignorar('CI de outro repositório (fork)');
     }
-    if (!branchDaEsteira(wr.head_branch)) return ignorar('branch não é feature/ nem fix/');
+    if (!ehBranchDaEsteira(wr.head_branch)) return ignorar(MOTIVO_BRANCH_DE_FORA);
     const login = wr.actor?.login ?? ator;
     const ehBotCi = BOTS_CI.some((b) => b.toLowerCase() === String(login ?? '').toLowerCase());
     if (!ehBotCi && !pode(config, login, 'aprovar')) return ignorar('push de pessoa não autorizada');
@@ -233,7 +231,7 @@ function decidirAjustar({ pr }) {
   const base = { pr: pr.numero, branch: pr.branch ?? '', issue: extrairCloses(pr.corpo) };
   if (pr.estado !== 'open') return ignorar('PR não está aberto', base);
   if (!pr.mesmoRepo) return ignorar('PR de fork', base);
-  if (!branchDaEsteira(pr.branch)) return ignorar('branch não é feature/ nem fix/', base);
+  if (!ehBranchDaEsteira(pr.branch)) return ignorar(MOTIVO_BRANCH_DE_FORA, base);
   return rodar('ajustar', base);
 }
 

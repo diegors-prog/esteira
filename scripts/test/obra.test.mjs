@@ -10,7 +10,7 @@ import {
 import { prontasParaDesbloquear } from '../desbloquear.mjs';
 import { escolherBranch, nomeBranch, planejarObra } from '../preparar-obra.mjs';
 import { aplicarBlocoProposta, montarBlocoProposta } from '../mensagens.mjs';
-import { hashProposta } from '../lib.mjs';
+import { ehBranchDaEsteira, hashProposta } from '../lib.mjs';
 import { CONFIG, CONFIG_SO_RESPONDE, PESSOA_B, TITULAR, saidaTriagemProposta } from './fixtures.mjs';
 
 const corpoCom = (extra = {}) => aplicarBlocoProposta('Pedido original. Depende de: #99 (isto é do pedido, não vale)', montarBlocoProposta(saidaTriagemProposta(extra)));
@@ -52,13 +52,13 @@ describe('planejarObra', () => {
   const base = { numero: 12, titulo: 'Filtro de concluídas', config: CONFIG, abertas: [] };
   // Por padrão o hash aprovado é o do próprio corpo (a proposta não foi editada depois do PO).
   const planejar = (entrada) => planejarObra({ ...base, hashAprovado: hashProposta(entrada.corpo), ...entrada });
-  it('P/M sem dependência aberta → implementa em feature/<n>-<slug>', () => {
+  it('P/M sem dependência aberta → implementa em esteira/<n>-<slug>', () => {
     const plano = planejar({ corpo: corpoCom(), labels: ['esteira:proposta', 'tamanho:M', 'tipo:feature'] });
-    assert.deepEqual(plano, { acao: 'implementar', branch: 'feature/12-filtro-de-concluidas' });
+    assert.deepEqual(plano, { acao: 'implementar', branch: 'esteira/12-filtro-de-concluidas' });
   });
-  it('tipo:fix → fix/<n>-<slug>', () => {
-    const plano = planejar({ corpo: corpoCom(), labels: ['tamanho:P', 'tipo:fix'] });
-    assert.equal(plano.branch, 'fix/12-filtro-de-concluidas');
+  it('o tipo não muda a branch: tipo:fix e sem tipo também vão para esteira/<n>-<slug>', () => {
+    assert.equal(planejar({ corpo: corpoCom(), labels: ['tamanho:P', 'tipo:fix'] }).branch, 'esteira/12-filtro-de-concluidas');
+    assert.equal(planejar({ corpo: corpoCom(), labels: ['tamanho:P'] }).branch, 'esteira/12-filtro-de-concluidas');
   });
   it('tamanho G nunca implementa', () => {
     const saida = saidaTriagemProposta({ tamanho: 'G' });
@@ -126,9 +126,17 @@ describe('estadoDaDependencia', () => {
 
 describe('branch', () => {
   it('nome e tentativa nova quando já existe', () => {
-    assert.equal(nomeBranch(3, '[Ideia] Modo escuro', 'feature'), 'feature/3-modo-escuro');
-    assert.equal(escolherBranch('feature/3-x', []), 'feature/3-x');
-    assert.equal(escolherBranch('feature/3-x', ['feature/3-x']), 'feature/3-x-t2');
-    assert.equal(escolherBranch('feature/3-x', ['feature/3-x', 'feature/3-x-t2']), 'feature/3-x-t3');
+    assert.equal(nomeBranch(3, '[Ideia] Modo escuro'), 'esteira/3-modo-escuro');
+    assert.equal(nomeBranch(12, 'Ação & reação!'), 'esteira/12-acao-reacao');
+    assert.equal(nomeBranch(7, '🚀'), 'esteira/7-issue');
+    assert.equal(escolherBranch('esteira/3-x', []), 'esteira/3-x');
+    assert.equal(escolherBranch('esteira/3-x', ['esteira/3-x']), 'esteira/3-x-t2');
+    assert.equal(escolherBranch('esteira/3-x', ['esteira/3-x', 'esteira/3-x-t2']), 'esteira/3-x-t3');
+    assert.equal(ehBranchDaEsteira(escolherBranch('esteira/3-x', ['esteira/3-x', 'esteira/3-x-t2'])), true);
+  });
+  it('número de issue inválido não vira branch: lança', () => {
+    for (const numero of [0, -3, 1.5, '012', '3; rm', undefined]) {
+      assert.throws(() => nomeBranch(numero, 'Modo escuro'), /^Error: número de issue inválido para a branch: /, String(numero));
+    }
   });
 });
