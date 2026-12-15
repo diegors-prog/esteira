@@ -9,6 +9,7 @@ import {
   PREFIXO_BRANCH,
   PROTEGIDOS_EM_QUALQUER_PASTA,
   PROTEGIDOS_RAIZ,
+  REGEX_BASE,
   REGEX_BRANCH_ESTEIRA,
   REGEX_CHAVE_ORIGEM,
   REGEX_REPO,
@@ -30,7 +31,9 @@ import {
   inteiroPositivo,
   lerMarcadorBot,
   linhaAviso,
+  linhaAvisoGuarda,
   linhaAvisoPR,
+  linhaDoPR,
   marcadorBot,
   neutralizarFechamentos,
   nomeSeguro,
@@ -50,7 +53,9 @@ import {
   ultimaPausa,
   ultimoHashProposta,
 } from '../lib.mjs';
-import { BOT_ACTIONS, CONFIG, CONFIG_SO_RESPONDE, ESTRANHO, TITULAR, comentario } from './fixtures.mjs';
+import * as lib from '../lib.mjs';
+import { REGEX_BASE as REGEX_BASE_DO_CONFIG } from '../config.mjs';
+import { BOT_ACTIONS, CONFIG, CONFIG_SO_RESPONDE, ESTRANHO, REPOSITORIO, TITULAR, comentario } from './fixtures.mjs';
 
 const APROVAR = CONFIG.comandos.aprovar;
 
@@ -102,15 +107,72 @@ describe('slug', () => {
   });
 });
 
-describe('truncar e linhaAviso', () => {
+describe('truncar e 1ª linha dos avisos', () => {
+  // Pontos de código que algum leitor trata como quebra de linha (ou que são controle): nenhum fica no título.
+  const QUEBRAS = [0x0a, 0x0d, 0x09, 0x0b, 0x0c, 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029, 0x00, 0x7f];
+  const ERRO_REPOSITORIO = '1ª linha do aviso: repositório inválido (use o GITHUB_REPOSITORY, no formato <dono>/<repo>)';
+
   it('corta com reticências sem quebrar emoji', () => {
     assert.equal(truncar('abcdef', 4), 'abc…');
     assert.equal(truncar('abc', 4), 'abc');
     assert.equal(truncar('😀😀😀', 2), '😀…');
   });
-  it('primeira linha no formato do contrato', () => {
-    assert.equal(linhaAviso(12, 'Filtro\nde concluídas'), '🛠 Esteira · #12 Filtro de concluídas');
-    assert.equal(linhaAvisoPR(3, 'feat: x'), '🛠 Esteira · PR #3 feat: x');
+  it('issue, PR e guarda no formato do contrato, com o repositório', () => {
+    assert.equal(linhaAviso(REPOSITORIO, 12, 'Filtro de concluídas'), '🛠 Esteira · pessoa-a/app-exemplo #12 Filtro de concluídas');
+    assert.equal(linhaAvisoPR(REPOSITORIO, 3, 'feat: x'), '🛠 Esteira · pessoa-a/app-exemplo PR #3 feat: x');
+    assert.equal(linhaAvisoGuarda(REPOSITORIO, 'trunk'), '🛠 Esteira · pessoa-a/app-exemplo trunk');
+    assert.equal(linhaAvisoGuarda('org-x/app.web_2', 'release/1.0'), '🛠 Esteira · org-x/app.web_2 release/1.0');
+    assert.equal(linhaAviso(REPOSITORIO, '12', 'x'), '🛠 Esteira · pessoa-a/app-exemplo #12 x');
+  });
+  it('título vazio não deixa espaço no fim', () => {
+    for (const titulo of ['', '   ', undefined, null]) {
+      assert.equal(linhaAviso(REPOSITORIO, 12, titulo), '🛠 Esteira · pessoa-a/app-exemplo #12', String(titulo));
+      assert.equal(linhaAvisoPR(REPOSITORIO, 3, titulo), '🛠 Esteira · pessoa-a/app-exemplo PR #3', String(titulo));
+    }
+  });
+  it('o título fica numa linha só: espaços colapsam e todo caractere de controle vira espaço', () => {
+    assert.equal(linhaAviso(REPOSITORIO, 12, '  Filtro\n\nde   concluídas  '), '🛠 Esteira · pessoa-a/app-exemplo #12 Filtro de concluídas');
+    for (const ponto of QUEBRAS) {
+      const titulo = `a${String.fromCodePoint(ponto)}b`;
+      assert.equal(linhaAviso(REPOSITORIO, 12, titulo), '🛠 Esteira · pessoa-a/app-exemplo #12 a b', ponto.toString(16));
+      assert.equal(linhaAvisoPR(REPOSITORIO, 3, titulo), '🛠 Esteira · pessoa-a/app-exemplo PR #3 a b', ponto.toString(16));
+    }
+  });
+  it('um título que imita outra 1ª linha fica depois do número, na mesma linha', () => {
+    assert.equal(linhaAviso(REPOSITORIO, 12, 'x\n🛠 Esteira · outro/repo #1 y'),
+      '🛠 Esteira · pessoa-a/app-exemplo #12 x 🛠 Esteira · outro/repo #1 y');
+    assert.equal(linhaAvisoPR(REPOSITORIO, 3, '#99 outro'), '🛠 Esteira · pessoa-a/app-exemplo PR #3 #99 outro');
+  });
+  it('repositório fora de dono/repo lança, com erro fixo (não ecoa o valor)', () => {
+    for (const repositorio of [undefined, null, '', 'sem-barra', 'a/b/c', 'a/b c', 'a/b\n#9', 12, ' x/y', 'x/y ', '/x', 'x/']) {
+      assert.throws(() => linhaAviso(repositorio, 12, 'T'), { message: ERRO_REPOSITORIO }, String(repositorio));
+      assert.throws(() => linhaAvisoPR(repositorio, 3, 'T'), { message: ERRO_REPOSITORIO }, String(repositorio));
+      assert.throws(() => linhaAvisoGuarda(repositorio, 'trunk'), { message: ERRO_REPOSITORIO }, String(repositorio));
+    }
+  });
+  it('a chamada no formato antigo (o número primeiro) lança', () => {
+    assert.throws(() => linhaAviso(12, 'Filtro'), { message: ERRO_REPOSITORIO });
+    assert.throws(() => linhaAvisoPR(3, 'feat: x'), { message: ERRO_REPOSITORIO });
+  });
+  it('número fora de inteiro positivo lança', () => {
+    for (const numero of [0, -1, '12a', 1.5, '', null, undefined, '0012', 'x', 12345678901]) {
+      assert.throws(() => linhaAviso(REPOSITORIO, numero, 'T'), /número inválido/, String(numero));
+      assert.throws(() => linhaAvisoPR(REPOSITORIO, numero, 'T'), /número inválido/, String(numero));
+    }
+  });
+  it('a base do alerta da guarda segue a regra de branches.base', () => {
+    for (const base of ['', 'a b', 'x\ny', 'trunk\n', '-x', 'a..b', 'a#1', undefined, null, 7, 'x'.repeat(101)]) {
+      assert.throws(() => linhaAvisoGuarda(REPOSITORIO, base), /base inválida/, String(base));
+    }
+    assert.equal(linhaAvisoGuarda(REPOSITORIO, 'x'.repeat(100)), `🛠 Esteira · pessoa-a/app-exemplo ${'x'.repeat(100)}`);
+    assert.equal(REGEX_BASE_DO_CONFIG, REGEX_BASE);
+  });
+  it('a lib não exporta marcador de origem fixo nem 1ª linha pronta', () => {
+    for (const [nome, valor] of Object.entries(lib)) {
+      if (typeof valor !== 'string') continue;
+      assert.ok(!valor.includes('esteira:origem='), nome);
+      assert.ok(!valor.startsWith('🛠'), nome);
+    }
   });
 });
 
@@ -621,6 +683,63 @@ describe('REGEX_REPO e repo()', () => {
       if (anterior === undefined) delete process.env.GITHUB_REPOSITORY;
       else process.env.GITHUB_REPOSITORY = anterior;
     }
+  });
+  it('a 1ª linha dos avisos aceita e recusa o mesmo que REGEX_REPO', () => {
+    for (const nome of ['pessoa-a/app-exemplo', 'a.b/c_d', 'A/B', 'sem-barra', 'a/b/c', 'a b/c', '/x', 'x/', '', 'a/b\n']) {
+      if (REGEX_REPO.test(nome)) assert.equal(linhaAviso(nome, 1, 'T'), `\u{1F6E0} Esteira · ${nome} #1 T`);
+      else assert.throws(() => linhaAviso(nome, 1, 'T'), /repositório inválido/, nome);
+    }
+  });
+});
+
+describe('linhaDoPR', () => {
+  // A API de mentira responde pelo fim da URL (o começo depende do GITHUB_API_URL); o resto é 404.
+  function apiFalsa(respostas, chamadas = []) {
+    return async (url) => {
+      chamadas.push(url);
+      const fim = Object.keys(respostas).find((caminho) => url.endsWith(caminho));
+      if (fim === undefined) return { ok: false, status: 404, text: async () => '{"message":"Not Found"}' };
+      return { ok: true, status: 200, text: async () => JSON.stringify(respostas[fim]) };
+    };
+  }
+  async function comRepositorio(nome, fazer) {
+    const anterior = process.env.GITHUB_REPOSITORY;
+    try {
+      if (nome === undefined) delete process.env.GITHUB_REPOSITORY;
+      else process.env.GITHUB_REPOSITORY = nome;
+      return await fazer();
+    } finally {
+      if (anterior === undefined) delete process.env.GITHUB_REPOSITORY;
+      else process.env.GITHUB_REPOSITORY = anterior;
+    }
+  }
+  const PR = '/repos/pessoa-a/app-exemplo/pulls/13';
+  const ISSUE = '/repos/pessoa-a/app-exemplo/issues/12';
+
+  it('PR com "Closes #n": a linha da issue, com o repositório do GITHUB_REPOSITORY', async () => {
+    const fetch = apiFalsa({
+      [PR]: { number: 13, title: 'feat: filtro (#12)', body: 'Texto.\n\nCloses #12\n' },
+      [ISSUE]: { number: 12, title: 'Filtro de concluídas' },
+    });
+    const r = await comRepositorio(REPOSITORIO, () => linhaDoPR(13, { fetch, token: 'teste' }));
+    assert.equal(r.linha, '🛠 Esteira · pessoa-a/app-exemplo #12 Filtro de concluídas');
+    assert.equal(r.issue, 12);
+    assert.equal(r.pr.number, 13);
+  });
+  it('sem "Closes", ou com a issue sumida (404): a linha do PR, com o repositório', async () => {
+    const semCloses = apiFalsa({ [PR]: { number: 13, title: 'feat: filtro', body: 'Texto.' } });
+    const sumida = apiFalsa({ [PR]: { number: 13, title: 'feat: filtro', body: 'Closes #12' } });
+    for (const fetch of [semCloses, sumida]) {
+      const r = await comRepositorio(REPOSITORIO, () => linhaDoPR(13, { fetch, token: 'teste' }));
+      assert.equal(r.linha, '🛠 Esteira · pessoa-a/app-exemplo PR #13 feat: filtro');
+      assert.equal(r.issue, null);
+    }
+  });
+  it('sem GITHUB_REPOSITORY, lança antes de chamar a API', async () => {
+    const chamadas = [];
+    const fetch = apiFalsa({}, chamadas);
+    await comRepositorio(undefined, () => assert.rejects(linhaDoPR(13, { fetch, token: 'teste' }), /GITHUB_REPOSITORY ausente ou inválido/));
+    assert.deepEqual(chamadas, []);
   });
 });
 

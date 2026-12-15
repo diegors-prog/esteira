@@ -16,6 +16,7 @@ import {
   hashProposta,
   inteiroPositivo,
   paginar,
+  repo,
   rodarCli,
   separarProposta,
   slug,
@@ -98,7 +99,7 @@ async function main() {
   const numero = inteiroPositivo(process.argv[2], 'issue');
   const config = lerConfig();
   const issue = await gh('GET', `${caminhoRepo()}/issues/${numero}`);
-  const dados = { numero, titulo: issue.title, urlIssue: issue.html_url };
+  const dados = { repositorio: repo(), numero, titulo: issue.title, urlIssue: issue.html_url };
   const comentarios = await paginar(`${caminhoRepo()}/issues/${numero}/comments`);
   const hashAprovado = ultimoHashProposta(comentarios);
   // Dependências lidas do MESMO corpo cujo hash é conferido (sem segunda leitura da issue).

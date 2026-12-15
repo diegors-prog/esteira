@@ -46,8 +46,6 @@ export const PROPOSTA_FIM = '<!-- esteira:proposta:fim -->';
  */
 export const REGEX_CHAVE_ORIGEM = /^[a-z0-9-]{1,30}$/;
 
-export const LINHA_MAIN = '\u{1F6E0} Esteira · main';
-
 /** Único autor dos comentários da esteira: os scripts comentam com o GITHUB_TOKEN. */
 export const AUTOR_ESTEIRA = 'github-actions[bot]';
 
@@ -57,6 +55,12 @@ export const AUTOR_ESTEIRA = 'github-actions[bot]';
  */
 export const PREFIXO_BRANCH = 'esteira/';
 export const REGEX_BRANCH_ESTEIRA = /^esteira\/([1-9][0-9]{0,9})-[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/**
+ * A base (branches.base do config): nome de branch sem espaço, sem "..", sem começar com "-", até 100 caracteres. Uma
+ * regra só: o config.mjs valida a base com ela, e a 1ª linha do alerta da guarda (linhaAvisoGuarda) também.
+ */
+export const REGEX_BASE = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,100}$/;
 
 /**
  * A lista única do que nenhuma obra pode tocar são estes fixos e os extras do config (caminhos.protegidos), conferidos
@@ -391,12 +395,46 @@ export function truncar(texto, max) {
   return `${caracteres.slice(0, Math.max(0, max - 1)).join('')}…`;
 }
 
-export function linhaAviso(numero, titulo) {
-  return `\u{1F6E0} Esteira · #${numero} ${umaLinha(titulo)}`.trimEnd();
+// 1ª linha dos avisos: "🛠 Esteira · <dono/repo> #<n> <título>" (issue), "... <dono/repo> PR #<m> <título>" (PR sem
+// issue) e "... <dono/repo> <base>" (alerta da guarda). Quem lê o aviso acha o repositório e o número sem adivinhar.
+// O repositório vem primeiro de propósito: uma chamada no formato antigo (o número primeiro) lança, em vez de sair
+// uma linha torta. O erro não ecoa o valor recebido.
+
+const INICIO_DO_AVISO = '\u{1F6E0} Esteira ·';
+
+/** O dono/repo da 1ª linha: a regra do repo() (o GITHUB_REPOSITORY). */
+function repositorioDoAviso(repositorio) {
+  if (typeof repositorio !== 'string' || !REGEX_REPO.test(repositorio)) {
+    throw new Error('1ª linha do aviso: repositório inválido (use o GITHUB_REPOSITORY, no formato <dono>/<repo>)');
+  }
+  return repositorio;
 }
 
-export function linhaAvisoPR(numero, titulo) {
-  return `\u{1F6E0} Esteira · PR #${numero} ${umaLinha(titulo)}`.trimEnd();
+/**
+ * O título numa linha só: os espaços colapsam e todo caractere de controle vira espaço, inclusive os que outro leitor
+ * trataria como quebra de linha (\x85, \x1c a \x1e). O título nunca cria uma 2ª linha.
+ */
+function tituloDoAviso(titulo) {
+  return umaLinha(String(titulo ?? '').replace(/\p{Cc}/gu, ' '));
+}
+
+export function linhaAviso(repositorio, numero, titulo) {
+  const nome = repositorioDoAviso(repositorio);
+  return `${INICIO_DO_AVISO} ${nome} #${inteiroPositivo(numero, 'número')} ${tituloDoAviso(titulo)}`.trimEnd();
+}
+
+export function linhaAvisoPR(repositorio, numero, titulo) {
+  const nome = repositorioDoAviso(repositorio);
+  return `${INICIO_DO_AVISO} ${nome} PR #${inteiroPositivo(numero, 'número')} ${tituloDoAviso(titulo)}`.trimEnd();
+}
+
+/** Alerta da guarda: sem "#" (não é issue nem PR), com a base na regra de branches.base (REGEX_BASE). */
+export function linhaAvisoGuarda(repositorio, base) {
+  const nome = repositorioDoAviso(repositorio);
+  if (typeof base !== 'string' || !REGEX_BASE.test(base)) {
+    throw new Error('1ª linha do alerta da guarda: base inválida (precisa ser um nome de branch, como em branches.base)');
+  }
+  return `${INICIO_DO_AVISO} ${nome} ${base}`;
 }
 
 export function marcadorBot(tipo, extras = {}) {
@@ -571,19 +609,19 @@ export function ehBranchDaEsteira(branch) {
 // Consultas compostas
 // ---------------------------------------------------------------------------
 
-/** Primeira linha do aviso para um PR: usa a issue do "Closes #n" quando houver. */
+/** Primeira linha do aviso para um PR, com o repositório: usa a issue do "Closes #n" quando houver. */
 export async function linhaDoPR(numeroPR, opcoes = {}) {
   const pr = await gh('GET', `${caminhoRepo()}/pulls/${numeroPR}`, undefined, opcoes);
   const issue = extrairCloses(pr.body);
   if (issue) {
     try {
       const dados = await gh('GET', `${caminhoRepo()}/issues/${issue}`, undefined, opcoes);
-      return { linha: linhaAviso(issue, dados.title), pr, issue };
+      return { linha: linhaAviso(repo(), issue, dados.title), pr, issue };
     } catch (erro) {
       if (erro.status !== 404) throw erro;
     }
   }
-  return { linha: linhaAvisoPR(numeroPR, pr.title), pr, issue: null };
+  return { linha: linhaAvisoPR(repo(), numeroPR, pr.title), pr, issue: null };
 }
 
 // ---------------------------------------------------------------------------

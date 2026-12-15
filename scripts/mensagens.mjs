@@ -1,5 +1,6 @@
-// Montagem de comentários (GitHub, markdown) e avisos (Telegram, texto puro) — contrato §4, §10 e §11.
-// Tudo puro: recebe dados, devolve texto.
+// Montagem de comentários (GitHub, markdown) e avisos (texto puro, pelo canal do config) — contrato §4, §10 e §11.
+// Tudo puro: recebe dados, devolve texto. Todo aviso de issue começa pela 1ª linha com o repositório (linhaAviso), e
+// os dados trazem o repositorio (o GITHUB_REPOSITORY): sem ele, o aviso lança em vez de sair sem o repositório.
 
 import {
   PROPOSTA_FIM,
@@ -12,9 +13,10 @@ import {
   umaLinha,
 } from './lib.mjs';
 
+/** O único limite do aviso (o canal corta de novo se precisar, com a mesma regra). */
 export const MAX_AVISO = 3500;
 
-/** Junta as linhas do aviso (sem vazias nas pontas) e corta em 3500 caracteres. */
+/** Junta as linhas do aviso (sem vazias nas pontas) e corta em MAX_AVISO caracteres, uma vez só. */
 export function finalizarAviso(linhas) {
   const texto = linhas
     .filter((l) => l !== null && l !== undefined)
@@ -26,6 +28,14 @@ export function finalizarAviso(linhas) {
 
 function livre(texto) {
   return neutralizarFechamentos(limparTextoLivre(texto));
+}
+
+/**
+ * Texto livre do Claude num aviso (texto puro): sem comentários HTML, aparado; vazio vira null, para não deixar linha
+ * em branco. Um ponto só de passagem: a próxima limpeza dos avisos entra aqui, numa linha.
+ */
+function textoDoAviso(texto) {
+  return limparTextoLivre(texto) || null;
 }
 
 function semCrase(texto) {
@@ -63,12 +73,14 @@ export function comentarioPerguntas(saida, { rodada, max }) {
   return linhas.join('\n');
 }
 
-export function avisoPerguntas(saida, { numero, titulo, urlIssue }) {
+/** A mensagem_aviso ("entendi assim: …") logo depois da 1ª linha: dá para corrigir um mal-entendido pelo celular. */
+export function avisoPerguntas(saida, { repositorio, numero, titulo, urlIssue }) {
   const perguntas = saida.perguntas ?? [];
   return finalizarAviso([
-    linhaAviso(numero, titulo),
+    linhaAviso(repositorio, numero, titulo),
+    textoDoAviso(saida.mensagem_aviso),
     `O PO tem ${perguntas.length} ${plural(perguntas.length, 'pergunta', 'perguntas')}:`,
-    ...perguntas.map((p, i) => `${i + 1}) ${umaLinha(limparTextoLivre(p.pergunta))} — sugestão: ${umaLinha(limparTextoLivre(p.sugestao))}`),
+    ...perguntas.map((p, i) => `${i + 1}) ${umaLinha(textoDoAviso(p.pergunta))} — sugestão: ${umaLinha(textoDoAviso(p.sugestao))}`),
     'Responda aqui: "sim" aceita todas as sugestões, ou "2: <sua resposta>".',
     urlIssue,
   ]);
@@ -96,11 +108,11 @@ export function comentarioProposta(saida, extras = {}) {
   return linhas.join('\n');
 }
 
-export function avisoProposta(saida, { numero, titulo, urlIssue }) {
+export function avisoProposta(saida, { repositorio, numero, titulo, urlIssue }) {
   return finalizarAviso([
-    linhaAviso(numero, titulo),
+    linhaAviso(repositorio, numero, titulo),
     `Proposta pronta (tamanho ${saida.tamanho}, ${saida.tipo}).`,
-    limparTextoLivre(saida.mensagem_telegram),
+    textoDoAviso(saida.mensagem_aviso),
     resumoEspecialistas(saida.pareceres),
     'Responda "aprovado" para implementar, ou diga o que mudar.',
     urlIssue,
@@ -120,11 +132,11 @@ export function comentarioGrande(partes, extras = {}) {
   ].join('\n');
 }
 
-export function avisoGrande(partes, { numero, titulo, urlIssue }) {
+export function avisoGrande(partes, { repositorio, numero, titulo, urlIssue }) {
   return finalizarAviso([
-    linhaAviso(numero, titulo),
+    linhaAviso(repositorio, numero, titulo),
     `É grande para um PR só. Dividi em ${partes.length} ${plural(partes.length, 'parte', 'partes')}:`,
-    ...partes.map((p, i) => `${i + 1}) ${umaLinha(limparTextoLivre(p))}`),
+    ...partes.map((p, i) => `${i + 1}) ${umaLinha(textoDoAviso(p))}`),
     'Mande cada parte como uma ideia nova.',
     urlIssue,
   ]);
@@ -139,10 +151,12 @@ export function comentarioRecusa(saida) {
   ].join('\n');
 }
 
-export function avisoRecusa(saida, { numero, titulo, urlIssue }) {
+/** O aviso leva a mensagem_aviso (o motivo, em outras palavras); o comentário na issue continua com o motivo_recusa. */
+export function avisoRecusa(saida, { repositorio, numero, titulo, urlIssue }) {
   return finalizarAviso([
-    linhaAviso(numero, titulo),
-    `O PO não vai seguir com esta: ${umaLinha(limparTextoLivre(saida.motivo_recusa))}`,
+    linhaAviso(repositorio, numero, titulo),
+    'O PO não vai seguir com esta.',
+    textoDoAviso(saida.mensagem_aviso),
     urlIssue,
   ]);
 }
@@ -222,10 +236,10 @@ export function comentarioBloqueada(abertas) {
   ].join('\n');
 }
 
-export function avisoBloqueada(abertas, { numero, titulo, urlIssue }) {
+export function avisoBloqueada(abertas, { repositorio, numero, titulo, urlIssue }) {
   const refs = abertas.map((n) => `#${n}`).join(', ');
   return finalizarAviso([
-    linhaAviso(numero, titulo),
+    linhaAviso(repositorio, numero, titulo),
     `Aprovada, mas depende de ${refs} (${plural(abertas.length, 'aberta', 'abertas')}). Começo assim que ${plural(abertas.length, 'ela fechar', 'elas fecharem')}.`,
     urlIssue,
   ]);
@@ -240,9 +254,9 @@ export function comentarioComecei(branch, runUrl) {
   ].join('\n');
 }
 
-export function avisoComecei(branch, { numero, titulo }) {
+export function avisoComecei(branch, { repositorio, numero, titulo }) {
   return finalizarAviso([
-    linhaAviso(numero, titulo),
+    linhaAviso(repositorio, numero, titulo),
     `Comecei a implementar (branch ${branch}). Te aviso quando o PR abrir.`,
   ]);
 }
@@ -251,8 +265,8 @@ export function comentarioAlerta(texto) {
   return [marcadorBot('alerta'), texto].join('\n');
 }
 
-export function avisoSimples(texto, { numero, titulo, urlIssue }) {
-  return finalizarAviso([linhaAviso(numero, titulo), texto, urlIssue]);
+export function avisoSimples(texto, { repositorio, numero, titulo, urlIssue }) {
+  return finalizarAviso([linhaAviso(repositorio, numero, titulo), texto, urlIssue]);
 }
 
 /** Título do PR em Conventional Commits, terminando com (#n), até 72 caracteres. */
@@ -317,14 +331,20 @@ export function comentarioPR(urlPR, parcial) {
   ].join('\n');
 }
 
-export function avisoPR(saida, { numero, titulo, urlPR }) {
+/** Frase do aviso do PR quando a CI do push falhou antes de o PR existir (o corrigir-ci não achou PR e não rodou). */
+export const FRASE_CI_DO_PUSH_FALHOU = 'A CI do push já tinha falhado antes de o PR abrir; a correção automática não rodou. '
+  + 'Comente @claude no PR ou corrija à mão.';
+
+/** ciDoPushFalhou entra no mesmo aviso, antes do corte: o texto é cortado uma vez só, em MAX_AVISO. */
+export function avisoPR(saida, { repositorio, numero, titulo, urlPR, ciDoPushFalhou = false }) {
   return finalizarAviso([
-    linhaAviso(numero, titulo),
+    linhaAviso(repositorio, numero, titulo),
     `PR aberto: ${urlPR}`,
-    limparTextoLivre(saida.mensagem_telegram),
+    textoDoAviso(saida.mensagem_aviso),
     saida.status === 'parcial' ? 'Ficou parcial (PR em rascunho): veja as pendências no PR.' : null,
     saida.testes.passou ? 'Testes: passaram ✅' : 'Testes: falharam ❌ (veja o PR)',
     'Revisão e merge são seus.',
+    ciDoPushFalhou ? FRASE_CI_DO_PUSH_FALHOU : null,
   ]);
 }
 

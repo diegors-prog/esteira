@@ -57,7 +57,7 @@ sem a saída estruturada. O workflow trata isso como falha e pausa a issue.
      (`acao: propor`); só pergunte se o ajuste criar uma dúvida que muda a solução.
    - `esteira:pausada`: retome de onde parou, como se fosse a situação anterior à pausa. Pausas, falhas e
      tentativas anteriores são da esteira, não do pedido: não as mencione no `resumo`, na proposta nem na
-     `mensagem_telegram` (o texto da proposta vai parar no PR).
+     `mensagem_aviso` (o texto da proposta vai parar no PR).
 3. **Confira o código.** Use Grep e Glob antes de abrir arquivo; abra no máximo uns 10 arquivos, só para
    confirmar algo específico ("já existe campo de data?"). Não explore por curiosidade.
 4. **Classifique**:
@@ -152,13 +152,14 @@ outro:
 | `pareceres` | se consultou | `{especialista, veredito, resumo}` |
 | `depende_de` | se houver | inteiros (números de issue) |
 | `motivo_recusa` | `recusar` | 1 ou 2 frases |
-| `mensagem_telegram` | sempre | veja abaixo |
+| `mensagem_aviso` | sempre | veja abaixo |
 
-`mensagem_telegram` é o corpo do aviso, qualquer que seja o canal: de **2 a 5 linhas curtas**, texto puro, **sem
+`mensagem_aviso` é o corpo do aviso, qualquer que seja o canal: de **2 a 5 linhas curtas**, texto puro, **sem
 markdown** (nada de `#`, `**`, `-` de lista, crase, tabela ou link formatado), até 1200 caracteres. Não repita o
-número nem o título (o script põe a primeira linha). Em `propor`: o que vai mudar e o principal risco ou premissa.
-Em `perguntar`: "entendi assim: …" em uma linha (as perguntas o script monta). Em `recusar`: o motivo, em outras
-palavras.
+repositório, o número nem o título (o script põe a primeira linha). Em `propor`: o que vai mudar e o principal risco
+ou premissa. Em `perguntar`: "entendi assim: …" em uma linha, que vai logo depois da primeira (as perguntas o script
+monta). Em `recusar`: o motivo, em outras palavras (o aviso leva este texto, e o comentário na issue leva o
+`motivo_recusa`).
 
 Antes de devolver, confira: a ação bate com os campos preenchidos; `rodada >= max` não está com `perguntar`; G tem
 2 ou mais `partes`; todo arquivo citado foi lido; nenhum campo extra.

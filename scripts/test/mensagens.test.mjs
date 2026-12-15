@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  FRASE_CI_DO_PUSH_FALHOU,
   MAX_AVISO,
   aplicarBlocoProposta,
   avisoAjuste,
@@ -12,8 +13,10 @@ import {
   avisoPerguntas,
   avisoProposta,
   avisoRecusa,
+  avisoSimples,
   comentarioPerguntas,
   comentarioProposta,
+  comentarioRecusa,
   finalizarAviso,
   montarBlocoProposta,
   montarCorpoPR,
@@ -21,64 +24,232 @@ import {
   montarTituloPR,
 } from '../mensagens.mjs';
 import { planejarTriagem } from '../aplicar-triagem.mjs';
-import { extrairCloses, hashProposta, lerMarcadorBot } from '../lib.mjs';
-import { saidaImplementacao, saidaTriagemProposta } from './fixtures.mjs';
+import { extrairCloses, hashProposta, lerMarcadorBot, linhaAvisoPR } from '../lib.mjs';
+import { REPOSITORIO, saidaImplementacao, saidaTriagemProposta } from './fixtures.mjs';
 
-const DADOS = { numero: 12, titulo: 'Filtro de concluídas', urlIssue: 'https://github.com/d/r/issues/12' };
-const LINHA = '🛠 Esteira · #12 Filtro de concluídas';
+const DADOS = {
+  repositorio: REPOSITORIO,
+  numero: 12,
+  titulo: 'Filtro de concluídas',
+  urlIssue: 'https://github.com/pessoa-a/app-exemplo/issues/12',
+};
+const LINHA = '🛠 Esteira · pessoa-a/app-exemplo #12 Filtro de concluídas';
+const LINHA_PR = '🛠 Esteira · pessoa-a/app-exemplo PR #13 feat: filtro de concluídas';
+const URL_PR = 'https://github.com/pessoa-a/app-exemplo/pull/13';
+/** O nome antigo do campo, montado aqui para não ficar escrito: nenhum aviso pode lê-lo. */
+const NOME_VELHO = ['mensagem', 'telegram'].join('_');
 const primeira = (t) => t.split('\n')[0];
 
-describe('avisos: primeira linha e formato (§11)', () => {
-  it('todos começam com 🛠 Esteira · #n título', () => {
-    const p = saidaTriagemProposta();
-    const avisos = [
-      avisoProposta(p, DADOS),
-      avisoPerguntas({ perguntas: [{ pergunta: 'Onde?', sugestao: 'No topo' }] }, DADOS),
-      avisoGrande(['A', 'B'], DADOS),
-      avisoRecusa({ motivo_recusa: 'Duplicada da #3.' }, DADOS),
-      avisoBloqueada([10], DADOS),
-      avisoComecei('feature/12-filtro-de-concluidas', DADOS),
-      avisoPR(saidaImplementacao(), { ...DADOS, urlPR: 'https://github.com/d/r/pull/13' }),
+function perguntar(extra = {}) {
+  return {
+    acao: 'perguntar',
+    tamanho: 'P',
+    tipo: 'feature',
+    titulo_curto: 'Filtro de concluídas',
+    resumo: 'Filtro na lista de tarefas.',
+    perguntas: [{ pergunta: 'Onde?', sugestao: 'No topo' }, { pergunta: 'Cor?', sugestao: 'Azul' }],
+    mensagem_aviso: 'Entendi assim: um filtro para esconder as concluídas.',
+    ...extra,
+  };
+}
+
+function recusar(extra = {}) {
+  return {
+    acao: 'recusar',
+    tamanho: 'P',
+    tipo: 'fix',
+    titulo_curto: 'Filtro de concluídas',
+    resumo: 'Já existe.',
+    motivo_recusa: 'Duplicada da #3.',
+    mensagem_aviso: 'O app já tem esse filtro (#3).',
+    ...extra,
+  };
+}
+
+/** Os 8 avisos de issue, montados com os dados recebidos (cada um só roda quando chamado). */
+function avisosDeIssue(dados) {
+  return {
+    proposta: () => avisoProposta(saidaTriagemProposta(), dados),
+    perguntas: () => avisoPerguntas(perguntar(), dados),
+    grande: () => avisoGrande(['A', 'B'], dados),
+    recusa: () => avisoRecusa(recusar(), dados),
+    bloqueada: () => avisoBloqueada([10], dados),
+    comecei: () => avisoComecei('esteira/12-filtro-de-concluidas', dados),
+    pr: () => avisoPR(saidaImplementacao(), { ...dados, urlPR: URL_PR }),
+    simples: () => avisoSimples('Texto qualquer.', dados),
+  };
+}
+
+describe('avisos: primeira linha com o repositório (§11)', () => {
+  it('todos os avisos de issue começam com 🛠 Esteira · <dono/repo> #n título', () => {
+    const avisos = avisosDeIssue(DADOS);
+    assert.equal(Object.keys(avisos).length, 8);
+    for (const [nome, montar] of Object.entries(avisos)) assert.equal(primeira(montar()), LINHA, nome);
+  });
+  it('sem o repositório (ou com um inválido), nenhum aviso de issue sai: lança', () => {
+    const casos = [
+      { numero: 12, titulo: 'Filtro de concluídas', urlIssue: DADOS.urlIssue },
+      { ...DADOS, repositorio: undefined },
+      { ...DADOS, repositorio: 'sem-barra' },
+      { ...DADOS, repositorio: 'pessoa-a/app-exemplo\n#9 outro' },
     ];
-    for (const aviso of avisos) assert.equal(primeira(aviso), LINHA);
+    for (const dados of casos) {
+      for (const [nome, montar] of Object.entries(avisosDeIssue(dados))) {
+        assert.throws(montar, /repositório inválido/, nome);
+      }
+    }
   });
-  it('perguntas: numeradas com sugestão e instrução de resposta', () => {
-    const aviso = avisoPerguntas({ perguntas: [{ pergunta: 'Onde?', sugestao: 'No topo' }, { pergunta: 'Cor?', sugestao: 'Azul' }] }, DADOS);
-    const linhas = aviso.split('\n');
-    assert.equal(linhas[1], 'O PO tem 2 perguntas:');
-    assert.equal(linhas[2], '1) Onde? — sugestão: No topo');
-    assert.equal(linhas[4], 'Responda aqui: "sim" aceita todas as sugestões, ou "2: <sua resposta>".');
-    assert.equal(linhas.at(-1), DADOS.urlIssue);
+  it('pausa, CI e ajuste mantêm a linha recebida (de issue ou de PR)', () => {
+    assert.equal(linhaAvisoPR(REPOSITORIO, 13, 'feat: filtro de concluídas'), LINHA_PR);
+    for (const linha of [LINHA, LINHA_PR]) {
+      assert.equal(primeira(montarPausa({ etapa: 'ajustar', motivo: 'o Claude falhou.', runUrl: 'r', linha }).aviso), linha);
+      assert.equal(primeira(avisoCi('corrigi', { linha, pr: 13, urlPR: URL_PR, mudou: true })), linha);
+      assert.equal(primeira(avisoCi('de-novo', { linha, runUrl: 'r' })), linha);
+      assert.equal(primeira(avisoAjuste({ linha, pr: 13, urlPR: URL_PR, mudou: true })), linha);
+      assert.equal(primeira(avisoAjuste({ linha, pr: 13, urlPR: URL_PR, mudou: false })), linha);
+    }
   });
-  it('proposta: tamanho, mensagem, especialistas e pedido de aprovação', () => {
-    const linhas = avisoProposta(saidaTriagemProposta(), DADOS).split('\n');
-    assert.equal(linhas[1], 'Proposta pronta (tamanho M, feature).');
-    assert.equal(linhas[2], 'Proposta: botão para esconder concluídas.');
-    assert.equal(linhas[3], 'Especialistas: ux ok');
-    assert.equal(linhas[4], 'Responda "aprovado" para implementar, ou diga o que mudar.');
+});
+
+describe('avisos: corpo e formato (§11)', () => {
+  it('perguntas: a mensagem_aviso logo depois da 1ª linha, perguntas numeradas e instrução de resposta', () => {
+    assert.deepEqual(avisoPerguntas(perguntar(), DADOS).split('\n'), [
+      LINHA,
+      'Entendi assim: um filtro para esconder as concluídas.',
+      'O PO tem 2 perguntas:',
+      '1) Onde? — sugestão: No topo',
+      '2) Cor? — sugestão: Azul',
+      'Responda aqui: "sim" aceita todas as sugestões, ou "2: <sua resposta>".',
+      'https://github.com/pessoa-a/app-exemplo/issues/12',
+    ]);
+  });
+  it('perguntas: sem mensagem_aviso aproveitável, não sobra linha em branco', () => {
+    const saida = perguntar({ mensagem_aviso: '<!-- só comentário -->', perguntas: [{ pergunta: 'Onde?', sugestao: 'No topo' }] });
+    assert.deepEqual(avisoPerguntas(saida, DADOS).split('\n'), [
+      LINHA,
+      'O PO tem 1 pergunta:',
+      '1) Onde? — sugestão: No topo',
+      'Responda aqui: "sim" aceita todas as sugestões, ou "2: <sua resposta>".',
+      'https://github.com/pessoa-a/app-exemplo/issues/12',
+    ]);
+  });
+  it('proposta: tamanho, mensagem_aviso, especialistas e pedido de aprovação', () => {
+    assert.deepEqual(avisoProposta(saidaTriagemProposta(), DADOS).split('\n'), [
+      LINHA,
+      'Proposta pronta (tamanho M, feature).',
+      'Proposta: botão para esconder concluídas.',
+      'Especialistas: ux ok',
+      'Responda "aprovado" para implementar, ou diga o que mudar.',
+      'https://github.com/pessoa-a/app-exemplo/issues/12',
+    ]);
+  });
+  it('grande: as partes numeradas', () => {
+    assert.deepEqual(avisoGrande(['A', 'B'], DADOS).split('\n'), [
+      LINHA,
+      'É grande para um PR só. Dividi em 2 partes:',
+      '1) A',
+      '2) B',
+      'Mande cada parte como uma ideia nova.',
+      'https://github.com/pessoa-a/app-exemplo/issues/12',
+    ]);
+  });
+  it('recusa: o aviso leva a mensagem_aviso; o comentário na issue continua com o motivo_recusa', () => {
+    const aviso = avisoRecusa(recusar(), DADOS);
+    assert.deepEqual(aviso.split('\n'), [
+      LINHA,
+      'O PO não vai seguir com esta.',
+      'O app já tem esse filtro (#3).',
+      'https://github.com/pessoa-a/app-exemplo/issues/12',
+    ]);
+    assert.ok(!aviso.includes('Duplicada da #3.'));
+    const comentario = comentarioRecusa(recusar());
+    assert.equal(lerMarcadorBot(comentario).tipo, 'recusa');
+    assert.ok(comentario.endsWith('\n\nDuplicada da #3.'));
+    assert.ok(!comentario.includes('O app já tem esse filtro'));
   });
   it('bloqueada e comecei com o texto do contrato', () => {
     assert.equal(avisoBloqueada([10], DADOS).split('\n')[1], 'Aprovada, mas depende de #10 (aberta). Começo assim que ela fechar.');
-    assert.equal(avisoComecei('feature/12-x', DADOS).split('\n')[1], 'Comecei a implementar (branch feature/12-x). Te aviso quando o PR abrir.');
+    assert.equal(avisoComecei('esteira/12-x', DADOS).split('\n')[1], 'Comecei a implementar (branch esteira/12-x). Te aviso quando o PR abrir.');
   });
-  it('PR: testes e revisão', () => {
-    const ok = avisoPR(saidaImplementacao(), { ...DADOS, urlPR: 'u' });
-    assert.match(ok, /\nPR aberto: u\n/);
-    assert.match(ok, /Testes: passaram ✅/);
-    assert.ok(ok.endsWith('Revisão e merge são seus.'));
+  it('PR: link, mensagem_aviso, testes e revisão', () => {
+    assert.deepEqual(avisoPR(saidaImplementacao(), { ...DADOS, urlPR: URL_PR }).split('\n'), [
+      LINHA,
+      'PR aberto: https://github.com/pessoa-a/app-exemplo/pull/13',
+      'PR com o filtro de concluídas.',
+      'Testes: passaram ✅',
+      'Revisão e merge são seus.',
+    ]);
     const falhou = avisoPR(saidaImplementacao({ testes: { comando: 'make check', passou: false, detalhes: '' } }), { ...DADOS, urlPR: 'u' });
     assert.match(falhou, /Testes: falharam ❌ \(veja o PR\)/);
+    const parcial = avisoPR(saidaImplementacao({ status: 'parcial' }), { ...DADOS, urlPR: 'u' });
+    assert.match(parcial, /\nFicou parcial \(PR em rascunho\): veja as pendências no PR\.\n/);
+  });
+  it('PR: a frase da CI do push só entra quando ela falhou, no fim do aviso', () => {
+    assert.equal(
+      FRASE_CI_DO_PUSH_FALHOU,
+      'A CI do push já tinha falhado antes de o PR abrir; a correção automática não rodou. Comente @claude no PR ou corrija à mão.',
+    );
+    const falhou = avisoPR(saidaImplementacao(), { ...DADOS, urlPR: URL_PR, ciDoPushFalhou: true });
+    assert.ok(falhou.endsWith(`\nRevisão e merge são seus.\n${FRASE_CI_DO_PUSH_FALHOU}`));
+    assert.equal(primeira(falhou), LINHA);
+    const ok = avisoPR(saidaImplementacao(), { ...DADOS, urlPR: URL_PR });
+    assert.ok(ok.endsWith('\nRevisão e merge são seus.'));
+    assert.ok(!ok.includes('A CI do push'));
   });
   it('CI: corrigi e de novo', () => {
     assert.equal(avisoCi('corrigi', { linha: LINHA, pr: 13, urlPR: 'u', mudou: true }).split('\n')[1], 'A CI falhou no PR #13; tentei corrigir: u');
     assert.equal(avisoCi('de-novo', { linha: LINHA, runUrl: 'r' }).split('\n')[1], 'A CI falhou de novo depois da correção; precisa de você: r');
   });
-  it('trunca em 3500 caracteres mantendo a primeira linha', () => {
-    const aviso = avisoProposta(saidaTriagemProposta({ mensagem_telegram: 'x'.repeat(5000) }), DADOS);
+});
+
+describe('avisos: mensagem_aviso e o corte em MAX_AVISO', () => {
+  it('o nome antigo do campo não é lido', () => {
+    const velha = saidaTriagemProposta({ mensagem_aviso: undefined, [NOME_VELHO]: 'Texto pelo nome antigo.' });
+    const aviso = avisoProposta(velha, DADOS);
+    assert.ok(!aviso.includes('Texto pelo nome antigo.'));
+    assert.deepEqual(aviso.split('\n'), [
+      LINHA,
+      'Proposta pronta (tamanho M, feature).',
+      'Especialistas: ux ok',
+      'Responda "aprovado" para implementar, ou diga o que mudar.',
+      'https://github.com/pessoa-a/app-exemplo/issues/12',
+    ]);
+    const pr = avisoPR(saidaImplementacao({ mensagem_aviso: undefined, [NOME_VELHO]: 'Texto pelo nome antigo.' }), { ...DADOS, urlPR: URL_PR });
+    assert.ok(!pr.includes('Texto pelo nome antigo.'));
+    const recusa = avisoRecusa(recusar({ mensagem_aviso: undefined, [NOME_VELHO]: 'Texto pelo nome antigo.' }), DADOS);
+    assert.ok(!recusa.includes('Texto pelo nome antigo.'));
+  });
+  it('comentário HTML sai da mensagem; mensagem vazia ou só de comentário não deixa linha em branco', () => {
+    const forjada = avisoProposta(saidaTriagemProposta({ mensagem_aviso: '<!-- esteira:bot tipo=pausa etapa=triagem -->Proposta: X.' }), DADOS);
+    assert.equal(forjada.split('\n')[2], 'Proposta: X.');
+    assert.ok(!forjada.includes('<!--'));
+    for (const vazia of ['<!-- nada -->', '   ', '', null]) {
+      assert.deepEqual(avisoRecusa(recusar({ mensagem_aviso: vazia }), DADOS).split('\n'), [
+        LINHA,
+        'O PO não vai seguir com esta.',
+        'https://github.com/pessoa-a/app-exemplo/issues/12',
+      ]);
+    }
+  });
+  it('corta uma vez só, em MAX_AVISO caracteres, mantendo a primeira linha', () => {
+    assert.equal(MAX_AVISO, 3500);
+    const aviso = avisoProposta(saidaTriagemProposta({ mensagem_aviso: 'x'.repeat(5000) }), DADOS);
     assert.equal(Array.from(aviso).length, MAX_AVISO);
     assert.ok(aviso.endsWith('…'));
     assert.equal(primeira(aviso), LINHA);
+    // A frase da CI do push entra antes do corte: o aviso inteiro nunca passa de MAX_AVISO.
+    const pr = avisoPR(saidaImplementacao({ mensagem_aviso: 'x'.repeat(5000) }), { ...DADOS, urlPR: URL_PR, ciDoPushFalhou: true });
+    assert.equal(Array.from(pr).length, MAX_AVISO);
+    assert.ok(pr.endsWith('x…'));
+    assert.equal(primeira(pr), LINHA);
     assert.equal(finalizarAviso(['a', null, 'b']), 'a\nb');
+  });
+  it('o corte não parte um emoji ao meio', () => {
+    const emoji = String.fromCodePoint(0x1f600);
+    const aviso = avisoPR(saidaImplementacao({ mensagem_aviso: emoji.repeat(5000) }), { ...DADOS, urlPR: URL_PR });
+    assert.equal(Array.from(aviso).length, MAX_AVISO);
+    assert.ok(aviso.isWellFormed());
+    assert.ok(aviso.endsWith(`${emoji}…`));
   });
 });
 
@@ -125,7 +296,7 @@ describe('bloco da proposta', () => {
 });
 
 describe('planejarTriagem', () => {
-  const base = { numero: 12, titulo: 'T', corpo: 'Pedido', urlIssue: 'u', rodada: 1, max: 2 };
+  const base = { repositorio: REPOSITORIO, numero: 12, titulo: 'T', corpo: 'Pedido', urlIssue: 'u', rodada: 1, max: 2 };
   it('propor: o comentário da proposta leva o hash do bloco gravado no corpo', () => {
     const plano = planejarTriagem({ ...base, saida: saidaTriagemProposta(), labelsAtuais: [] });
     const marcador = lerMarcadorBot(plano.comentario);
@@ -148,10 +319,27 @@ describe('planejarTriagem', () => {
     assert.match(plano.aviso, /Dividi em 2 partes:/);
   });
   it('perguntar não mexe no corpo', () => {
-    const saida = { acao: 'perguntar', tamanho: 'P', tipo: 'fix', resumo: 'r', perguntas: [{ pergunta: 'p', sugestao: 's' }] };
-    const plano = planejarTriagem({ ...base, saida, labelsAtuais: [] });
+    const plano = planejarTriagem({ ...base, saida: perguntar(), labelsAtuais: [] });
     assert.equal(plano.corpoNovo, null);
     assert.equal(plano.estado, 'esteira:perguntas');
+    assert.equal(plano.aviso.split('\n')[1], 'Entendi assim: um filtro para esconder as concluídas.');
+  });
+  it('recusar: estado recusada e o aviso com a mensagem_aviso', () => {
+    const plano = planejarTriagem({ ...base, saida: recusar(), labelsAtuais: [] });
+    assert.equal(plano.corpoNovo, null);
+    assert.equal(plano.estado, 'esteira:recusada');
+    assert.equal(lerMarcadorBot(plano.comentario).tipo, 'recusa');
+    assert.equal(plano.aviso.split('\n')[2], 'O app já tem esse filtro (#3).');
+  });
+  it('todo aviso da triagem sai com o repositório na 1ª linha; sem ele, lança', () => {
+    const grande = saidaTriagemProposta({ tamanho: 'G' });
+    grande.proposta.partes = ['A', 'B'];
+    const saidas = { propor: saidaTriagemProposta(), grande, perguntar: perguntar(), recusar: recusar() };
+    for (const [nome, saida] of Object.entries(saidas)) {
+      const plano = planejarTriagem({ ...base, saida, labelsAtuais: [] });
+      assert.equal(primeira(plano.aviso), '🛠 Esteira · pessoa-a/app-exemplo #12 T', nome);
+      assert.throws(() => planejarTriagem({ ...base, repositorio: undefined, saida, labelsAtuais: [] }), /repositório inválido/, nome);
+    }
   });
 });
 

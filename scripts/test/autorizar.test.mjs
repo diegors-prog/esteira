@@ -14,6 +14,7 @@ import {
   errosDoContrato,
   filtroInicial,
   linhaDaDecisao,
+  linhaPara,
   numeroDoEvento,
   pessoasCom,
   relatorioDeConfigInvalida,
@@ -292,6 +293,44 @@ describe('linhaDaDecisao', () => {
     const linha = linhaDaDecisao('triagem', { rodar: false, acao: 'ignorar', motivo: 'a\r\n::error::b 100%' });
     assert.ok(!/[\r\n]/.test(linha), linha);
     assert.equal(linha, '::notice::triagem: não roda (ignorar: a%0D%0A::error::b 100%25)');
+  });
+});
+
+describe('linhaPara (1ª linha dos avisos de um PR)', () => {
+  // A API de mentira responde pelo fim da URL (o começo depende do GITHUB_API_URL); o resto é 404.
+  function apiFalsa(respostas) {
+    return async (url) => {
+      const fim = Object.keys(respostas).find((caminho) => url.endsWith(caminho));
+      if (fim === undefined) return { ok: false, status: 404, text: async () => '{"message":"Not Found"}' };
+      return { ok: true, status: 200, text: async () => JSON.stringify(respostas[fim]) };
+    };
+  }
+  async function comRepositorio(fazer) {
+    const anterior = process.env.GITHUB_REPOSITORY;
+    process.env.GITHUB_REPOSITORY = REPOSITORIO;
+    try {
+      return await fazer();
+    } finally {
+      if (anterior === undefined) delete process.env.GITHUB_REPOSITORY;
+      else process.env.GITHUB_REPOSITORY = anterior;
+    }
+  }
+  const PR = { numero: 13, titulo: 'feat: filtro', corpo: 'Closes #12' };
+  const opcoes = (respostas) => ({ fetch: apiFalsa(respostas), token: 'teste' });
+
+  it('com "Closes #n" e a issue existindo: a linha da issue, com o repositório', async () => {
+    const issue = { '/repos/pessoa-a/app-exemplo/issues/12': { number: 12, title: 'Filtro de concluídas' } };
+    const linha = await comRepositorio(() => linhaPara(PR, opcoes(issue)));
+    assert.equal(linha, '🛠 Esteira · pessoa-a/app-exemplo #12 Filtro de concluídas');
+  });
+  it('sem "Closes", ou com a issue sumida (404): a linha do PR, com o repositório', async () => {
+    const semCloses = await comRepositorio(() => linhaPara({ ...PR, corpo: 'Texto.' }, opcoes({})));
+    const sumida = await comRepositorio(() => linhaPara(PR, opcoes({})));
+    for (const linha of [semCloses, sumida]) assert.equal(linha, '🛠 Esteira · pessoa-a/app-exemplo PR #13 feat: filtro');
+  });
+  it('outro erro da API não vira a linha do PR: lança', async () => {
+    const fetch = async () => ({ ok: false, status: 500, text: async () => 'erro' });
+    await comRepositorio(() => assert.rejects(linhaPara(PR, { fetch, token: 'teste' }), /-> 500/));
   });
 });
 

@@ -105,7 +105,7 @@ export function saidaTriagemProposta(extra = {}) {
       criterios_aceite: ['Botão esconde concluídas'],
     },
     pareceres: [{ especialista: 'ux', veredito: 'ok', resumo: 'Simples.' }],
-    mensagem_telegram: 'Proposta: botão para esconder concluídas.',
+    mensagem_aviso: 'Proposta: botão para esconder concluídas.',
     ...extra,
   };
 }
@@ -121,7 +121,7 @@ export function saidaImplementacao(extra = {}) {
     testes: { comando: 'make check', passou: true, detalhes: '12 testes ok' },
     como_testar: 'Abra o app e clique em "Esconder concluídas".',
     riscos: 'Baixo.',
-    mensagem_telegram: 'PR com o filtro de concluídas.',
+    mensagem_aviso: 'PR com o filtro de concluídas.',
     ...extra,
   };
 }

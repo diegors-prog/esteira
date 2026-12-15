@@ -15,7 +15,7 @@ const perguntar = (extra = {}) => ({
   titulo_curto: 'Contador',
   resumo: 'Mostrar quantas faltam.',
   perguntas: [{ pergunta: 'Onde mostrar?', sugestao: 'No título da lista' }],
-  mensagem_telegram: 'Tenho uma pergunta.',
+  mensagem_aviso: 'Tenho uma pergunta.',
   ...extra,
 });
 
@@ -25,7 +25,7 @@ describe('validarSchema', () => {
     assert.ok(erros.some((e) => e.includes('$.acao')));
     assert.ok(erros.some((e) => e.includes('titulo_curto') && e.includes('80')));
     assert.ok(erros.some((e) => e.includes('$.resumo') && e.includes('string')));
-    assert.ok(erros.some((e) => e.includes('mensagem_telegram') && e.includes('obrigatório')));
+    assert.ok(erros.some((e) => e.includes('mensagem_aviso') && e.includes('obrigatório')));
   });
   it('integer não aceita fração', () => {
     assert.equal(validarSchema(1.5, { type: 'integer' }).length, 1);
@@ -103,6 +103,37 @@ describe('validarImplementacao', () => {
   it('nao_consegui sem arquivos é válido (o workflow pausa)', () => {
     const r = validarImplementacao(saidaImplementacao({ status: 'nao_consegui', arquivos: [] }));
     assert.equal(r.ok, true);
+  });
+});
+
+describe('mensagem_aviso: o corpo do aviso, nas duas saídas', () => {
+  /** O nome antigo do campo, montado aqui para não ficar escrito. */
+  const NOME_VELHO = ['mensagem', 'telegram'].join('_');
+
+  it('os dois schemas exigem mensagem_aviso, cada um com o seu limite, e não citam o nome antigo', () => {
+    assert.ok(TRIAGEM_SCHEMA.required.includes('mensagem_aviso'));
+    assert.deepEqual(TRIAGEM_SCHEMA.properties.mensagem_aviso, { type: 'string', maxLength: 1200 });
+    assert.ok(IMPLEMENTACAO_SCHEMA.required.includes('mensagem_aviso'));
+    assert.deepEqual(IMPLEMENTACAO_SCHEMA.properties.mensagem_aviso, { type: 'string', maxLength: 1500 });
+    for (const schema of [TRIAGEM_SCHEMA, IMPLEMENTACAO_SCHEMA]) assert.ok(!JSON.stringify(schema).includes(NOME_VELHO));
+  });
+  it('saída só com o nome antigo é inválida', () => {
+    const triagem = JSON.stringify(perguntar({ mensagem_aviso: undefined, [NOME_VELHO]: 'Tenho uma pergunta.' }));
+    assert.deepEqual(validarTriagem(triagem, { rodada: 1, max: 2 }), { ok: false, erros: ['$.mensagem_aviso: obrigatório'] });
+    const implementacao = JSON.stringify(saidaImplementacao({ mensagem_aviso: undefined, [NOME_VELHO]: 'PR aberto.' }));
+    assert.deepEqual(validarImplementacao(implementacao), { ok: false, erros: ['$.mensagem_aviso: obrigatório'] });
+  });
+  it('só espaços não vale', () => {
+    assert.deepEqual(validarTriagem(perguntar({ mensagem_aviso: '   \n ' }), { rodada: 1, max: 2 }).erros, ['mensagem_aviso vazia']);
+    assert.deepEqual(validarImplementacao(saidaImplementacao({ mensagem_aviso: '  ' })).erros, ['mensagem_aviso vazia']);
+  });
+  it('limites: 1200 caracteres na triagem e 1500 na implementação', () => {
+    assert.equal(validarTriagem(perguntar({ mensagem_aviso: 'x'.repeat(1200) }), { rodada: 1, max: 2 }).ok, true);
+    assert.deepEqual(validarTriagem(perguntar({ mensagem_aviso: 'x'.repeat(1201) }), { rodada: 1, max: 2 }).erros,
+      ['$.mensagem_aviso: passa de 1200 caracteres']);
+    assert.equal(validarImplementacao(saidaImplementacao({ mensagem_aviso: 'x'.repeat(1500) })).ok, true);
+    assert.deepEqual(validarImplementacao(saidaImplementacao({ mensagem_aviso: 'x'.repeat(1501) })).erros,
+      ['$.mensagem_aviso: passa de 1500 caracteres']);
   });
 });
 

@@ -71,7 +71,7 @@ export function validarImplementacao(saida) {
   if (erros.length) return { ok: false, erros };
   if (!valor.titulo_pr.trim()) erros.push('titulo_pr vazio');
   if (!valor.resumo.trim()) erros.push('resumo vazio');
-  if (!valor.mensagem_telegram.trim()) erros.push('mensagem_telegram vazia');
+  if (!valor.mensagem_aviso.trim()) erros.push('mensagem_aviso vazia');
   if (valor.status !== 'nao_consegui' && valor.arquivos.length === 0) erros.push('status pronto/parcial exige arquivos');
   return erros.length ? { ok: false, erros } : { ok: true, valor };
 }
@@ -158,14 +158,14 @@ async function main() {
   await gh('POST', `${caminhoRepo()}/issues/${numero}/comments`, { body: comentarioPR(pr.html_url, saida.status === 'parcial') });
 
   const ciFalhou = pr.head?.sha ? await conferirCiDoPush(pr.head.sha, config.ci.workflow) : false;
-  const avisoBase = avisoPR(saida, { numero, titulo: issue.title, urlPR: pr.html_url });
-  const aviso = ciFalhou
-    ? `${avisoBase}\nA CI do push já tinha falhado antes de o PR abrir; a correção automática não rodou. Comente @claude no PR ou corrija à mão.`
-    : avisoBase;
+  // A frase da CI entra no próprio aviso, antes do corte: o texto é cortado uma vez só, em MAX_AVISO (mensagens.mjs).
+  const aviso = avisoPR(saida, {
+    repositorio: repo(), numero, titulo: issue.title, urlPR: pr.html_url, ciDoPushFalhou: ciFalhou,
+  });
 
   console.log(`PR #${pr.number} aberto para a issue #${numero}${ciFalhou ? ' (CI do push já falhou)' : ''}`);
   escreverSaida('pr', pr.number);
-  escreverSaida('aviso', truncar(aviso, 3500));
+  escreverSaida('aviso', aviso);
 }
 
 if (ehExecucaoDireta(import.meta.url)) rodarCli(main);

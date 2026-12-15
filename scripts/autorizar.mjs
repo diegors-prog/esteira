@@ -401,19 +401,23 @@ function resumirPR(pr) {
   };
 }
 
-async function tituloDaIssue(numero) {
+async function tituloDaIssue(numero, opcoes) {
   try {
-    return (await gh('GET', `${caminhoRepo()}/issues/${numero}`)).title;
+    return (await gh('GET', `${caminhoRepo()}/issues/${numero}`, undefined, opcoes)).title;
   } catch (erro) {
     if (erro.status === 404) return null;
     throw erro;
   }
 }
 
-async function linhaPara(pr) {
+/**
+ * 1ª linha dos avisos de um PR já lido (resumirPR), com o repositório: a da issue do "Closes #n" quando ela existe,
+ * senão a do PR. Mesma regra do linhaDoPR do lib. opcoes vai para o gh (os testes passam um fetch falso).
+ */
+export async function linhaPara(pr, opcoes = {}) {
   const issue = extrairCloses(pr.corpo);
-  const titulo = issue ? await tituloDaIssue(issue) : null;
-  return issue && titulo !== null ? linhaAviso(issue, titulo) : linhaAvisoPR(pr.numero, pr.titulo);
+  const titulo = issue ? await tituloDaIssue(issue, opcoes) : null;
+  return issue && titulo !== null ? linhaAviso(repo(), issue, titulo) : linhaAvisoPR(repo(), pr.numero, pr.titulo);
 }
 
 /**
@@ -450,7 +454,7 @@ async function main() {
       const contexto = await contextoDaIssue(numero);
       resultado = decidir({ modo, evento, config, ator, ...contexto });
       saidas.titulo = contexto.issue.titulo ?? '';
-      saidas.linha = linhaAviso(numero, saidas.titulo);
+      saidas.linha = linhaAviso(repo(), numero, saidas.titulo);
     } else if (modo === 'ajustar') {
       const numeroPR = evento.payload.issue?.number ?? evento.payload.pull_request?.number;
       const pr = resumirPR(await gh('GET', `${caminhoRepo()}/pulls/${numeroPR}`));

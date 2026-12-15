@@ -13,6 +13,7 @@ import {
   PREFIXO_BRANCH,
   PROTEGIDOS_EM_QUALQUER_PASTA,
   PROTEGIDOS_RAIZ,
+  REGEX_BASE,
   REGEX_CHAVE_ORIGEM,
   casaGlob,
   ehProtegido,
@@ -55,8 +56,11 @@ export const REGEX_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 export const PERMISSOES = Object.freeze(['pedir', 'responder', 'aprovar']);
 export const CREDENCIAL = 'assinatura';
 
-/** A base precisa ser a branch padrão do repositório (o decidir confere em execução). */
-export const REGEX_BASE = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,100}$/;
+/**
+ * A base precisa ser a branch padrão do repositório (o decidir confere em execução). A regra do nome mora no lib.mjs,
+ * porque a 1ª linha do alerta da guarda usa a mesma; daqui ela só é reexportada.
+ */
+export { REGEX_BASE };
 
 /** Versão maior do Node, como texto. */
 export const REGEX_NODE = /^(?:2[2-9]|30)$/;

@@ -16,6 +16,7 @@ import {
   juntarPlanos,
   planoTrocaEstado,
   planoTrocaGrupo,
+  repo,
   rodarCli,
   truncar,
 } from './lib.mjs';
@@ -50,7 +51,7 @@ export function validarTriagem(saida, { rodada, max, numero = null } = {}) {
 
   if (vazio(valor.titulo_curto)) erros.push('titulo_curto vazio');
   if (vazio(valor.resumo)) erros.push('resumo vazio');
-  if (vazio(valor.mensagem_telegram)) erros.push('mensagem_telegram vazia');
+  if (vazio(valor.mensagem_aviso)) erros.push('mensagem_aviso vazia');
 
   if (valor.acao === 'perguntar') {
     const n = valor.perguntas?.length ?? 0;
@@ -79,10 +80,10 @@ export function validarTriagem(saida, { rodada, max, numero = null } = {}) {
 
 /**
  * Plano de efeitos da triagem (puro): o que escrever no corpo, labels e comentário, e o aviso.
- * corpoNovo = null quando o corpo não muda.
+ * corpoNovo = null quando o corpo não muda. repositorio (dono/repo) vai na 1ª linha do aviso; sem ele, lança.
  */
-export function planejarTriagem({ saida, numero, titulo, corpo, urlIssue, rodada, max, labelsAtuais }) {
-  const dados = { numero, titulo, urlIssue };
+export function planejarTriagem({ saida, repositorio, numero, titulo, corpo, urlIssue, rodada, max, labelsAtuais }) {
+  const dados = { repositorio, numero, titulo, urlIssue };
   let estado;
   let corpoNovo = null;
   let comentario;
@@ -175,6 +176,7 @@ async function main() {
   const issue = await gh('GET', `${caminhoRepo()}/issues/${numero}`);
   const plano = planejarTriagem({
     saida,
+    repositorio: repo(),
     numero,
     titulo: issue.title,
     corpo: issue.body,
