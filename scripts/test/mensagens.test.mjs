@@ -465,7 +465,14 @@ describe('PR', () => {
       ['https://github.com/d/r/issues/99 quebrou', 'fix', 'fix: → https://github.com/d/r/issues/99 quebrou (#12)'],
       ['Fixes https://github.com/d/r/issues/99', 'feature', 'feat: Fixes → https://github.com/d/r/issues/99 (#12)'],
       ['feat(api)!: #99 muda o contrato', 'feature', 'feat(api)!: #99 muda o contrato (#12)'],
-      ['Fix: #99 bug', 'fix', 'fix: Fix → #99 bug (#12)'],
+      // O tipo vale em qualquer caixa e sai em minúsculas.
+      ['Fix: #99 bug', 'fix', 'fix: → #99 bug (#12)'], ['Feat: primeira maiúscula', 'feature', 'feat: primeira maiúscula (#12)'],
+      // A palavra de fechamento dentro do escopo também é neutralizada; depois de "fix(...)" ou de "!", não há seta.
+      ['fix(closes #99): corrige o login', 'feature', 'fix(closes → #99): corrige o login (#12)'],
+      ['fix(closes #99): corrige o login', 'fix', 'fix(closes → #99): corrige o login (#12)'],
+      ['chore(Resolves: d/r#99)!: limpa', 'feature', 'chore(Resolves → d/r#99)!: limpa (#12)'],
+      ['feat(resolve GH-5): tela nova', 'feature', 'feat(resolve → GH-5): tela nova (#12)'],
+      ['FIX(API)!: #99 muda', 'fix', 'fix(API)!: #99 muda (#12)'],
     ];
     for (const [titulo, tipo, esperado] of casos) {
       const t = montarTituloPR(titulo, tipo, 12);

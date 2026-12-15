@@ -280,20 +280,22 @@ export function avisoSimples(texto, { repositorio, numero, titulo, urlIssue }) {
   return finalizarAviso([linhaAviso(repositorio, numero, titulo), texto, urlIssue]);
 }
 
-/** O prefixo Conventional Commits do título: "feat: ", "fix(api)!: "... */
-const PREFIXO_CONVENTIONAL = /^(?:feat|fix|refactor|perf|docs|test|chore|style|build|ci)(?:\([^)]+\))?!?: (?=\S)/;
+/** O prefixo Conventional Commits do título, em qualquer caixa (tipo, escopo e "!"): "feat: ", "Fix(api)!: "... */
+const PREFIXO_CONVENTIONAL = /^(feat|fix|refactor|perf|docs|test|chore|style|build|ci)(\([^)]+\))?(!?): (?=\S)/i;
 
 /**
  * Título do PR em Conventional Commits, terminando com (#n), até 72 caracteres. O título vira o do commit no merge
- * squash, e "fixes #99" ali fecharia a #99. O que vem depois do prefixo passa pelo neutralizarFechamentos; e, como o
- * próprio "fix: " é palavra de fechamento, uma referência logo depois dele ganha a seta: "fix: → #99 quebrou", que
- * continua Conventional.
+ * squash, e "fixes #99" ali fecharia a #99. O prefixo sai com o tipo em minúsculas e o escopo neutralizado
+ * ("fix(closes #99): " fecharia); o resto passa pelo neutralizarFechamentos. Como o próprio "fix: " é palavra de
+ * fechamento, uma referência logo depois dele ganha a seta: "fix: → #99 quebrou", que continua Conventional.
  */
 export function montarTituloPR(titulo, tipo, numero) {
   const t = umaLinha(limparTextoLivre(titulo)).replace(/\s*\(#\d+\)\s*$/, '');
-  const prefixoDoTitulo = PREFIXO_CONVENTIONAL.exec(t)?.[0];
-  const prefixo = prefixoDoTitulo ?? `${tipo === 'fix' ? 'fix' : 'feat'}: `;
-  let resto = neutralizarFechamentos(prefixoDoTitulo ? t.slice(prefixoDoTitulo.length) : t) || 'implementa a issue';
+  const achado = PREFIXO_CONVENTIONAL.exec(t);
+  const prefixo = achado
+    ? `${achado[1].toLowerCase()}${neutralizarFechamentos(achado[2] ?? '')}${achado[3]}: `
+    : `${tipo === 'fix' ? 'fix' : 'feat'}: `;
+  let resto = neutralizarFechamentos(achado ? t.slice(achado[0].length) : t) || 'implementa a issue';
   if (prefixo === 'fix: ' && REFERENCIA_DE_ISSUE.test(resto)) resto = `→ ${resto}`;
   const sufixo = ` (#${numero})`;
   return `${truncar(`${prefixo}${resto}`, 72 - sufixo.length)}${sufixo}`;
