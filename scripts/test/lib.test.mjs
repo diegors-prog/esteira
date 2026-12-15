@@ -288,6 +288,14 @@ describe('texto de PR e proposta', () => {
       assert.ok(!limparTextoLivre(texto).includes('<!--'), texto);
     }
   });
+  it('removerComentariosHtml não fica quadrático com muitos "<!--" sem fecho', () => {
+    const inicio = performance.now();
+    const saida = lib.removerComentariosHtml('<!--'.repeat(65536));
+    assert.ok(performance.now() - inicio < 2000);
+    assert.equal(saida, '<! --'.repeat(65536));
+    // Com um "-->" no fim, o primeiro "<!--" fecha nele: tudo é um comentário só.
+    assert.equal(lib.removerComentariosHtml(`a ${'<!--'.repeat(1000)} -->b`), 'a b');
+  });
   it('separarProposta e extrairPartes', () => {
     const corpo = [
       'Quero um modo escuro.',

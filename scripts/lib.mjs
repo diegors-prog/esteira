@@ -334,12 +334,30 @@ export async function trocarEstado(numero, novo, opcoes = {}) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Tira os comentários HTML fechados ("<!--" até o primeiro "-->" depois dele), numa passada só, pelo indexOf: o mesmo
+ * que .replace(/<!--[\s\S]*?-->/g, ''), que fica quadrático com muitos "<!--" sem fecho.
+ */
+function tirarComentariosFechados(texto) {
+  let saida = '';
+  let i = 0;
+  for (;;) {
+    const abre = texto.indexOf('<!--', i);
+    if (abre === -1) break;
+    const fecha = texto.indexOf('-->', abre + 4);
+    if (fecha === -1) break;
+    saida += texto.slice(i, abre);
+    i = fecha + 3;
+  }
+  return saida + texto.slice(i);
+}
+
+/**
  * Tira os comentários HTML e não deixa nenhum "<!--" no texto. Uma passada só pode remontar um comentário: em
  * "<!<!-- -->-- esteira:proposta:fim -->", tirar o de dentro forma o marcador. Por isso todo "<!--" que sobrar (o
  * remontado e o que não fecha, que esconderia o resto no Markdown) vira "<! --", que é só texto.
  */
 export function removerComentariosHtml(texto) {
-  return String(texto ?? '').replace(/<!--[\s\S]*?-->/g, '').replace(/<!--/g, '<! --');
+  return tirarComentariosFechados(String(texto ?? '')).replace(/<!--/g, '<! --');
 }
 
 /** Uma linha só, espaços colapsados. */
