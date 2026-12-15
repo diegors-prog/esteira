@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ARQUIVO_CONFIG,
+  APELIDOS_DO_NPM,
   DUAS_PALAVRAS_PROIBIDAS,
   ErroDeConfig,
   PADROES,
@@ -437,51 +438,100 @@ describe('config v2 · verificacao', () => {
     }
   });
 
-  it('npm, pnpm, yarn e bun: nenhuma palavra é um subcomando que baixa ou roda outro programa', () => {
+  it('npm, pnpm, yarn e bun: nenhuma palavra é um subcomando que baixa ou roda outro programa, nem apelido dele', () => {
     assert.deepEqual(DUAS_PALAVRAS_PROIBIDAS, [
       'npm exec', 'npm x', 'npm explore', 'npm init', 'npm create',
       'pnpm dlx', 'pnpm exec', 'pnpm create',
       'yarn dlx', 'yarn exec', 'yarn create',
       'bun x', 'bun exec', 'bun create',
     ]);
-    const motivo = (sub) => `"${sub}" baixa ou roda outro programa; use um script do package.json`;
-    for (const [comando, trecho, sub] of [
-      ['bun x vitest', 'bun x', 'x'], ['npm exec jest', 'npm exec', 'exec'], ['npm x jest', 'npm x', 'x'],
-      ['pnpm dlx jest', 'pnpm dlx', 'dlx'], ['yarn dlx jest', 'yarn dlx', 'dlx'],
+    // O deref do npm 10 e 11: prefixo único e apelidos.
+    assert.deepEqual(APELIDOS_DO_NPM, {
+      exe: 'exec', explo: 'explore', explor: 'explore', ini: 'init', inn: 'init', inni: 'init', innit: 'init',
+      cr: 'create', cre: 'create', crea: 'create', creat: 'create',
+    });
+    const motivo = (qual) => `${qual} baixa ou roda outro programa; essa palavra não vale em lugar nenhum do comando, nem como argumento`;
+    for (const [comando, trecho, qual] of [
+      ['bun x vitest', 'bun x', '"bun x"'], ['npm exec jest', 'npm exec', '"npm exec"'], ['npm x jest', 'npm x', '"npm x"'],
+      ['pnpm dlx jest', 'pnpm dlx', '"pnpm dlx"'], ['yarn dlx jest', 'yarn dlx', '"yarn dlx"'],
       // A mesma normalização da 1ª palavra (caixa, pasta e atribuições).
-      ['NPM Exec jest', 'NPM Exec', 'exec'], ['ferramentas/npm x jest', 'ferramentas/npm x', 'x'], ['FOO=1 bun x vitest', 'bun x', 'x'],
+      ['NPM Exec jest', 'NPM Exec', '"npm exec"'], ['ferramentas/npm x jest', 'ferramentas/npm x', '"npm x"'],
+      ['FOO=1 bun x vitest', 'bun x', '"bun x"'],
       // Os outros que baixam ou rodam um programa.
-      ['pnpm exec jest', 'pnpm exec', 'exec'], ['yarn exec *', 'yarn exec', 'exec'], ['bun exec x', 'bun exec', 'exec'],
-      ['npm explore x', 'npm explore', 'explore'], ['npm init vite', 'npm init', 'init'], ['npm create vite', 'npm create', 'create'],
-      ['pnpm create vite', 'pnpm create', 'create'], ['yarn create vite', 'yarn create', 'create'], ['bun create vite', 'bun create', 'create'],
+      ['pnpm exec jest', 'pnpm exec', '"pnpm exec"'], ['yarn exec *', 'yarn exec', '"yarn exec"'], ['bun exec x', 'bun exec', '"bun exec"'],
+      ['npm explore x', 'npm explore', '"npm explore"'], ['npm init vite', 'npm init', '"npm init"'],
+      ['npm create vite', 'npm create', '"npm create"'], ['pnpm create vite', 'pnpm create', '"pnpm create"'],
+      ['yarn create vite', 'yarn create', '"yarn create"'], ['bun create vite', 'bun create', '"bun create"'],
       // Em qualquer lugar: uma opção com valor e o "--" empurram o subcomando para a frente.
-      ['npm --yes exec jest', 'npm --yes exec', 'exec'], ['npm --prefix foo exec jest', 'npm --prefix foo exec', 'exec'],
-      ['npm -w foo exec *', 'npm -w foo exec', 'exec'], ['pnpm -C . dlx jest', 'pnpm -C . dlx', 'dlx'],
-      ['bun --cwd . x vitest', 'bun --cwd . x', 'x'], ['npm -- exec jest', 'npm -- exec', 'exec'],
-      ['npm --yes -- exec jest', 'npm --yes -- exec', 'exec'], ['pnpm -- dlx jest', 'pnpm -- dlx', 'dlx'],
-      ['npm --prefix web -- exec jest', 'npm --prefix web -- exec', 'exec'],
-      ['npm run test -- exec *', 'npm run test -- exec', 'exec'],
+      ['npm --yes exec jest', 'npm --yes exec', '"npm exec"'], ['npm --prefix foo exec jest', 'npm --prefix foo exec', '"npm exec"'],
+      ['npm -w foo exec *', 'npm -w foo exec', '"npm exec"'], ['pnpm -C . dlx jest', 'pnpm -C . dlx', '"pnpm dlx"'],
+      ['bun --cwd . x vitest', 'bun --cwd . x', '"bun x"'], ['npm -- exec jest', 'npm -- exec', '"npm exec"'],
+      ['npm --yes -- exec jest', 'npm --yes -- exec', '"npm exec"'], ['pnpm -- dlx jest', 'pnpm -- dlx', '"pnpm dlx"'],
+      ['npm --prefix web -- exec jest', 'npm --prefix web -- exec', '"npm exec"'],
+      ['npm run test -- exec *', 'npm run test -- exec', '"npm exec"'], ['npm test -- -t create', 'npm test -- -t create', '"npm create"'],
+      // Os apelidos do npm, em qualquer caixa.
+      ['npm exe -- *', 'npm exe', '"exe", que é o "npm exec",'], ['npm exe prettier --check .', 'npm exe', '"exe", que é o "npm exec",'],
+      ['NPM EXE -- *', 'NPM EXE', '"exe", que é o "npm exec",'], ['npm cr vite', 'npm cr', '"cr", que é o "npm create",'],
+      ['npm creat vite', 'npm creat', '"creat", que é o "npm create",'], ['npm ini', 'npm ini', '"ini", que é o "npm init",'],
+      ['npm innit', 'npm innit', '"innit", que é o "npm init",'], ['npm explo x ls', 'npm explo', '"explo", que é o "npm explore",'],
+      ['npm --yes -- explor x ls', 'npm --yes -- explor', '"explor", que é o "npm explore",'],
     ]) {
-      assert.deepEqual(comOutro(comando), [`verificacao.comandos: "${trecho}" não pode abrir um comando de verificação (${motivo(sub)})`], comando);
+      assert.deepEqual(comOutro(comando), [`verificacao.comandos: "${trecho}" não pode abrir um comando de verificação (${motivo(qual)})`], comando);
     }
+    // Os apelidos são só do npm.
+    for (const comando of ['pnpm cr', 'yarn exe', 'bun ini']) assert.deepEqual(comOutro(comando), [], comando);
   });
 
   it('npm, pnpm, yarn e bun: o * só vale depois de um "--" que vem logo depois do script, sem opção antes', () => {
-    const motivo = (programa) => `com ${programa}, o * só vale depois do "--" que vem logo depois do script, como em "${programa} test -- *"`;
+    const erro = (trecho, motivo) => [`verificacao.comandos: "${trecho}" não pode abrir um comando de verificação (${motivo})`];
+    const semSeparador = (programa) => `com ${programa}, o * só vale depois de um "--" que vem logo depois do script, como em "${programa} test -- *"`;
     for (const [comando, trecho, programa] of [
       ['npm *', 'npm *', 'npm'], ['pnpm *', 'pnpm *', 'pnpm'], ['yarn *', 'yarn *', 'yarn'], ['bun *', 'bun *', 'bun'],
       ['npm e* jest', 'npm e*', 'npm'], ['pnpm --filter * test', 'pnpm --filter *', 'pnpm'],
       ['npm --workspace foo *', 'npm --workspace foo *', 'npm'], ['npm run *', 'npm run *', 'npm'],
       ['yarn test *', 'yarn test *', 'yarn'], ['npm run t* -- a', 'npm run t*', 'npm'],
-      // Sem script antes do "--", o * vira o subcomando; com uma opção antes, ela pode levar valor.
-      ['npm -- *', 'npm -- *', 'npm'], ['pnpm -- *', 'pnpm -- *', 'pnpm'], ['npm --prefix web -- *', 'npm --prefix web -- *', 'npm'],
-      ['npm --silent test -- *', 'npm --silent test -- *', 'npm'],
     ]) {
-      assert.deepEqual(comOutro(comando), [`verificacao.comandos: "${trecho}" não pode abrir um comando de verificação (${motivo(programa)})`], comando);
+      assert.deepEqual(comOutro(comando), erro(trecho, semSeparador(programa)), comando);
+    }
+    // Sem script antes do "--", o * vira o subcomando.
+    for (const [comando, programa] of [['npm -- *', 'npm'], ['pnpm -- *', 'pnpm']]) {
+      assert.deepEqual(comOutro(comando), erro(comando, `falta o script antes do "--", como em "${programa} test -- *"`), comando);
+    }
+    // Com uma opção antes do "--", ela pode levar valor e trocar o subcomando.
+    for (const [comando, opcao, programa] of [
+      ['npm --prefix web -- *', '--prefix', 'npm'], ['npm --silent test -- *', '--silent', 'npm'],
+      ['pnpm --filter @acme/api test -- *', '--filter', 'pnpm'], ['npm test -w api -- *', '-w', 'npm'],
+    ]) {
+      const motivo = `com a opção "${opcao}" antes do "--", o * não vale (a opção pode levar um valor e trocar o subcomando); ponha a opção num script do package.json e use "${programa} run <script> -- *"`;
+      assert.deepEqual(comOutro(comando), erro(comando, motivo), comando);
+    }
+    // Depois de "run" sem o nome do script, o * viraria o script (qualquer um, também o "env" do npm).
+    for (const [comando, run, programa] of [
+      ['npm run -- *', 'run', 'npm'], ['npm run-script -- *', 'run-script', 'npm'], ['npm rum -- *', 'rum', 'npm'],
+      ['pnpm run -- *', 'run', 'pnpm'], ['yarn run -- *', 'run', 'yarn'], ['bun run -- *', 'run', 'bun'], ['NPM RUN -- *', 'RUN', 'npm'],
+    ]) {
+      const motivo = `falta o nome do script entre "${run}" e o "--", como em "${programa} ${run} test -- *"`;
+      assert.deepEqual(comOutro(comando), erro(comando, motivo), comando);
     }
     for (const comando of ['npm test', 'npm run lint', 'pnpm test', 'yarn test', 'bun test', 'make check', 'node --test',
-      'npm --silent test', 'npm test -- *', 'npm run test -- *', 'yarn test -- --watch=false *', 'pnpm -r test', 'npm',
-      'pnpm --filter web test', 'yarn workspaces foreach run test', 'npm run build -- --init']) {
+      'npm --silent test', 'npm test -- *', 'npm t -- *', 'npm run test -- *', 'npm run lint:ci -- *', 'pnpm run test -- *',
+      'yarn test -- --watch=false *', 'bun test -- *', 'pnpm -r test', 'npm', 'pnpm --filter web test',
+      'yarn workspaces foreach run test', 'npm run build -- --init']) {
+      assert.deepEqual(comOutro(comando), [], comando);
+    }
+  });
+
+  it('nenhum * no valor de uma variável da frente: na regra Bash(...), ele casaria outro comando', () => {
+    const motivo = 'um * no valor da variável casa qualquer coisa, também outro comando; dê um valor exato';
+    for (const [comando, atribuicao] of [
+      ['X=* npm test', 'X=*'], ['NODE_OPTIONS=* npm test', 'NODE_OPTIONS=*'], ['A=1 B=* pnpm test', 'B=*'],
+      ['CI=* make check', 'CI=*'], ['X=a*b yarn test', 'X=a*b'],
+    ]) {
+      assert.deepEqual(comOutro(comando), [`verificacao.comandos: "${atribuicao}" não pode abrir um comando de verificação (${motivo})`], comando);
+    }
+    // Só atribuições: a última conta como programa.
+    assert.deepEqual(comOutro('X=*'), ['verificacao.comandos: "X=*" não pode abrir um comando de verificação'], 'X=*');
+    for (const comando of ['CI=1 npm test', 'FOO=bar make check', 'NODE_ENV=test npm run test -- *']) {
       assert.deepEqual(comOutro(comando), [], comando);
     }
   });

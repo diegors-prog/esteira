@@ -94,8 +94,32 @@ export const DUAS_PALAVRAS_PROIBIDAS = Object.freeze([
   'bun x', 'bun exec', 'bun create',
 ]);
 
+/**
+ * Abreviações e apelidos que o npm resolve para exec, explore, init e create (o deref do npm 10 e 11): "npm exe -- x"
+ * é o "npm exec -- x". Valem como as formas de DUAS_PALAVRAS_PROIBIDAS.
+ */
+export const APELIDOS_DO_NPM = Object.freeze({
+  exe: 'exec',
+  explo: 'explore',
+  explor: 'explore',
+  ini: 'init',
+  inn: 'init',
+  inni: 'init',
+  innit: 'init',
+  cr: 'create',
+  cre: 'create',
+  crea: 'create',
+  creat: 'create',
+});
+
 /** npm, pnpm, yarn e bun: os programas das formas de duas palavras. */
 const GERENCIADORES = new Set(DUAS_PALAVRAS_PROIBIDAS.map((forma) => forma.split(' ')[0]));
+
+/** Os subcomandos que rodam um script pelo nome que vem depois ("npm run lint"); "run-s" é abreviação de run-script. */
+const RODA_SCRIPT = /^(?:run|rum|urn|run-.*)$/;
+
+/** Palavra que é uma atribuição de variável ("CI=1"). */
+const ATRIBUICAO = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /** Padrão de caminho (editáveis e protegidos extras): relativo à raiz, sem "..". */
 export const REGEX_PADRAO_CAMINHO = /^(?!\/)(?!.*\.\.)[A-Za-z0-9._/*-]{1,200}$/;
@@ -322,33 +346,65 @@ function validarStack(bruto, erros) {
   return undefined;
 }
 
-/** As palavras do comando a partir do programa, pulando as atribuições da frente ("FOO=1 git push" abre com git). */
-function palavrasDoPrograma(comando) {
+/**
+ * As palavras do comando: as atribuições da frente ("FOO=1 git push" abre com git) e, separadas, as do programa em
+ * diante. Só com atribuições, a última conta como programa.
+ */
+function separarAtribuicoes(comando) {
   const palavras = comando.split(' ').filter(Boolean);
-  const inicio = palavras.findIndex((palavra) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(palavra));
-  return inicio === -1 ? palavras : palavras.slice(inicio);
+  const inicio = palavras.findIndex((palavra) => !ATRIBUICAO.test(palavra));
+  if (inicio === -1) return { atribuicoes: palavras.slice(0, -1), doPrograma: palavras.slice(-1) };
+  return { atribuicoes: palavras.slice(0, inicio), doPrograma: palavras.slice(inicio) };
+}
+
+/** O subcomando proibido (de DUAS_PALAVRAS_PROIBIDAS ou de APELIDOS_DO_NPM) que a palavra é, ou null. */
+function subcomandoProibido(programa, palavra) {
+  const minuscula = palavra.toLowerCase();
+  const nome = programa === 'npm' ? APELIDOS_DO_NPM[minuscula] ?? minuscula : minuscula;
+  return DUAS_PALAVRAS_PROIBIDAS.includes(`${programa} ${nome}`) ? nome : null;
 }
 
 /**
  * npm, pnpm, yarn e bun, que leem as opções em qualquer lugar e não dizem quais levam valor:
- * - nenhuma palavra, em lugar nenhum, é um subcomando de DUAS_PALAVRAS_PROIBIDAS: uma opção com valor
- *   ("npm --prefix x exec") e o "--" ("npm -- exec") empurram o subcomando para a frente;
+ * - nenhuma palavra, em lugar nenhum, é um subcomando de DUAS_PALAVRAS_PROIBIDAS ou um apelido dele (APELIDOS_DO_NPM):
+ *   uma opção com valor ("npm --prefix x exec") e o "--" ("npm -- exec") empurram o subcomando para a frente;
  * - o * só vale depois de um "--" que vem logo depois do script, sem opção antes ("npm run lint -- *"): sem script, o
- *   * vira o subcomando (com um arquivo "exec" na pasta, "npm -- *" vira "npm -- exec ..."); com uma opção antes, ela
- *   pode levar valor ("npm --prefix x -- *").
+ *   * vira o subcomando (com um arquivo "exec" na pasta, "npm -- *" vira "npm -- exec ..."); depois de "run" sem o
+ *   nome, vira o script (qualquer um, também o "env" do npm); com uma opção antes, ela pode levar valor
+ *   ("npm --prefix x -- *").
  * Devolve { ate, motivo } (a palavra do problema, contada no resto, e o porquê) ou null.
  */
 function problemaDoGerenciador(programa, resto) {
-  const subcomando = resto.findIndex((parte) => DUAS_PALAVRAS_PROIBIDAS.includes(`${programa} ${parte.toLowerCase()}`));
+  const subcomando = resto.findIndex((parte) => subcomandoProibido(programa, parte));
   if (subcomando !== -1) {
-    return { ate: subcomando, motivo: `"${resto[subcomando].toLowerCase()}" baixa ou roda outro programa; use um script do package.json` };
+    const palavra = resto[subcomando].toLowerCase();
+    const nome = subcomandoProibido(programa, palavra);
+    const qual = nome === palavra ? `"${programa} ${nome}"` : `"${palavra}", que é o "${programa} ${nome}",`;
+    return {
+      ate: subcomando,
+      motivo: `${qual} baixa ou roda outro programa; essa palavra não vale em lugar nenhum do comando, nem como argumento`,
+    };
   }
   const estrela = resto.findIndex((parte) => parte.includes('*'));
   if (estrela === -1) return null;
   const separador = resto.indexOf('--');
-  const antes = separador === -1 ? [] : resto.slice(0, separador);
-  if (separador !== -1 && estrela > separador && antes.length && antes.every((parte) => !parte.startsWith('-'))) return null;
-  return { ate: estrela, motivo: `com ${programa}, o * só vale depois do "--" que vem logo depois do script, como em "${programa} test -- *"` };
+  const exemplo = `como em "${programa} test -- *"`;
+  if (separador === -1 || estrela < separador) {
+    return { ate: estrela, motivo: `com ${programa}, o * só vale depois de um "--" que vem logo depois do script, ${exemplo}` };
+  }
+  const antes = resto.slice(0, separador);
+  const opcao = antes.find((parte) => parte.startsWith('-'));
+  if (opcao) {
+    return {
+      ate: estrela,
+      motivo: `com a opção ${citar(opcao)} antes do "--", o * não vale (a opção pode levar um valor e trocar o subcomando); ponha a opção num script do package.json e use "${programa} run <script> -- *"`,
+    };
+  }
+  if (!antes.length) return { ate: estrela, motivo: `falta o script antes do "--", ${exemplo}` };
+  if (antes.length === 1 && RODA_SCRIPT.test(antes[0].toLowerCase())) {
+    return { ate: estrela, motivo: `falta o nome do script entre "${antes[0]}" e o "--", como em "${programa} ${antes[0]} test -- *"` };
+  }
+  return null;
 }
 
 function comandoValido(comando, erros) {
@@ -358,9 +414,17 @@ function comandoValido(comando, erros) {
       : `verificacao.comandos: caractere não permitido em ${citar(comando)}`);
     return false;
   }
+  // Na regra Bash(...) do Claude, o * é curinga e casa também espaços: num valor de variável ("X=* make check"), ele
+  // aprovaria "X=1 npm exec <pacote> make check".
+  const { atribuicoes, doPrograma } = separarAtribuicoes(comando);
+  const comEstrela = atribuicoes.find((atribuicao) => atribuicao.includes('*'));
+  if (comEstrela) {
+    erros.push(`verificacao.comandos: ${citar(comEstrela)} não pode abrir um comando de verificação (um * no valor da variável casa qualquer coisa, também outro comando; dê um valor exato)`);
+    return false;
+  }
   // O nome do programa vale também depois de uma pasta (ferramentas/git), em qualquer caixa. Um * no programa casaria
-  // outro programa, e na regra Bash(...) do Claude o * é curinga.
-  const [palavra = '', ...resto] = palavrasDoPrograma(comando);
+  // outro programa.
+  const [palavra = '', ...resto] = doPrograma;
   const programa = palavra.slice(palavra.lastIndexOf('/') + 1).toLowerCase();
   if (palavra.includes('*') || PRIMEIRAS_PALAVRAS_PROIBIDAS.includes(programa)) {
     erros.push(`verificacao.comandos: ${citar(palavra)} não pode abrir um comando de verificação`);
