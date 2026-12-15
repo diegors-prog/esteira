@@ -14,6 +14,7 @@ import {
   REGEX_REPO,
   acharSegredos,
   anexarResumo,
+  arquivosProibidos,
   casaGlob,
   comandoAnotacao,
   contarMarcadores,
@@ -467,6 +468,34 @@ describe('ehProtegido', () => {
     assert.throws(() => ehProtegido('src/x.js'), /extras precisa ser a lista/);
     assert.throws(() => ehProtegido('src/x.js', 'package.json'), /extras precisa ser a lista/);
     assert.throws(() => ehProtegido('src/x.js', [null]), /extras precisa ser a lista/);
+  });
+});
+
+describe('arquivosProibidos', () => {
+  it('filtra pela regra do ehProtegido, na ordem e com cada nome como veio', () => {
+    const nomes = ['lib/a.js', './.github/x.yml', 'package.json', 'src/package.json', 'docs/CLAUDE.md', 'Codeowners',
+      'README.md'];
+    assert.deepEqual(arquivosProibidos(nomes, []), ['./.github/x.yml', 'docs/CLAUDE.md', 'Codeowners']);
+    assert.deepEqual(arquivosProibidos(nomes, ['package.json']),
+      ['./.github/x.yml', 'package.json', 'docs/CLAUDE.md', 'Codeowners']);
+  });
+  it('sem lista não há o que conferir; nome estranho ou que não é texto conta como protegido', () => {
+    assert.deepEqual(arquivosProibidos(undefined, []), []);
+    assert.deepEqual(arquivosProibidos(null, []), []);
+    assert.deepEqual(arquivosProibidos([], []), []);
+    assert.deepEqual(arquivosProibidos(['"lib/\\303\\251.js"', null, '', 'lib/ok.js', 'a//b', 42], []),
+      ['"lib/\\303\\251.js"', null, '', 'a//b', 42]);
+  });
+  it('extras é obrigatório, mesmo com a lista vazia: lança antes de olhar os arquivos', () => {
+    for (const extras of [undefined, null, 'package.json', [1], {}, [null]]) {
+      assert.throws(() => arquivosProibidos([], extras),
+        /^Error: arquivosProibidos: extras precisa ser a lista caminhos\.protegidos do config \(vazia, se não houver\)$/,
+        String(extras));
+    }
+  });
+  it('arquivos que não vêm em lista lançam (um texto nunca é conferido letra por letra)', () => {
+    assert.throws(() => arquivosProibidos('.github/x.yml', []), /^Error: arquivosProibidos: arquivos precisa ser uma lista de caminhos$/);
+    assert.throws(() => arquivosProibidos({ 0: '.github/x.yml', length: 1 }, []), /arquivos precisa ser uma lista/);
   });
 });
 

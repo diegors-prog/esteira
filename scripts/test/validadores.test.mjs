@@ -1,9 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { validarTriagem } from '../aplicar-triagem.mjs';
-import { REGEX_BRANCH, arquivosProibidos, ciDoPushJaFalhou, validarImplementacao } from '../abrir-pr.mjs';
+import * as abrirPr from '../abrir-pr.mjs';
+import { REGEX_BRANCH, ciDoPushJaFalhou, nomesDaComparacao, validarImplementacao } from '../abrir-pr.mjs';
+import * as lib from '../lib.mjs';
+import { REGEX_BRANCH_ESTEIRA, arquivosProibidos } from '../lib.mjs';
 import { IMPLEMENTACAO_SCHEMA, TRIAGEM_SCHEMA, lerSaidaEstruturada, validarSchema } from '../schemas.mjs';
-import { saidaImplementacao, saidaTriagemProposta } from './fixtures.mjs';
+import { CONFIG, saidaImplementacao, saidaTriagemProposta } from './fixtures.mjs';
 
 const perguntar = (extra = {}) => ({
   acao: 'perguntar',
@@ -104,34 +107,80 @@ describe('validarImplementacao', () => {
 });
 
 describe('guardas da obra', () => {
-  it('arquivos proibidos: a esteira, a config do Claude, as regras e o que roda na CI', () => {
+  it('uma lista só: o lib não tem outra lista de protegidos e o abrir-pr não reexporta a conferência', () => {
+    assert.equal('CAMINHOS_PROTEGIDOS' in lib, false);
+    assert.equal('arquivosProibidos' in abrirPr, false);
+  });
+  it('sem extras, valem os fixos: a esteira, a config do Claude, o que roda na CI e quem revisa', () => {
     assert.deepEqual(
       arquivosProibidos([
         'src/a.js', '.github/workflows/ci.yml', '.esteira/config.json', '.claude/settings.json', '.esteira/contexto.md',
         '.claude/skills/esteira-implementar/SKILL.md', 'CLAUDE.md', 'package.json', '.gitignore', '.mcp.json',
-        'test/a.test.js', 'public/app.js', 'README.md', 'docs/CLAUDE.md', 'src/package.json',
-      ]),
+        'test/a.test.js', 'public/app.js', 'README.md', 'docs/CLAUDE.md', 'src/package.json', 'CODEOWNERS',
+        'docs/CODEOWNERS', 'src/CODEOWNERS', 'app/.claude/agents/x.md', 'src/AGENTS.md', '.husky/pre-commit', '.claude',
+      ], []),
       [
         '.github/workflows/ci.yml', '.esteira/config.json', '.claude/settings.json', '.esteira/contexto.md',
-        '.claude/skills/esteira-implementar/SKILL.md', 'CLAUDE.md', 'package.json', '.gitignore', '.mcp.json',
+        '.claude/skills/esteira-implementar/SKILL.md', 'CLAUDE.md', '.gitignore', '.mcp.json', 'docs/CLAUDE.md',
+        'CODEOWNERS', 'docs/CODEOWNERS', 'app/.claude/agents/x.md', 'src/AGENTS.md', '.husky/pre-commit', '.claude',
       ],
     );
   });
-  it('arquivos proibidos: "./" na frente não escapa', () => {
-    assert.deepEqual(arquivosProibidos(['./.github/x.yml', './src/a.js']), ['./.github/x.yml']);
+  it('o extra do config entra na lista, ancorado na raiz; "**/" vale em qualquer pasta', () => {
+    const nomes = ['package.json', 'src/package.json', 'lib/a.js', 'Package.JSON'];
+    assert.deepEqual(arquivosProibidos(nomes, []), []);
+    assert.deepEqual(arquivosProibidos(nomes, ['package.json']), ['package.json', 'Package.JSON']);
+    assert.deepEqual(arquivosProibidos(nomes, ['**/package.json']), ['package.json', 'src/package.json', 'Package.JSON']);
   });
-  it('CI do push que já falhou antes do PR', () => {
-    const run = (extra) => ({ name: 'CI', event: 'push', status: 'completed', conclusion: 'failure', ...extra });
-    assert.equal(ciDoPushJaFalhou([run()]), true);
-    assert.equal(ciDoPushJaFalhou([run({ conclusion: 'success' })]), false);
-    assert.equal(ciDoPushJaFalhou([run({ status: 'in_progress', conclusion: null })]), false);
-    assert.equal(ciDoPushJaFalhou([run({ name: 'Outro' })]), false);
-    assert.equal(ciDoPushJaFalhou(undefined), false);
+  it('"./" na frente e maiúsculas trocadas não escapam', () => {
+    assert.deepEqual(
+      arquivosProibidos(['./.github/x.yml', './src/a.js', 'Claude.md', '.GitHub/x', 'codeowners', 'Docs/CodeOwners'], []),
+      ['./.github/x.yml', 'Claude.md', '.GitHub/x', 'codeowners', 'Docs/CodeOwners'],
+    );
   });
-  it('branch da obra', () => {
-    assert.match('feature/12-filtro-de-concluidas', REGEX_BRANCH);
-    assert.match('fix/3-erro-t2', REGEX_BRANCH);
-    assert.doesNotMatch('main', REGEX_BRANCH);
-    assert.doesNotMatch('feature/12-x; rm -rf', REGEX_BRANCH);
+  it('na API de compare, a renomeação conta o nome de antes e o de depois', () => {
+    const arquivos = [
+      { filename: 'src/a.js', status: 'modified' },
+      { filename: 'src/b.js', previous_filename: '.github/workflows/ci.yml', status: 'renamed' },
+      { filename: 'docs/CLAUDE.md', previous_filename: 'docs/x.md', status: 'renamed' },
+    ];
+    assert.deepEqual(nomesDaComparacao(arquivos),
+      ['src/a.js', 'src/b.js', '.github/workflows/ci.yml', 'docs/CLAUDE.md', 'docs/x.md']);
+    assert.deepEqual(arquivosProibidos(nomesDaComparacao(arquivos), CONFIG.caminhos.protegidos),
+      ['.github/workflows/ci.yml', 'docs/CLAUDE.md']);
+    assert.deepEqual(nomesDaComparacao(undefined), []);
+  });
+  it('entrada sem nome na API conta como protegida (fecha na dúvida)', () => {
+    assert.deepEqual(nomesDaComparacao([{}, null, { filename: 'a.js', previous_filename: '' }]), [undefined, undefined, 'a.js', '']);
+    assert.deepEqual(arquivosProibidos(nomesDaComparacao([{}, null, { filename: 'a.js', previous_filename: '' }]), []),
+      [undefined, undefined, '']);
+  });
+  it('CI do push que já falhou antes do PR, pelo nome da CI do config', () => {
+    const nome = CONFIG.ci.workflow;
+    const run = (extra) => ({ name: nome, event: 'push', status: 'completed', conclusion: 'failure', ...extra });
+    assert.equal(nome, 'Checagem');
+    assert.equal(ciDoPushJaFalhou([run()], nome), true);
+    assert.equal(ciDoPushJaFalhou([null, run()], nome), true);
+    assert.equal(ciDoPushJaFalhou([run({ conclusion: 'success' })], nome), false);
+    assert.equal(ciDoPushJaFalhou([run({ status: 'in_progress', conclusion: null })], nome), false);
+    assert.equal(ciDoPushJaFalhou([run({ event: 'pull_request' })], nome), false);
+    assert.equal(ciDoPushJaFalhou([run({ name: 'Outro' })], nome), false);
+    assert.equal(ciDoPushJaFalhou([run({ name: 'CI' })], nome), false);
+    assert.equal(ciDoPushJaFalhou(undefined, nome), false);
+  });
+  it('sem o nome da CI, lança: nenhum nome vem fixo do código', () => {
+    const falhou = [{ name: 'CI', event: 'push', status: 'completed', conclusion: 'failure' }];
+    for (const nome of [undefined, '', null, 7]) {
+      assert.throws(() => ciDoPushJaFalhou(falhou, nome), /^Error: ciDoPushJaFalhou: falta o nome da CI \(ci\.workflow do config\)$/,
+        String(nome));
+    }
+  });
+  it('branch da obra: a regra única do lib (esteira/<n>-<slug>)', () => {
+    assert.equal(REGEX_BRANCH, REGEX_BRANCH_ESTEIRA);
+    assert.match('esteira/12-filtro-de-concluidas', REGEX_BRANCH);
+    assert.match('esteira/3-erro-t2', REGEX_BRANCH);
+    for (const branch of ['feature/12-filtro-de-concluidas', 'fix/3-erro-t2', 'main', 'trunk', 'esteira/x', 'esteira/12-x; rm -rf']) {
+      assert.doesNotMatch(branch, REGEX_BRANCH);
+    }
   });
 });

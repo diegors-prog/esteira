@@ -1,9 +1,11 @@
 // O plugin do CI (runtime/): versão igual à do núcleo, a skill de cada fluxo que o montar-args chama, os
-// especialistas que o config pode ligar, só leitura, sem frontmatter perigoso e sem nada da demo.
+// especialistas que o config pode ligar, só leitura, sem frontmatter perigoso, sem nada da demo e com a lista do que
+// está fora do alcance igual à do lib.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { PROTEGIDOS_EM_QUALQUER_PASTA, PROTEGIDOS_RAIZ } from '../lib.mjs';
 import { FLUXOS } from '../montar-args.mjs';
 import { CONFIG } from './fixtures.mjs';
 import { RAIZ, existe, ler } from './yaml-texto.mjs';
@@ -67,6 +69,20 @@ describe('runtime', () => {
   it('a skill da triagem cita os especialistas pelo nome do plugin', () => {
     const skill = ler('runtime/skills/triar/SKILL.md');
     for (const e of ESPECIALISTAS) assert.ok(skill.includes(`\`esteira-ci:${e}\``), e);
+  });
+
+  it('"Fora do alcance" na skill da triagem: exatamente os protegidos fixos do lib (na raiz e em qualquer pasta)', () => {
+    const linhas = ler('runtime/skills/triar/SKILL.md').split('\n');
+    const inicio = linhas.findIndex((l) => l.startsWith('- **Fora do alcance da esteira**'));
+    assert.ok(inicio >= 0, 'sem o item "Fora do alcance da esteira"');
+    let fim = inicio + 1;
+    while (fim < linhas.length && linhas[fim].startsWith('  ')) fim += 1;
+    const item = linhas.slice(inicio, fim).map((l) => l.trim()).join(' ');
+    const m = /na raiz, (.+?); em qualquer pasta, (.+?`)\. /.exec(item);
+    assert.ok(m, item);
+    const citados = (trecho) => [...trecho.matchAll(/`([^`]+)`/g)].map((c) => c[1]).sort();
+    assert.deepEqual(citados(m[1]), [...PROTEGIDOS_RAIZ].sort());
+    assert.deepEqual(citados(m[2]), [...PROTEGIDOS_EM_QUALQUER_PASTA].sort());
   });
 
   it('o contrato existe e o preparar-claude o copia', () => {

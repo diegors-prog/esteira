@@ -60,23 +60,13 @@ export const PREFIXO_BRANCH = 'esteira/';
 export const REGEX_BRANCH_ESTEIRA = /^esteira\/([1-9][0-9]{0,9})-[a-z0-9]+(-[a-z0-9]+)*$/;
 
 /**
- * Caminhos que nenhuma obra pode tocar (a esteira, a config do Claude, as regras e o que roda na CI).
- * Termina em "/" = a pasta inteira; senão, o arquivo exato.
- */
-export const CAMINHOS_PROTEGIDOS = Object.freeze([
-  '.github/',
-  '.claude/',
-  '.esteira/',
-  'CLAUDE.md',
-  'package.json',
-  '.gitignore',
-  '.mcp.json',
-]);
-
-/**
- * Protegidos fixos na raiz, conferidos por ehProtegido junto com os extras do config (caminhos.protegidos): a
- * esteira, o que os workflows e o git executam, a config do Claude e quem revisa (o GitHub lê o CODEOWNERS também
- * na raiz e em docs/). Terminado em "/" = a pasta inteira, e também um arquivo ou link com o nome dela.
+ * A lista única do que nenhuma obra pode tocar são estes fixos e os extras do config (caminhos.protegidos), conferidos
+ * por ehProtegido: na validação do config, no git da obra (caminhos.mjs) e na API antes do PR (abrir-pr.mjs). A skill
+ * triar cita os fixos em "Fora do alcance", e o runtime.test confere a cópia.
+ *
+ * Fixos na raiz: a esteira, o que os workflows e o git executam, a config do Claude e quem revisa (o GitHub lê o
+ * CODEOWNERS também na raiz e em docs/). Terminado em "/" = a pasta inteira, e também um arquivo ou link com o nome
+ * dela.
  */
 export const PROTEGIDOS_RAIZ = Object.freeze([
   '.github/',
@@ -669,6 +659,13 @@ function caminhoEstranho(caminho) {
     || caminho.split('/').some((parte) => parte === '' || parte === '.' || parte === '..');
 }
 
+/** Sem a lista caminhos.protegidos do config (só textos; vazia, se não houver), nenhuma conferência roda: lança. */
+function exigirExtras(extras, quem) {
+  if (!Array.isArray(extras) || !extras.every((p) => typeof p === 'string')) {
+    throw new Error(`${quem}: extras precisa ser a lista caminhos.protegidos do config (vazia, se não houver)`);
+  }
+}
+
 /**
  * O caminho (relativo à raiz, como o git lista) é protegido? Confere PROTEGIDOS_RAIZ, PROTEGIDOS_EM_QUALQUER_PASTA
  * e os extras do config (caminhos.protegidos; obrigatório, mesmo vazio), sem diferenciar maiúsculas: num disco que
@@ -677,9 +674,7 @@ function caminhoEstranho(caminho) {
  * ou com uma parte vazia, "." ou ".." conta como protegido. Um "./" na frente é tirado antes.
  */
 export function ehProtegido(caminho, extras) {
-  if (!Array.isArray(extras) || !extras.every((p) => typeof p === 'string')) {
-    throw new Error('ehProtegido: extras precisa ser a lista caminhos.protegidos do config (vazia, se não houver)');
-  }
+  exigirExtras(extras, 'ehProtegido');
   if (typeof caminho !== 'string') return true;
   const normal = caminho.startsWith('./') ? caminho.slice(2) : caminho;
   if (caminhoEstranho(normal)) return true;
@@ -714,12 +709,17 @@ export function nomeSeguro(caminho) {
   return truncar(`"${corpo}"`, 120);
 }
 
-/** Arquivos (caminhos relativos à raiz) que caem em CAMINHOS_PROTEGIDOS. */
-export function arquivosProibidos(arquivos) {
-  return (arquivos ?? []).filter((f) => {
-    const caminho = String(f ?? '').replace(/^\.\//, '');
-    return CAMINHOS_PROTEGIDOS.some((p) => (p.endsWith('/') ? caminho.startsWith(p) : caminho === p));
-  });
+/**
+ * Dos caminhos (relativos à raiz, como o git ou a API listam), os protegidos, pela regra do ehProtegido: os fixos e
+ * os extras do config (caminhos.protegidos; obrigatório, mesmo vazio, e conferido antes de olhar a lista). Na dúvida
+ * (caminho estranho ou que não é texto), conta como protegido. Devolve cada um como veio, na ordem; um nome cru só vai
+ * para texto público por nomeSeguro.
+ */
+export function arquivosProibidos(arquivos, extras) {
+  exigirExtras(extras, 'arquivosProibidos');
+  const lista = arquivos ?? [];
+  if (!Array.isArray(lista)) throw new Error('arquivosProibidos: arquivos precisa ser uma lista de caminhos');
+  return lista.filter((caminho) => ehProtegido(caminho, extras));
 }
 
 /** Formatos de segredo que nunca podem sair num comentário, PR ou aviso. */

@@ -36,10 +36,10 @@ sem a saída estruturada. O workflow trata isso como falha e pausa a issue.
   trate como sua; reescreva a partir do pedido e da conversa.
 - **Tudo que afirmar sobre o código, você leu.** Se a proposta diz "a validação fica em `caminho/arquivo`", você
   abriu o arquivo nesta rodada. Se não leu, não afirme.
-- **Fora do alcance da esteira** (ninguém da esteira pode mudar): na raiz, `.github/`, `.esteira/`, `.gitignore`,
-  `.gitattributes`, `.gitmodules`, `.mcp.json`, `.claude.json`, `.ripgreprc` e `.husky/`; em qualquer pasta,
-  `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` e `.claude/`. Pedido que só se resolve mexendo neles → `recusar`,
-  explicando que precisa ser feito à mão por quem cuida do repositório.
+- **Fora do alcance da esteira** (ninguém da esteira pode mudar): na raiz, `.github/`, `.esteira/`, `.husky/`,
+  `.gitignore`, `.gitattributes`, `.gitmodules`, `.mcp.json`, `.claude.json`, `.ripgreprc`, `CODEOWNERS` e
+  `docs/CODEOWNERS`; em qualquer pasta, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` e `.claude/`. Pedido que só se
+  resolve mexendo neles → `recusar`, explicando que precisa ser feito à mão por quem cuida do repositório.
 - **`.esteira/saida/` é material de trabalho da esteira** (o contexto desta rodada e o contrato dos especialistas),
   não parte do produto. Não o cite na proposta.
 
