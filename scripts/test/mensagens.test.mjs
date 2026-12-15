@@ -451,11 +451,27 @@ describe('PR', () => {
     assert.ok(longo.endsWith(' (#12)'));
   });
   it('título sem palavra de fechamento: no merge squash ele vira o título do commit, e "fixes #99" fecharia a #99', () => {
-    for (const titulo of ['feat: filtro fixes #99', 'fix: closes: #99 de vez', 'resolves d/r#99 <!-- x -->']) {
-      const t = montarTituloPR(titulo, 'feature', 12);
+    // Detector do lado do GitHub: palavra de fechamento seguida de referência, como no neutralizarFechamentos.
+    const fecha = (t) => /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?:\s*:?\s+|:)(?:(?:[\w.-]+\/[\w.-]+)?#\d|gh-\d|https?:\/\/)/i.test(t);
+    const casos = [
+      ['feat: filtro fixes #99', 'feature', 'feat: filtro fixes → #99 (#12)'],
+      ['fix: closes: #99 de vez', 'feature', 'fix: closes → #99 de vez (#12)'],
+      ['resolves d/r#99 <!-- x -->', 'feature', 'feat: resolves → d/r#99 (#12)'],
+      // "fix: " é palavra de fechamento: a referência logo depois dele ganha a seta, e o título continua Conventional.
+      ['#99 quebrou o login', 'fix', 'fix: → #99 quebrou o login (#12)'],
+      ['dono/app#99 quebrou', 'fix', 'fix: → dono/app#99 quebrou (#12)'],
+      ['fix: #99 login', 'feature', 'fix: → #99 login (#12)'],
+      ['GH-99 quebrou', 'fix', 'fix: → GH-99 quebrou (#12)'],
+      ['https://github.com/d/r/issues/99 quebrou', 'fix', 'fix: → https://github.com/d/r/issues/99 quebrou (#12)'],
+      ['Fixes https://github.com/d/r/issues/99', 'feature', 'feat: Fixes → https://github.com/d/r/issues/99 (#12)'],
+      ['feat(api)!: #99 muda o contrato', 'feature', 'feat(api)!: #99 muda o contrato (#12)'],
+      ['Fix: #99 bug', 'fix', 'fix: Fix → #99 bug (#12)'],
+    ];
+    for (const [titulo, tipo, esperado] of casos) {
+      const t = montarTituloPR(titulo, tipo, 12);
+      assert.equal(t, esperado, titulo);
       assert.equal(extrairCloses(t), null, t);
-      assert.ok(t.includes('#99') && t.endsWith(' (#12)'), t);
-      assert.ok(!t.includes('<!--'), t);
+      assert.ok(!fecha(t), t);
     }
   });
   it('corpo segue o §10 e só fecha a issue certa', () => {

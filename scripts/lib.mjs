@@ -528,12 +528,18 @@ export function limparTextoLivre(texto) {
   return removerComentariosHtml(texto).trim();
 }
 
-/** Impede que texto do Claude feche issues sem querer ("fixes #3" → "fixes → #3"). */
+/**
+ * Referência que uma palavra de fechamento ("fixes", "closes"...) fecharia: #12, dono/repo#12, GH-12 e o endereço da
+ * issue ou do PR (https://github.com/dono/repo/issues/12). Ancorada no começo do texto.
+ */
+export const REFERENCIA_DE_ISSUE = /^(?:(?:[\w.-]+\/[\w.-]+)?#\d|gh-\d|https?:\/\/[^\s/]+\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d)/i;
+
+const FECHAMENTO = new RegExp(
+  `\\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\\s*:?\\s+|:)(?=${REFERENCIA_DE_ISSUE.source.slice(1)})`, 'gi');
+
+/** Impede que texto do Claude feche issues sem querer ("fixes #3" → "fixes → #3"; também com GH-3 e com o endereço). */
 export function neutralizarFechamentos(texto) {
-  return String(texto ?? '').replace(
-    /\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+|:)(?=(?:[\w.-]+\/[\w.-]+)?#\d)/gi,
-    '$1 → ',
-  );
+  return String(texto ?? '').replace(FECHAMENTO, '$1 → ');
 }
 
 // ---------------------------------------------------------------------------

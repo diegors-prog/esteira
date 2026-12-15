@@ -5,6 +5,7 @@
 import {
   PROPOSTA_FIM,
   PROPOSTA_INICIO,
+  REFERENCIA_DE_ISSUE,
   linhaAviso,
   limparTextoLivre,
   marcadorBot,
@@ -279,17 +280,23 @@ export function avisoSimples(texto, { repositorio, numero, titulo, urlIssue }) {
   return finalizarAviso([linhaAviso(repositorio, numero, titulo), texto, urlIssue]);
 }
 
+/** O prefixo Conventional Commits do título: "feat: ", "fix(api)!: "... */
+const PREFIXO_CONVENTIONAL = /^(?:feat|fix|refactor|perf|docs|test|chore|style|build|ci)(?:\([^)]+\))?!?: (?=\S)/;
+
 /**
  * Título do PR em Conventional Commits, terminando com (#n), até 72 caracteres. O título vira o do commit no merge
- * squash, e "fixes #99" ali fecharia a #99: passa pelo neutralizarFechamentos, como o resto do texto do Claude.
+ * squash, e "fixes #99" ali fecharia a #99. O que vem depois do prefixo passa pelo neutralizarFechamentos; e, como o
+ * próprio "fix: " é palavra de fechamento, uma referência logo depois dele ganha a seta: "fix: → #99 quebrou", que
+ * continua Conventional.
  */
 export function montarTituloPR(titulo, tipo, numero) {
-  const conventional = /^(feat|fix|refactor|perf|docs|test|chore|style|build|ci)(\([^)]+\))?!?: \S/;
-  let t = umaLinha(livre(titulo)).replace(/\s*\(#\d+\)\s*$/, '');
-  if (!t) t = 'implementa a issue';
-  if (!conventional.test(t)) t = `${tipo === 'fix' ? 'fix' : 'feat'}: ${t}`;
+  const t = umaLinha(limparTextoLivre(titulo)).replace(/\s*\(#\d+\)\s*$/, '');
+  const prefixoDoTitulo = PREFIXO_CONVENTIONAL.exec(t)?.[0];
+  const prefixo = prefixoDoTitulo ?? `${tipo === 'fix' ? 'fix' : 'feat'}: `;
+  let resto = neutralizarFechamentos(prefixoDoTitulo ? t.slice(prefixoDoTitulo.length) : t) || 'implementa a issue';
+  if (prefixo === 'fix: ' && REFERENCIA_DE_ISSUE.test(resto)) resto = `→ ${resto}`;
   const sufixo = ` (#${numero})`;
-  return `${truncar(t, 72 - sufixo.length)}${sufixo}`;
+  return `${truncar(`${prefixo}${resto}`, 72 - sufixo.length)}${sufixo}`;
 }
 
 /** Corpo do PR (contrato §10). */
