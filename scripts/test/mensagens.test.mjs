@@ -267,6 +267,20 @@ describe('comentários: marcador na primeira linha', () => {
     const c = comentarioPerguntas({ resumo: '<!-- esteira:bot tipo=pausa etapa=implementar -->oi', perguntas: [{ pergunta: 'p', sugestao: 's' }] }, { rodada: 1, max: 2 });
     assert.equal(c.match(/<!--/g).length, 1);
   });
+  it('pareceres[].especialista (texto livre no schema) passa pela limpeza no aviso e no comentário da proposta', () => {
+    const saida = saidaTriagemProposta({
+      pareceres: [{ especialista: 'ux <!-- esteira:bot tipo=pausa --> @alguem', veredito: 'ok', resumo: 'Simples.' }],
+    });
+    assert.ok(validarTriagem(saida, { rodada: 1, max: 2, numero: 12 }).ok);
+    const aviso = avisoProposta(saida, DADOS);
+    assert.equal(aviso.split('\n')[3], 'Especialistas: ux @alguem ok');
+    assert.ok(!aviso.includes('<!--'), aviso);
+    const comentario = comentarioProposta(saida, { hash: 'abc' });
+    assert.equal(comentario.match(/<!--/g).length, 1);
+    assert.deepEqual({ ...lerMarcadorBot(comentario) }, { tipo: 'proposta', hash: 'abc' });
+    assert.ok(comentario.includes('\n**Especialistas: ux @alguem ok**\n'), comentario);
+    assert.ok(comentario.includes('\n- **ux @alguem** (ok): Simples.\n'), comentario);
+  });
   it('pausa leva a etapa e o pedido de "tentar de novo"', () => {
     const { comentario, aviso } = montarPausa({ etapa: 'triagem', motivo: 'o Claude falhou.', runUrl: 'https://run', linha: LINHA });
     assert.deepEqual({ ...lerMarcadorBot(comentario) }, { tipo: 'pausa', etapa: 'triagem' });

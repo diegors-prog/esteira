@@ -46,8 +46,12 @@ function plural(n, singular, pluralTexto) {
   return n === 1 ? singular : pluralTexto;
 }
 
-function resumoEspecialistas(pareceres) {
-  const lista = (pareceres ?? []).map((p) => `${umaLinha(p.especialista)} ${p.veredito}`);
+/**
+ * "Especialistas: ux ok, ...", ou null. O nome do especialista é texto livre do Claude (o schema não o fecha): limpar
+ * é a limpeza do destino, textoDoAviso no aviso e livre no comentário.
+ */
+function resumoEspecialistas(pareceres, limpar) {
+  const lista = (pareceres ?? []).map((p) => `${umaLinha(limpar(p.especialista))} ${p.veredito}`);
   return lista.length ? `Especialistas: ${lista.join(', ')}` : null;
 }
 
@@ -96,11 +100,11 @@ export function comentarioProposta(saida, extras = {}) {
     '',
     'A proposta completa está no corpo desta issue.',
   ];
-  const especialistas = resumoEspecialistas(saida.pareceres);
+  const especialistas = resumoEspecialistas(saida.pareceres, livre);
   if (especialistas) {
     linhas.push('', `**${especialistas}**`, '', '<details><summary>Pareceres</summary>', '');
     for (const p of saida.pareceres) {
-      linhas.push(`- **${umaLinha(p.especialista)}** (${p.veredito}): ${umaLinha(livre(p.resumo))}`);
+      linhas.push(`- **${umaLinha(livre(p.especialista))}** (${p.veredito}): ${umaLinha(livre(p.resumo))}`);
     }
     linhas.push('', '</details>');
   }
@@ -113,7 +117,7 @@ export function avisoProposta(saida, { repositorio, numero, titulo, urlIssue }) 
     linhaAviso(repositorio, numero, titulo),
     `Proposta pronta (tamanho ${saida.tamanho}, ${saida.tipo}).`,
     textoDoAviso(saida.mensagem_aviso),
-    resumoEspecialistas(saida.pareceres),
+    resumoEspecialistas(saida.pareceres, textoDoAviso),
     'Responda "aprovado" para implementar, ou diga o que mudar.',
     urlIssue,
   ]);
