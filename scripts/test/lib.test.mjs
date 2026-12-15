@@ -771,8 +771,22 @@ describe('nomeSeguro', () => {
       assert.doesNotMatch(seguro, /www\./i, seguro);
     }
   });
-  it('só com [A-Za-z0-9._/-] e sem começar com "www.": continua saindo cru', () => {
-    for (const nome of ['lib/www.js', 'a/www.exemplo.com', 'wwwx.js', 'www', '.www.x', 'lib/a-b_c.js', 'CLAUDE.md']) {
+  it('"www." depois de "_" e "GH-<n>" também saem em JSON, com o ponto e o traço escapados', () => {
+    // O autolink do GFM também vale depois de "_"; "GH-5" liga a issue 5 e deixa uma referência na linha do tempo dela.
+    assert.equal(nomeSeguro('docs/_www.exemplo-malicioso.com/CLAUDE.md'),
+      `"docs/_www${u(0x2e)}exemplo-malicioso.com/CLAUDE.md"`);
+    assert.equal(nomeSeguro('_WWW.exemplo.com'), `"_WWW${u(0x2e)}exemplo.com"`);
+    assert.equal(nomeSeguro('docs/GH-5.md'), `"docs/GH${u(0x2d)}5.md"`);
+    assert.equal(nomeSeguro('notas/gh-12/x.md'), `"notas/gh${u(0x2d)}12/x.md"`);
+    for (const nome of ['docs/_www.exemplo-malicioso.com/CLAUDE.md', 'docs/GH-5.md', `GH-7/${cp(0x200B)}.md`]) {
+      const seguro = nomeSeguro(nome);
+      assert.equal(JSON.parse(seguro), nome, seguro);
+      assert.doesNotMatch(seguro, /www\.|gh-\d/i, seguro);
+    }
+  });
+  it('só com [A-Za-z0-9._/-] e sem "www." no começo ou depois de "_" nem "GH-<n>": continua saindo cru', () => {
+    for (const nome of ['lib/www.js', 'a/www.exemplo.com', 'wwwx.js', 'www', '.www.x', 'lib/a-b_c.js', 'CLAUDE.md',
+      'docs/a_wwwx.md', 'gh-pages/index.html', 'a/gh-x.md']) {
       assert.equal(nomeSeguro(nome), nome);
     }
   });
