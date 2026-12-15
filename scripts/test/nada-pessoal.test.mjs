@@ -1,10 +1,11 @@
 // Nada pessoal no núcleo, que é público (o log da CI também), e nada da demo no código dele. Varre os arquivos
 // versionados (git ls-files) e a lista dos caminhos deles, como mais um arquivo, sem escrever em claro nenhum dos
 // termos que proíbe:
-// - o login do dono vem do LICENSE. "<dono>/esteira" (o próprio núcleo) vale em qualquer arquivo, com o nome do
-//   repositório acabando ali ("<dono>/esteira-x" é outro repositório e não vale); "@<dono>" só no .github/CODEOWNERS;
-//   o login sozinho só no LICENSE (as duas exceções valem para o conteúdo deles, não para os caminhos);
-// - e-mail, só com o domínio reservado .invalid;
+// - o login do dono vem do LICENSE. "<dono>/esteira" (o próprio núcleo, também "<dono>/esteira.git", com a barra
+//   escapada de uma regex ou "%2F" de uma URL) vale em qualquer arquivo, com o nome do repositório acabando ali
+//   ("<dono>/esteira-x" é outro repositório e não vale); "@<dono>" só no .github/CODEOWNERS; o login sozinho só no
+//   LICENSE (as duas exceções valem para o conteúdo deles, não para os caminhos);
+// - e-mail, só com o domínio reservado .invalid (o git@<host>: de um remoto SSH não é e-mail);
 // - o nome do agente pessoal do dono, montado aqui na hora, em arquivo nenhum;
 // - caminho de home (/Users/<x>/, /home/<x>/, C:\Users\<x>\), que traz o usuário da máquina;
 // - IPv4 fora do 127.0.0.0/8, do 0.0.0.0 e das faixas de documentação;
@@ -103,9 +104,16 @@ function linhaDe(texto, posicao) {
 // ---------------------------------------------------------------------------
 
 /**
+ * O que vem depois do login em "<dono>/esteira": a barra (ou "\/", escapada numa regex, ou "%2F", numa URL, em
+ * qualquer caixa), o nome e, se tiver, o ".git" de um clone. Depois, nada que continue o nome: um ponto só vale como
+ * fim de frase.
+ */
+const DEPOIS_DO_LOGIN_NO_NUCLEO = /^(?:\/|\\\/|%2F)esteira(?:\\?\.git)?(?![A-Za-z0-9_-]|\\?\.[A-Za-z0-9_-])/i;
+
+/**
  * Cada vez que o login do dono aparece (sem diferenciar maiúsculas, como login inteiro: letras, números e hífen), com
- * a linha e a forma: 'nucleo' ("<dono>/esteira", com o nome do repositório acabando ali; um ponto só vale como fim de
- * frase), 'mencao' ("@<dono>") ou 'sozinho' (o resto, inclusive outro repositório do dono).
+ * a linha e a forma: 'nucleo' ("<dono>/esteira", com o nome do repositório acabando ali: DEPOIS_DO_LOGIN_NO_NUCLEO),
+ * 'mencao' ("@<dono>") ou 'sozinho' (o resto, inclusive outro repositório do dono).
  */
 function usosDoLogin(texto, dono) {
   const escapado = dono.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -114,7 +122,7 @@ function usosDoLogin(texto, dono) {
     const fim = m.index + m[0].length;
     let forma = 'sozinho';
     if (texto[m.index - 1] === '@') forma = 'mencao';
-    else if (/^\/esteira(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])/i.test(texto.slice(fim, fim + 10))) forma = 'nucleo';
+    else if (DEPOIS_DO_LOGIN_NO_NUCLEO.test(texto.slice(fim, fim + 20))) forma = 'nucleo';
     return { linha: linhaDe(texto, m.index), forma };
   });
 }
@@ -126,12 +134,34 @@ const ONDE_VALE_O_LOGIN = Object.freeze({
   sozinho: (arquivo) => arquivo === 'LICENSE',
 });
 
+/** Onde o login tem de aparecer, e a forma de toda ocorrência ali. */
+const ONDE_ESTA_O_LOGIN = Object.freeze({ LICENSE: 'sozinho', '.github/CODEOWNERS': 'mencao' });
+
+/**
+ * Os arquivos de ONDE_ESTA_O_LOGIN em que a regra não acha o login, ou acha numa forma que não é a de lá: a regra acha
+ * o dono onde ele está de verdade, não passa por não achar nada. Mais de uma ocorrência vale (o CODEOWNERS pode ter
+ * várias regras com o dono).
+ */
+function semOLoginEsperado(alvos) {
+  return Object.entries(ONDE_ESTA_O_LOGIN)
+    .filter(([arquivo, forma]) => {
+      const formas = usosDoLogin(alvos.find((a) => a.arquivo === arquivo)?.texto ?? '', DONO).map((u) => u.forma);
+      return !formas.length || formas.some((f) => f !== forma);
+    })
+    .map(([arquivo]) => arquivo);
+}
+
 /** E-mail: o domínio tem ponto e termina num nome só de letras (uses: a/b@<sha> e acao@v4.1.1 não contam). */
 const REGEX_EMAIL = /[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![A-Za-z0-9-])/g;
 
+/** O git@<host>: de um remoto SSH ("git clone git@<host>:dono/repo.git"): o usuário do servidor, não um e-mail. */
+const ehRemotoSsh = (texto, m) => m[0].startsWith('git@') && texto[m.index + m[0].length] === ':';
+
 /** Linhas com e-mail fora do domínio reservado .invalid (RFC 2606). */
 function emailsProibidos(texto) {
-  return [...texto.matchAll(REGEX_EMAIL)].filter((m) => !/\.invalid$/i.test(m[1])).map((m) => linhaDe(texto, m.index));
+  return [...texto.matchAll(REGEX_EMAIL)]
+    .filter((m) => !/\.invalid$/i.test(m[1]) && !ehRemotoSsh(texto, m))
+    .map((m) => linhaDe(texto, m.index));
 }
 
 /**
@@ -299,6 +329,8 @@ function coisasDaDemo(arquivo, texto) {
 // ---------------------------------------------------------------------------
 
 describe('nada pessoal nos arquivos versionados', () => {
+  const formas = (texto) => usosDoLogin(texto, DONO).map((u) => u.forma);
+
   it('a varredura tem o que varrer: o git lista o LICENSE, o CODEOWNERS, o lib.mjs e este teste, e todos são texto', () => {
     const lista = versionados();
     const comTexto = arquivosComTexto().map((a) => a.arquivo);
@@ -312,7 +344,6 @@ describe('nada pessoal nos arquivos versionados', () => {
 
   it('a regra do login, com o dono do LICENSE: "<dono>/esteira" só com o nome acabando ali, a menção e o login sozinho', () => {
     assert.match(DONO, /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/);
-    const formas = (texto) => usosDoLogin(texto, DONO).map((u) => u.forma);
     assert.deepEqual(formas(`uses: ${DONO}/esteira/.github/workflows/x.yml@{{SHA}}`), ['nucleo']);
     assert.deepEqual(formas(`a lógica fica em ${DONO}/esteira. Outra frase`), ['nucleo']);
     assert.deepEqual(formas(`(${DONO.toUpperCase()}/Esteira)`), ['nucleo']);
@@ -326,12 +357,41 @@ describe('nada pessoal nos arquivos versionados', () => {
     assert.deepEqual(usosDoLogin(`a\nb\nc ${DONO}`, DONO), [{ linha: 3, forma: 'sozinho' }]);
   });
 
+  it('"<dono>/esteira.git" é o núcleo (o endereço de um clone); "<dono>/esteira.github" é outro repositório', () => {
+    assert.deepEqual(formas(`git clone https://github.com/${DONO}/esteira.git`), ['nucleo']);
+    assert.deepEqual(formas(`clone de ${DONO}/esteira.git. Outra frase`), ['nucleo']);
+    assert.deepEqual(formas(`${DONO}/esteira.github ${DONO}/esteira.gitx`), ['sozinho', 'sozinho']);
+  });
+
+  it('"<dono>\\/esteira", com a barra escapada de uma regex, é o núcleo', () => {
+    assert.deepEqual(formas(`const r = /uses: ${DONO}\\/esteira\\//;`), ['nucleo']);
+    assert.deepEqual(formas(`/github\\.com\\/${DONO}\\/esteira\\.git$/`), ['nucleo']);
+    assert.deepEqual(formas(`/${DONO}\\/esteira-fumaca/ /${DONO}\\/esteira\\.velha/`), ['sozinho', 'sozinho']);
+  });
+
+  it('"<dono>%2Festeira", a barra codificada de uma URL, é o núcleo, sem diferenciar a caixa do %2F', () => {
+    assert.deepEqual(formas(`/repos/${DONO}%2Festeira/x e ${DONO}%2festeira`), ['nucleo', 'nucleo']);
+    assert.deepEqual(formas(`${DONO}%2Festeira-fumaca`), ['sozinho']);
+  });
+
+  it('"<dono>/claude-kit" segue barrado fora do LICENSE (liberar é decisão do passo 10)', () => {
+    const linha = `/plugin marketplace add ${DONO}/claude-kit`;
+    assert.deepEqual(formas(linha), ['sozinho']);
+    assert.deepEqual(varrer([{ arquivo: 'README.md', texto: linha }], ['login']), ['README.md:1: login do dono (sozinho)']);
+  });
+
+  it('o CODEOWNERS pode ter mais de uma regra com o dono (e o LICENSE, mais de uma linha): basta toda ocorrência ter a forma de lá', () => {
+    const alvos = (licenca, donos) => [{ arquivo: 'LICENSE', texto: licenca }, { arquivo: '.github/CODEOWNERS', texto: donos }];
+    assert.deepEqual(semOLoginEsperado(alvos(`Copyright (c) 2026 ${DONO}\n${DONO}`, `* @${DONO}\n/acoes/ @${DONO}`)), []);
+    // Mas a regra tem de achar o dono lá, e só na forma de lá.
+    assert.deepEqual(semOLoginEsperado(alvos(`Copyright (c) 2026 ${DONO}`, '* @outro')), ['.github/CODEOWNERS']);
+    assert.deepEqual(semOLoginEsperado(alvos('Copyright (c) 2026', `* @${DONO}\n# ${DONO}/esteira`)), ['LICENSE', '.github/CODEOWNERS']);
+  });
+
   it('o login do dono: "<dono>/esteira" em qualquer arquivo, "@<dono>" só no .github/CODEOWNERS, sozinho só no LICENSE', () => {
     assert.deepEqual(varrer(arquivosComTexto(), ['login']), []);
     // A regra acha o dono onde ele está de verdade: não passa por não achar nada.
-    const formasEm = (arquivo) => usosDoLogin(arquivosComTexto().find((a) => a.arquivo === arquivo).texto, DONO).map((u) => u.forma);
-    assert.deepEqual(formasEm('LICENSE'), ['sozinho']);
-    assert.deepEqual(formasEm('.github/CODEOWNERS'), ['mencao']);
+    assert.deepEqual(semOLoginEsperado(arquivosComTexto()), []);
   });
 
   it('e-mail só com o domínio reservado .invalid', () => {
@@ -340,6 +400,14 @@ describe('nada pessoal nos arquivos versionados', () => {
     assert.deepEqual(emailsProibidos(email('x', 'exemplo.invalid.com')), [1]);
     assert.deepEqual(emailsProibidos('uses: a/b@0123456789abcdef x.yml@refs/heads/trunk acao@v4.1.1 @types/node'), []);
     assert.deepEqual(varrer(arquivosComTexto(), ['email']), []);
+  });
+
+  it('o "git@<host>:" de um remoto SSH não é e-mail', () => {
+    assert.deepEqual(emailsProibidos(`git clone ${email('git', 'github.com')}:${DONO}/esteira.git`), []);
+    assert.deepEqual(emailsProibidos(`url = ${email('git', 'gitlab.exemplo.com.br')}:grupo/repo.git`), []);
+    // Outro usuário antes do @, ou o git@ sem os dois-pontos depois do host, segue sendo e-mail.
+    assert.deepEqual(emailsProibidos(`${email('fulano', 'github.com')}:x ${email('xgit', 'github.com')}:x`), [1, 1]);
+    assert.deepEqual(emailsProibidos(`a\nfale com ${email('git', 'exemplo.com.br')}`), [2]);
   });
 
   it('o nome do agente pessoal (montado na hora) não aparece em arquivo nenhum, nem em camelCase ou como pedaço de um nome', () => {
