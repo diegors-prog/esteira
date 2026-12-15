@@ -378,7 +378,7 @@ describe('acharSegredos', () => {
   const cinco = repetir('-', 5);
   it('acha os formatos conhecidos e devolve só o nome', () => {
     const casos = [
-      ['chave da Anthropic', `sk-${'ant'}-oat01-${repetir('x', 30)}`],
+      ['chave da Anthropic', `sk-${'ant'}-oat01-${repetir('x', 95)}`],
       ['token do GitHub', `gh${'s'}_${repetir('A', 36)}`],
       ['token fino do GitHub', `github${'_pat'}_${repetir('B', 40)}`],
       ['JWT', `ey${'J'}${repetir('h', 20)}.ey${'J'}${repetir('p', 20)}.sig`],
@@ -391,7 +391,7 @@ describe('acharSegredos', () => {
       ['chave da OpenRouter', `sk-${'or'}-v1-${repetir('0f', 32)}`],
       ['chave da OpenAI', `sk-${'proj'}-${repetir('Ab9_-', 8)}`],
       ['chave da OpenAI', `OPENAI_API_KEY=sk-${'proj'}-${repetir('Ab9_-', 8)}`],
-      ['chave da Anthropic', `"sk-${'ant'}-api03-${repetir('y', 30)}"`],
+      ['chave da Anthropic', `"sk-${'ant'}-api03-${repetir('y', 95)}"`],
       ['URL de webhook do Slack', `https://hooks.${'slack'}.com/services/T${repetir('0', 8)}/B${repetir('1', 8)}/${repetir('x', 24)}`],
       ['URL de webhook do Discord', `https://${'discord'}.com/api/webhooks/${repetir('1', 18)}/${repetir('t', 68)}`],
       ['URL de webhook do Discord', `https://${'discord'}app.com/api/v10/webhooks/${repetir('2', 18)}/${repetir('T', 68)}`],
@@ -402,9 +402,50 @@ describe('acharSegredos', () => {
       assert.ok(!achados.join(' ').includes(valor));
     }
   });
-  it('texto comum passa', () => {
+  /** Um de cada formato, montado na hora. */
+  const UM_DE_CADA = () => [
+    ['chave da Anthropic', `sk-${'ant'}-api03-${repetir('y', 95)}`],
+    ['chave da OpenRouter', `sk-${'or'}-v1-${repetir('0f', 32)}`],
+    ['chave da OpenAI', `sk-${'proj'}-${repetir('Ab9_-', 30)}`],
+    ['token do GitHub', `gh${'s'}_${repetir('A', 36)}`],
+    ['token fino do GitHub', `github${'_pat'}_${repetir('B', 40)}`],
+    ['JWT', `ey${'J'}${repetir('h', 20)}.ey${'J'}${repetir('p', 20)}.sig`],
+    ['token de bot do Telegram', `123456789:${repetir('C', 34)}-`],
+    ['chave privada (PEM)', `${cinco}BEGIN PRIVATE KEY${cinco}`],
+    ['chave de acesso da AWS', `AK${'IA'}${repetir('Q7', 8)}`],
+    ['URL de webhook do Slack', `hooks.${'slack'}.com/services/T${repetir('0', 8)}/B${repetir('1', 8)}/${repetir('x', 24)}`],
+    ['URL de webhook do Discord', `${'discord'}.com/api/webhooks/${repetir('1', 18)}/${repetir('t', 68)}`],
+  ];
+  it('no JSON cru (o SAIDA do Claude) e em URL codificada: começo de linha, tab, bloco de código, %3D e %20', () => {
+    // No JSON cru, a quebra de linha é "\n": o "n" fica grudado na chave do começo da linha.
+    for (const [nome, valor] of UM_DE_CADA()) {
+      const contextos = [
+        JSON.stringify({ resumo: `Linha 1.\n${valor}\nfim` }),
+        JSON.stringify({ como: `passo\t${valor}` }),
+        JSON.stringify({ riscos: ['```', valor, '```'].join('\n') }),
+        JSON.stringify({ como: `x\r\n${valor}` }),
+        `https://exemplo.invalid/?k=%3D${valor}`,
+        `https://exemplo.invalid/a%20${valor}`,
+        JSON.stringify({ como: `veja https://exemplo.invalid/?k=%3D${valor}` }),
+      ];
+      for (const texto of contextos) assert.deepEqual(acharSegredos(texto), [nome], `${nome} em ${texto.slice(0, 24)}`);
+    }
+  });
+  it('grudada numa letra ou depois de "_", a chave continua sendo achada', () => {
+    const casos = [
+      ['chave da Anthropic', `A${UM_DE_CADA()[0][1]}`],
+      ['chave da OpenRouter', `x${UM_DE_CADA()[1][1]}`],
+      ['chave da OpenAI', `task${UM_DE_CADA()[2][1].slice(2)}`],
+      ['token do GitHub', `TOKEN_${UM_DE_CADA()[3][1]}`],
+      ['chave de acesso da AWS', `AWS_${UM_DE_CADA()[8][1]}`],
+    ];
+    for (const [nome, texto] of casos) assert.deepEqual(acharSegredos(texto), [nome], nome);
+  });
+  it('texto comum passa, também como JSON', () => {
     assert.deepEqual(acharSegredos('Adiciona filtro de concluídas em src/tarefas.js (#12). Testes: 42 ok.'), []);
     assert.deepEqual(acharSegredos(undefined), []);
+    const saida = { resumo: 'Filtro\nde concluídas.', como: 'Em src/tarefas.js:\n```js\nconst x = "a\\nb";\n```', url: 'https://exemplo.invalid/?q=a%20b%3D1' };
+    assert.deepEqual(acharSegredos(JSON.stringify(saida)), []);
   });
   it('o que só parece um formato novo passa: chave pública, prefixo curto e a URL sem o token', () => {
     const textos = [
@@ -414,9 +455,10 @@ describe('acharSegredos', () => {
       `sk-or-v1-${repetir('0f', 31)}, sk-or-v1-${repetir('AB', 32)}, sk-proj-${repetir('a', 19)} e o sk-proj-nome`,
       'O webhook do Slack fica em hooks.slack.com/services/... (https://hooks.slack.com/services/ e api.slack.com/apps).',
       'No Discord: discord.com/api/webhooks/{id}/{token}, discord.com/channels/123/456 e https://discord.com/api/webhooks/.',
-      // Palavra que termina em "sk" grudada no prefixo não é chave: o PO pode citar uma pasta assim.
+      // Palavra que termina em "sk" grudada no prefixo, com menos de 40 caracteres depois: o PO pode citar uma pasta assim.
       `task-proj-${repetir('relatorio-mensal-', 2)}, flask-proj-${repetir('t', 25)} e kiosk-ant-${repetir('z', 12)}`,
-      `desk-or-v1-${repetir('0f', 32)}`,
+      'kiosk-ant-design-components-library-v2 e risk-or-v1-plano',
+      JSON.stringify({ como: 'pasta\ntask-proj-relatorio-mensal-exportacao' }),
       `${cinco}BEGIN PGP PUBLIC KEY BLOCK${cinco}`,
     ];
     for (const texto of textos) assert.deepEqual(acharSegredos(texto), [], texto);

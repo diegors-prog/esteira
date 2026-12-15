@@ -21,7 +21,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { PADROES_SEGREDO } from '../lib.mjs';
+import { PADROES_SEGREDO, acharSegredos } from '../lib.mjs';
 import { RAIZ, donoDoNucleo } from './yaml-texto.mjs';
 
 /**
@@ -196,9 +196,8 @@ function ipsProibidos(texto) {
 
 /** Os formatos de segredo do lib (PADROES_SEGREDO) no texto, linha a linha: [{ linha, nome }]. */
 function segredosDoTexto(texto) {
-  return texto.split('\n').flatMap((linha, i) => PADROES_SEGREDO
-    .filter(({ regex }) => regex.test(linha))
-    .map(({ nome }) => ({ linha: i + 1, nome })));
+  // Pelo acharSegredos, que confere também a linha decodificada: uma chave depois de "\n" num texto de string conta.
+  return texto.split('\n').flatMap((linha, i) => acharSegredos(linha).map((nome) => ({ linha: i + 1, nome })));
 }
 
 /** Sem acento: decompõe (NFD) e tira as marcas. */
@@ -478,6 +477,9 @@ describe('nada pessoal nos arquivos versionados', () => {
     const cinco = '-'.repeat(5);
     const pem = ['texto', `${cinco}BEGIN RSA PRIVATE KEY${cinco}`, 'MIIE'].join('\n');
     assert.deepEqual(segredosDoTexto(pem), [{ linha: 2, nome: 'chave privada (PEM)' }]);
+    // Num texto de string (JSON, código), a chave depois de um "\n" conta, embora o "n" fique grudado nela.
+    const token = ['gh', 's_', 'A'.repeat(36)].join('');
+    assert.deepEqual(segredosDoTexto(JSON.stringify({ como: `passo\n${token}` })), [{ linha: 1, nome: 'token do GitHub' }]);
     assert.deepEqual(varrer(arquivosComTexto(), ['segredo']), []);
   });
 

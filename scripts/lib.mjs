@@ -802,28 +802,50 @@ export function arquivosProibidos(arquivos, extras) {
   return lista.filter((caminho) => ehProtegido(caminho, extras));
 }
 
-/** Formatos de segredo que nunca podem sair num comentário, PR ou aviso. */
+/**
+ * Formatos de segredo que nunca podem sair num comentário, PR ou aviso. Nos tokens curtos, nada de letra ou número
+ * grudado antes ("_" pode). As chaves sk- não têm fronteira antes: a de verdade tem dezenas de caracteres depois do
+ * prefixo, e o comprimento basta para "task-proj-relatorio" ou "kiosk-ant-design" (palavra que termina em "sk") não
+ * contarem; uma chave grudada numa letra continua sendo achada.
+ */
 export const PADROES_SEGREDO = Object.freeze([
-  // Os sk-...: sem letra nem número grudado antes, para "task-proj-..." ou "kiosk-ant-..." não contarem.
-  { nome: 'chave da Anthropic', regex: /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{10,}/ },
-  { nome: 'token do GitHub', regex: /\bgh[pousr]_[A-Za-z0-9]{20,}/ },
-  { nome: 'token fino do GitHub', regex: /\bgithub_pat_[A-Za-z0-9_]{20,}/ },
-  { nome: 'JWT', regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}/ },
-  { nome: 'token de bot do Telegram', regex: /\b\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/ },
+  { nome: 'chave da Anthropic', regex: /sk-ant-[A-Za-z0-9_-]{40,}/ },
+  { nome: 'token do GitHub', regex: /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}/ },
+  { nome: 'token fino do GitHub', regex: /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}/ },
+  { nome: 'JWT', regex: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}/ },
+  { nome: 'token de bot do Telegram', regex: /(?<![A-Za-z0-9])\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/ },
   // O formato da ESTEIRA_APP_PRIVATE_KEY: o cabeçalho basta, o corpo vem nas linhas de baixo. Vale também o da PGP.
   { nome: 'chave privada (PEM)', regex: /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/ },
-  { nome: 'chave de acesso da AWS', regex: /\bAKIA[0-9A-Z]{16}/ },
-  { nome: 'chave da OpenRouter', regex: /(?<![A-Za-z0-9])sk-or-v1-[0-9a-f]{64}/ },
-  { nome: 'chave da OpenAI', regex: /(?<![A-Za-z0-9])sk-proj-[A-Za-z0-9_-]{20,}/ },
+  { nome: 'chave de acesso da AWS', regex: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}/ },
+  { nome: 'chave da OpenRouter', regex: /sk-or-v1-[0-9a-f]{64}/ },
+  { nome: 'chave da OpenAI', regex: /sk-proj-[A-Za-z0-9_-]{40,}/ },
   // A URL de um webhook é a própria credencial, como a ESTEIRA_WEBHOOK_URL (Slack: equipe/bot/token; Discord: id/token).
   { nome: 'URL de webhook do Slack', regex: /\bhooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/ },
   { nome: 'URL de webhook do Discord', regex: /\bdiscord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[A-Za-z0-9_-]+/ },
 ]);
 
-/** Nomes dos formatos de segredo achados no texto (lista vazia = nada achado). Nunca devolve o segredo. */
+/** Os escapes do JSON ("\n", "\t", "\uXXXX"...) viram o caractere; "\\" conta como um par só. */
+function decodificarEscapesJson(texto) {
+  const letras = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+  return texto.replace(/\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g,
+    (_, hex, letra) => (hex ? String.fromCharCode(parseInt(hex, 16)) : (letras[letra] ?? letra)));
+}
+
+/** Os %XX de uma URL viram o caractere, byte a byte (os formatos de segredo são ASCII). */
+function decodificarPorcento(texto) {
+  return texto.replace(/%([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+/**
+ * Nomes dos formatos de segredo achados no texto (lista vazia = nada achado). Nunca devolve o segredo. Confere o texto
+ * como veio e decodificado (escapes do JSON e %XX de URL): o SAIDA do Claude chega como JSON cru, em que a quebra de
+ * linha é "\n" e o "n" grudaria na chave do começo da linha; numa URL, o "%3D" faz o mesmo.
+ */
 export function acharSegredos(texto) {
-  const t = String(texto ?? '');
-  return PADROES_SEGREDO.filter((p) => p.regex.test(t)).map((p) => p.nome);
+  const cru = String(texto ?? '');
+  const json = decodificarEscapesJson(cru);
+  const formas = [...new Set([cru, json, decodificarPorcento(cru), decodificarPorcento(json)])];
+  return PADROES_SEGREDO.filter((p) => formas.some((forma) => p.regex.test(forma))).map((p) => p.nome);
 }
 
 /**
