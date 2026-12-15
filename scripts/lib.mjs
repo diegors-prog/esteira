@@ -28,7 +28,7 @@ export const LABELS = Object.freeze([
 export const LABEL_ALERTA = Object.freeze({
   nome: 'esteira:alerta',
   cor: '000000',
-  descricao: 'Alerta da esteira (ex.: push na main sem PR)',
+  descricao: 'Alerta da esteira (ex.: push na base sem PR)',
 });
 
 export const ESTADOS = Object.freeze(LABELS.filter((l) => l.estado).map((l) => l.nome));
@@ -775,28 +775,32 @@ export function acharSegredos(texto) {
 }
 
 /**
- * O que falta na main para a esteira acordar o Claude numa obra (lista vazia = pode).
- * regras = resposta de GET /repos/{o}/{r}/rules/branches/{branch} (lista de { type, parameters }).
- * Confere os PARÂMETROS que de fato impedem merge sem o dono, não só o tipo das regras: com 0 aprovações, ou
- * sem a revisão de Code Owners, o app do Claude poderia aprovar e mesclar um PR da esteira (o autor desses PRs
- * é o github-actions[bot], não o app).
+ * O que falta no ruleset da base (branches.base do config) para a esteira acordar o Claude numa obra (lista vazia =
+ * pode). regras = resposta de GET /repos/{o}/{r}/rules/branches/{base} (lista de { type, parameters }); checks =
+ * ci.checks do config, os checks que o ruleset precisa exigir (obrigatório: nenhum nome de check fica no código).
+ * Confere os PARÂMETROS que de fato impedem merge sem o dono, não só o tipo das regras. No B+, a App de envio só tem
+ * Contents e o autor dos PRs da esteira é o github-actions[bot], nunca o dono: sem pelo menos 1 aprovação, sem a
+ * revisão de Code Owners ou sem descartar a aprovação velha, um PR da esteira entraria na base sem o dono revisar o
+ * que foi mesclado.
  */
-export const REGRAS_EXIGIDAS_MAIN = Object.freeze(['pull_request', 'non_fast_forward']);
-export const CHECKS_EXIGIDOS_MAIN = Object.freeze(['testes', 'actionlint']);
+export const REGRAS_EXIGIDAS_BASE = Object.freeze(['pull_request', 'non_fast_forward']);
 
-export function regrasFaltandoNaMain(regras) {
+export function regrasFaltandoNaBase(regras, checks) {
+  if (!Array.isArray(checks) || !checks.length || !checks.every((nome) => typeof nome === 'string' && nome)) {
+    throw new Error('regrasFaltandoNaBase: checks precisa ser a lista ci.checks do config (pelo menos um nome)');
+  }
   const lista = Array.isArray(regras) ? regras.filter((r) => r && typeof r === 'object') : [];
-  const falta = REGRAS_EXIGIDAS_MAIN.filter((t) => !lista.some((r) => r.type === t));
+  const falta = REGRAS_EXIGIDAS_BASE.filter((t) => !lista.some((r) => r.type === t));
   const prs = lista.filter((r) => r.type === 'pull_request').map((r) => r.parameters ?? {});
   if (prs.length) {
     if (!prs.some((p) => Number(p.required_approving_review_count) >= 1)) falta.push('pelo menos 1 aprovação no PR');
     if (!prs.some((p) => p.require_code_owner_review === true)) falta.push('revisão de Code Owners');
     if (!prs.some((p) => p.dismiss_stale_reviews_on_push === true)) falta.push('descartar aprovação velha a cada push');
   }
-  const checks = new Set(lista
+  const exigidos = new Set(lista
     .filter((r) => r.type === 'required_status_checks')
     .flatMap((r) => (Array.isArray(r.parameters?.required_status_checks) ? r.parameters.required_status_checks : []))
     .map((c) => c?.context));
-  for (const nome of CHECKS_EXIGIDOS_MAIN) if (!checks.has(nome)) falta.push(`check obrigatório ${nome}`);
+  for (const nome of new Set(checks)) if (!exigidos.has(nome)) falta.push(`check obrigatório ${nome}`);
   return falta;
 }

@@ -15,12 +15,12 @@
 // repositório público esconde a saída do Claude; a pausa da issue aponta para esse resumo. Nunca a saída do git.
 //
 // Segurança, sem promessa falsa: ganchos rodam FORA do isolamento dos comandos do Claude (o bubblewrap vale só
-// para o Bash dele). Esta cópia em $RUNNER_TEMP fica escondida desses comandos pelo Read(//home/runner/work/_temp/**)
-// do .claude/settings.json (negação do settings.json vira regra do sistema dentro do isolamento). Já o .git que este
-// gancho lê é gravável pelo código dos testes que o Claude roda no implementar e no corrigir-ci (é o que deixa o
-// Claude commitar): por isso todo git daqui é blindado (gitBlindado: pasta do repositório fixa, sem fsmonitor, sem
-// hooks, sem descer em submódulo). A defesa contra uma obra maliciosa é a conferência de caminhos no job sem
-// Claude, o CODEOWNERS e a sua revisão (README, Segurança).
+// para o Bash dele). Esta cópia em $RUNNER_TEMP fica escondida desses comandos pela negação de leitura do
+// $RUNNER_TEMP no JSON do --settings (negacoesDeDisco, em montar-args.mjs: negação do settings vira regra do sistema
+// dentro do isolamento). Já o .git que este gancho lê é gravável pelo código dos testes que o Claude roda no
+// implementar e no corrigir-ci (é o que deixa o Claude commitar): por isso todo git daqui é blindado (gitBlindado:
+// pasta do repositório fixa, sem fsmonitor, sem hooks, sem descer em submódulo). A defesa contra uma obra maliciosa é
+// a conferência de caminhos no job sem Claude (caminhos.mjs), o CODEOWNERS e a revisão de quem aprova o PR.
 //
 // Ambiente: ESTEIRA_OBRA_BRANCH (branch da obra; sem ela não faz nada), ESTEIRA_OBRA_BASE (a base do config,
 // obrigatória nas obras: sem ela, nada é enviado), CLAUDE_PROJECT_DIR ou GITHUB_WORKSPACE (raiz do repositório),

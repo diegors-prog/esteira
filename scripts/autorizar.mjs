@@ -9,11 +9,12 @@
 // inválida: a lista de erros vai para o resumo da execução, os primeiros viram anotação ::error:: e o passo falha sem
 // gravar nenhuma saída, então o Claude não acorda e nenhum aviso sai.
 // Obras (implementar, ajustar, corrigir-ci): antes de dizer "rodar", confere que a base do config tem ruleset com PR
-// obrigatório e sem force push. Sem isso o CLI FALHA (fail-closed, erro visível no Actions).
+// obrigatório, os checks de ci.checks e sem force push. Sem isso o CLI FALHA (fail-closed, erro visível no Actions).
 
 import { execFileSync } from 'node:child_process';
 import { ErroDeConfig, lerConfigDoArquivo, resumoDosErros, validarConfig } from './config.mjs';
 import {
+  REGEX_BASE,
   anexarResumo,
   caminhoRepo,
   comandoAnotacao,
@@ -31,7 +32,7 @@ import {
   nomesLabels,
   paginar,
   pode,
-  regrasFaltandoNaMain,
+  regrasFaltandoNaBase,
   repo,
   rodarCli,
   ultimaPausa,
@@ -367,15 +368,22 @@ export function erroDaCredencial(estado) {
 // CLI
 // ---------------------------------------------------------------------------
 
-/** Fail-closed: obra só acorda o Claude com a main protegida por ruleset (PR com 1 aprovação de code owner,
- * aprovação velha descartada, checks testes/actionlint, sem force push). Ver regrasFaltandoNaMain. */
-async function exigirMainProtegida(branch) {
-  const caminho = branch.split('/').map(encodeURIComponent).join('/');
-  const regras = await gh('GET', `${caminhoRepo()}/rules/branches/${caminho}`);
-  const faltando = regrasFaltandoNaMain(regras);
+/**
+ * Fail-closed: obra só acorda o Claude com a base do config (branches.base) protegida por ruleset: PR com 1 aprovação
+ * de code owner, aprovação velha descartada, os checks de ci.checks e sem force push (regrasFaltandoNaBase). O que
+ * falta vai na mensagem de erro. opcoes vai para o gh (os testes passam um fetch falso).
+ */
+export async function exigirBaseProtegida(base, checks, opcoes = {}) {
+  if (typeof base !== 'string' || !REGEX_BASE.test(base)) {
+    throw new Error('exigirBaseProtegida: base inválida (precisa ser o branches.base do config)');
+  }
+  const caminho = base.split('/').map(encodeURIComponent).join('/');
+  const regras = await gh('GET', `${caminhoRepo()}/rules/branches/${caminho}`, undefined, opcoes);
+  const faltando = regrasFaltandoNaBase(regras, checks);
   if (faltando.length) {
-    throw new Error(`a ${branch} não está protegida por ruleset (falta: ${faltando.join(', ')}). `
-      + 'A esteira não acorda o Claude com escrita sem isso. Veja o README, Configuração, passo 4.');
+    throw new Error(`a base ${base} não está protegida por ruleset (falta: ${faltando.join(', ')}). `
+      + 'A esteira não acorda o Claude com escrita sem isso: a base precisa de PR obrigatório com 1 aprovação de code '
+      + 'owner, aprovação velha descartada a cada push, os checks de ci.checks do config e bloqueio de force push.');
   }
 }
 
@@ -491,7 +499,7 @@ async function main() {
     if (credencial) erros.push(credencial);
     if (erros.length) throw new Error(erros.join(' · '));
   }
-  if (resultado.rodar && MODOS_OBRA.includes(modo)) await exigirMainProtegida(config.branches.base);
+  if (resultado.rodar && MODOS_OBRA.includes(modo)) await exigirBaseProtegida(config.branches.base, config.ci.checks);
 
   console.log(linhaDaDecisao(modo, resultado));
   escreverSaida('rodar', resultado.rodar ? 'true' : 'false');

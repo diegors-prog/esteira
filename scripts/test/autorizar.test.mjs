@@ -12,6 +12,7 @@ import {
   decidir,
   erroDaCredencial,
   errosDoContrato,
+  exigirBaseProtegida,
   filtroInicial,
   linhaDaDecisao,
   linhaPara,
@@ -408,6 +409,84 @@ describe('credencial do Claude', () => {
     assert.match(erroDaCredencial('falta'), /falta o segredo CLAUDE_CODE_OAUTH_TOKEN/);
     assert.match(erroDaCredencial(undefined), /falta o segredo/);
     assert.match(erroDaCredencial('OK'), /falta o segredo/);
+  });
+});
+
+describe('exigirBaseProtegida (o ruleset da base, antes de uma obra)', () => {
+  // A API de mentira devolve as regras e guarda as URLs pedidas (o começo da URL depende do GITHUB_API_URL).
+  function apiDeRegras(regras, urls) {
+    return async (url) => {
+      urls.push(url);
+      return { ok: true, status: 200, text: async () => JSON.stringify(regras) };
+    };
+  }
+  async function comRepositorio(fazer) {
+    const anterior = process.env.GITHUB_REPOSITORY;
+    process.env.GITHUB_REPOSITORY = REPOSITORIO;
+    try {
+      return await fazer();
+    } finally {
+      if (anterior === undefined) delete process.env.GITHUB_REPOSITORY;
+      else process.env.GITHUB_REPOSITORY = anterior;
+    }
+  }
+  const comChecks = (nomes) => ({ type: 'required_status_checks', parameters: {
+    required_status_checks: nomes.map((context) => ({ context, integration_id: 15368 })) } });
+  const PROTEGIDA = [
+    { type: 'non_fast_forward' },
+    { type: 'pull_request', parameters: { required_approving_review_count: 1, require_code_owner_review: true,
+      dismiss_stale_reviews_on_push: true } },
+    comChecks(CONFIG.ci.checks),
+  ];
+  const opcoes = (regras, urls) => ({ fetch: apiDeRegras(regras, urls), token: 'teste' });
+  const exigir = (base, regras, urls = []) => comRepositorio(
+    () => exigirBaseProtegida(base, CONFIG.ci.checks, opcoes(regras, urls)),
+  );
+
+  it('base protegida, com os checks de ci.checks: passa, e a API é perguntada pela base do config', async () => {
+    const urls = [];
+    await exigir(CONFIG.branches.base, PROTEGIDA, urls);
+    await exigir('release/1.0', PROTEGIDA, urls);
+    assert.equal(urls.length, 2);
+    assert.ok(urls[0].endsWith('/repos/pessoa-a/app-exemplo/rules/branches/trunk'), urls[0]);
+    assert.ok(urls[1].endsWith('/repos/pessoa-a/app-exemplo/rules/branches/release/1.0'), urls[1]);
+  });
+
+  it('falta no ruleset: lança com a base e o que falta, sem apontar para uma documentação que não existe', async () => {
+    const semPin = PROTEGIDA.map((r) => (r.type === 'required_status_checks' ? comChecks(['unidade', 'lint']) : r));
+    await assert.rejects(exigir('trunk', semPin), (erro) => {
+      assert.equal(erro.message, 'a base trunk não está protegida por ruleset (falta: check obrigatório esteira-pin). '
+        + 'A esteira não acorda o Claude com escrita sem isso: a base precisa de PR obrigatório com 1 aprovação de code '
+        + 'owner, aprovação velha descartada a cada push, os checks de ci.checks do config e bloqueio de force push.');
+      assert.doesNotMatch(erro.message, /README|passo 4|\bmain\b/);
+      return true;
+    });
+    await assert.rejects(exigir('trunk', []),
+      /\(falta: pull_request, non_fast_forward, check obrigatório unidade, check obrigatório lint, check obrigatório esteira-pin\)\./);
+    // Os checks de outro repositório não servem: valem os do config.
+    await assert.rejects(exigir('trunk', [...PROTEGIDA.slice(0, 2), comChecks(['testes', 'actionlint'])]),
+      /\(falta: check obrigatório unidade, check obrigatório lint, check obrigatório esteira-pin\)\./);
+  });
+
+  it('base fora da regra de branches.base: lança antes de chamar a API', async () => {
+    for (const base of ['', 'a b', '-x', 'a..b', 'x\ny', undefined, null, 7]) {
+      const urls = [];
+      await assert.rejects(exigir(base, PROTEGIDA, urls),
+        /^Error: exigirBaseProtegida: base inválida \(precisa ser o branches\.base do config\)$/, String(base));
+      assert.deepEqual(urls, [], String(base));
+    }
+  });
+
+  it('sem a lista ci.checks, lança: nenhum check vem fixo do código', async () => {
+    for (const checks of [undefined, null, []]) {
+      await assert.rejects(comRepositorio(() => exigirBaseProtegida('trunk', checks, opcoes(PROTEGIDA, []))),
+        /checks precisa ser a lista ci\.checks do config/, String(checks));
+    }
+  });
+
+  it('o portão pergunta pela base e pelos checks do config (o main não roda aqui com a API de verdade)', () => {
+    const chamadas = [...readFileSync(SCRIPT, 'utf8').matchAll(/(?<!function )\bexigirBaseProtegida\(([^)]*)\)/g)].map((m) => m[1]);
+    assert.deepEqual(chamadas, ['config.branches.base, config.ci.checks']);
   });
 });
 

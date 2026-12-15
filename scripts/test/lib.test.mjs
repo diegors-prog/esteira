@@ -13,6 +13,7 @@ import {
   REGEX_BRANCH_ESTEIRA,
   REGEX_CHAVE_ORIGEM,
   REGEX_REPO,
+  REGRAS_EXIGIDAS_BASE,
   acharSegredos,
   anexarResumo,
   arquivosProibidos,
@@ -42,7 +43,7 @@ import {
   origemDoComentario,
   planoTrocaEstado,
   pode,
-  regrasFaltandoNaMain,
+  regrasFaltandoNaBase,
   repo,
   rodarCli,
   separarProposta,
@@ -377,39 +378,63 @@ describe('acharSegredos', () => {
   });
 });
 
-describe('regrasFaltandoNaMain', () => {
-  // Resposta real de GET /rules/branches/main de um repositório de teste em 12/12/2026 (ruleset final).
+describe('regrasFaltandoNaBase', () => {
+  // A forma da resposta real de GET /rules/branches/<base> de um repositório de teste em 12/12/2026 (ruleset final),
+  // com os checks de ci.checks do config de exemplo no lugar dos daquele repositório.
+  const CHECKS = CONFIG.ci.checks;
+  const comChecks = (nomes) => ({ type: 'required_status_checks', parameters: { strict_required_status_checks_policy: false,
+    required_status_checks: nomes.map((context) => ({ context, integration_id: 15368 })) } });
   const COMPLETO = [
     { type: 'deletion' },
     { type: 'non_fast_forward' },
     { type: 'pull_request', parameters: { required_approving_review_count: 1, require_code_owner_review: true,
       dismiss_stale_reviews_on_push: true, require_last_push_approval: false } },
-    { type: 'required_status_checks', parameters: { strict_required_status_checks_policy: false,
-      required_status_checks: [{ context: 'actionlint', integration_id: 15368 }, { context: 'testes', integration_id: 15368 }] } },
+    comChecks(CHECKS),
   ];
   const trocar = (tipo, parametros) => COMPLETO.map((r) => (r.type === tipo ? { ...r, parameters: { ...r.parameters, ...parametros } } : r));
+  const soComChecks = (nomes) => COMPLETO.map((r) => (r.type === 'required_status_checks' ? comChecks(nomes) : r));
+  const FALTA_DOS_CHECKS = ['check obrigatório unidade', 'check obrigatório lint', 'check obrigatório esteira-pin'];
 
-  it('o ruleset final passa', () => {
-    assert.deepEqual(regrasFaltandoNaMain(COMPLETO), []);
+  it('o ruleset final, com os checks de ci.checks, passa', () => {
+    assert.deepEqual(CHECKS, ['unidade', 'lint', 'esteira-pin']);
+    assert.deepEqual(regrasFaltandoNaBase(COMPLETO, CHECKS), []);
   });
   it('sem PR obrigatório ou sem bloqueio de force push, não passa', () => {
-    assert.deepEqual(regrasFaltandoNaMain(COMPLETO.filter((r) => r.type !== 'non_fast_forward')), ['non_fast_forward']);
-    assert.ok(regrasFaltandoNaMain(COMPLETO.filter((r) => r.type !== 'pull_request')).includes('pull_request'));
+    assert.deepEqual(regrasFaltandoNaBase(COMPLETO.filter((r) => r.type !== 'non_fast_forward'), CHECKS), ['non_fast_forward']);
+    assert.deepEqual(regrasFaltandoNaBase(COMPLETO.filter((r) => r.type !== 'pull_request'), CHECKS), ['pull_request']);
   });
   it('0 aprovações, sem Code Owners ou sem descartar aprovação velha, não passa', () => {
-    assert.deepEqual(regrasFaltandoNaMain(trocar('pull_request', { required_approving_review_count: 0 })), ['pelo menos 1 aprovação no PR']);
-    assert.deepEqual(regrasFaltandoNaMain(trocar('pull_request', { require_code_owner_review: false })), ['revisão de Code Owners']);
-    assert.deepEqual(regrasFaltandoNaMain(trocar('pull_request', { dismiss_stale_reviews_on_push: false })), ['descartar aprovação velha a cada push']);
+    assert.deepEqual(regrasFaltandoNaBase(trocar('pull_request', { required_approving_review_count: 0 }), CHECKS), ['pelo menos 1 aprovação no PR']);
+    assert.deepEqual(regrasFaltandoNaBase(trocar('pull_request', { require_code_owner_review: false }), CHECKS), ['revisão de Code Owners']);
+    assert.deepEqual(regrasFaltandoNaBase(trocar('pull_request', { dismiss_stale_reviews_on_push: false }), CHECKS), ['descartar aprovação velha a cada push']);
   });
-  it('sem os checks testes e actionlint, não passa', () => {
-    assert.deepEqual(regrasFaltandoNaMain(COMPLETO.filter((r) => r.type !== 'required_status_checks')),
-      ['check obrigatório testes', 'check obrigatório actionlint']);
-    assert.deepEqual(regrasFaltandoNaMain(trocar('required_status_checks', { required_status_checks: [{ context: 'testes' }] })),
-      ['check obrigatório actionlint']);
+  it('os checks vêm do parâmetro: cada nome de ci.checks que o ruleset não exige é uma falta, na ordem do config', () => {
+    assert.deepEqual(regrasFaltandoNaBase(COMPLETO.filter((r) => r.type !== 'required_status_checks'), CHECKS), FALTA_DOS_CHECKS);
+    // Os checks de outro repositório (outros nomes) não servem para este config.
+    assert.deepEqual(regrasFaltandoNaBase(soComChecks(['testes', 'actionlint']), CHECKS), FALTA_DOS_CHECKS);
+    assert.deepEqual(regrasFaltandoNaBase(soComChecks(['unidade', 'lint']), CHECKS), ['check obrigatório esteira-pin']);
+    // Um check a mais no config também é exigido; um a mais no ruleset não atrapalha.
+    assert.deepEqual(regrasFaltandoNaBase(COMPLETO, [...CHECKS, 'e2e']), ['check obrigatório e2e']);
+    assert.deepEqual(regrasFaltandoNaBase(soComChecks([...CHECKS, 'outro']), CHECKS), []);
+    assert.deepEqual(regrasFaltandoNaBase(COMPLETO, ['e2e', 'e2e']), ['check obrigatório e2e']);
+  });
+  it('sem a lista ci.checks (com pelo menos um nome), lança: nenhum check fica fixo no código', () => {
+    for (const checks of [undefined, null, [], 'unidade', {}, [''], [null], [1], ['unidade', '']]) {
+      assert.throws(() => regrasFaltandoNaBase(COMPLETO, checks),
+        /^Error: regrasFaltandoNaBase: checks precisa ser a lista ci\.checks do config \(pelo menos um nome\)$/,
+        String(checks));
+    }
   });
   it('resposta vazia ou estranha falha fechado', () => {
-    assert.ok(regrasFaltandoNaMain(null).length >= 4);
-    assert.ok(regrasFaltandoNaMain([null, 'x', { type: 'pull_request' }]).includes('pelo menos 1 aprovação no PR'));
+    assert.deepEqual(regrasFaltandoNaBase(null, CHECKS), ['pull_request', 'non_fast_forward', ...FALTA_DOS_CHECKS]);
+    assert.ok(regrasFaltandoNaBase([null, 'x', { type: 'pull_request' }], CHECKS).includes('pelo menos 1 aprovação no PR'));
+  });
+  it('as regras exigidas são as de sempre, e a versão com os checks fixos saiu do lib', () => {
+    assert.deepEqual([...REGRAS_EXIGIDAS_BASE], ['pull_request', 'non_fast_forward']);
+    assert.ok(Object.isFrozen(REGRAS_EXIGIDAS_BASE));
+    for (const nome of ['CHECKS_EXIGIDOS_MAIN', 'REGRAS_EXIGIDAS_MAIN', 'regrasFaltandoNaMain']) {
+      assert.equal(Object.hasOwn(lib, nome), false, `lib.mjs ainda exporta ${nome}`);
+    }
   });
 });
 
