@@ -804,16 +804,17 @@ export function arquivosProibidos(arquivos, extras) {
 
 /** Formatos de segredo que nunca podem sair num comentário, PR ou aviso. */
 export const PADROES_SEGREDO = Object.freeze([
-  { nome: 'chave da Anthropic', regex: /sk-ant-[A-Za-z0-9_-]{10,}/ },
+  // Os sk-...: sem letra nem número grudado antes, para "task-proj-..." ou "kiosk-ant-..." não contarem.
+  { nome: 'chave da Anthropic', regex: /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{10,}/ },
   { nome: 'token do GitHub', regex: /\bgh[pousr]_[A-Za-z0-9]{20,}/ },
   { nome: 'token fino do GitHub', regex: /\bgithub_pat_[A-Za-z0-9_]{20,}/ },
   { nome: 'JWT', regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}/ },
   { nome: 'token de bot do Telegram', regex: /\b\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/ },
-  // O formato da ESTEIRA_APP_PRIVATE_KEY: o cabeçalho basta, o corpo vem nas linhas de baixo.
-  { nome: 'chave privada (PEM)', regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+  // O formato da ESTEIRA_APP_PRIVATE_KEY: o cabeçalho basta, o corpo vem nas linhas de baixo. Vale também o da PGP.
+  { nome: 'chave privada (PEM)', regex: /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/ },
   { nome: 'chave de acesso da AWS', regex: /\bAKIA[0-9A-Z]{16}/ },
-  { nome: 'chave da OpenRouter', regex: /sk-or-v1-[0-9a-f]{64}/ },
-  { nome: 'chave da OpenAI', regex: /sk-proj-[A-Za-z0-9_-]{20,}/ },
+  { nome: 'chave da OpenRouter', regex: /(?<![A-Za-z0-9])sk-or-v1-[0-9a-f]{64}/ },
+  { nome: 'chave da OpenAI', regex: /(?<![A-Za-z0-9])sk-proj-[A-Za-z0-9_-]{20,}/ },
   // A URL de um webhook é a própria credencial, como a ESTEIRA_WEBHOOK_URL (Slack: equipe/bot/token; Discord: id/token).
   { nome: 'URL de webhook do Slack', regex: /\bhooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/ },
   { nome: 'URL de webhook do Discord', regex: /\bdiscord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[A-Za-z0-9_-]+/ },

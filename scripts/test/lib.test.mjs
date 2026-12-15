@@ -386,9 +386,12 @@ describe('acharSegredos', () => {
       ['chave privada (PEM)', `${cinco}BEGIN RSA PRIVATE KEY${cinco}\\nMIIE`],
       ['chave privada (PEM)', `${cinco}BEGIN PRIVATE KEY${cinco}`],
       ['chave privada (PEM)', `${cinco}BEGIN OPENSSH PRIVATE KEY${cinco}`],
+      ['chave privada (PEM)', `${cinco}BEGIN PGP PRIVATE KEY BLOCK${cinco}`],
       ['chave de acesso da AWS', `AK${'IA'}${repetir('Q7', 8)}`],
       ['chave da OpenRouter', `sk-${'or'}-v1-${repetir('0f', 32)}`],
       ['chave da OpenAI', `sk-${'proj'}-${repetir('Ab9_-', 8)}`],
+      ['chave da OpenAI', `OPENAI_API_KEY=sk-${'proj'}-${repetir('Ab9_-', 8)}`],
+      ['chave da Anthropic', `"sk-${'ant'}-api03-${repetir('y', 30)}"`],
       ['URL de webhook do Slack', `https://hooks.${'slack'}.com/services/T${repetir('0', 8)}/B${repetir('1', 8)}/${repetir('x', 24)}`],
       ['URL de webhook do Discord', `https://${'discord'}.com/api/webhooks/${repetir('1', 18)}/${repetir('t', 68)}`],
       ['URL de webhook do Discord', `https://${'discord'}app.com/api/v10/webhooks/${repetir('2', 18)}/${repetir('T', 68)}`],
@@ -411,6 +414,10 @@ describe('acharSegredos', () => {
       `sk-or-v1-${repetir('0f', 31)}, sk-or-v1-${repetir('AB', 32)}, sk-proj-${repetir('a', 19)} e o sk-proj-nome`,
       'O webhook do Slack fica em hooks.slack.com/services/... (https://hooks.slack.com/services/ e api.slack.com/apps).',
       'No Discord: discord.com/api/webhooks/{id}/{token}, discord.com/channels/123/456 e https://discord.com/api/webhooks/.',
+      // Palavra que termina em "sk" grudada no prefixo não é chave: o PO pode citar uma pasta assim.
+      `task-proj-${repetir('relatorio-mensal-', 2)}, flask-proj-${repetir('t', 25)} e kiosk-ant-${repetir('z', 12)}`,
+      `desk-or-v1-${repetir('0f', 32)}`,
+      `${cinco}BEGIN PGP PUBLIC KEY BLOCK${cinco}`,
     ];
     for (const texto of textos) assert.deepEqual(acharSegredos(texto), [], texto);
   });
