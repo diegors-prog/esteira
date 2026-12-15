@@ -1,8 +1,14 @@
 // Invariantes do repositório do núcleo: actions fixadas, permissões declaradas, nada de `uses: ./` fora da CI,
-// nenhum ${{ dentro de run:, e os arquivos de base (VERSAO, CODEOWNERS, LICENSE, .gitattributes).
+// nenhum ${{ dentro de run:, os arquivos de base (VERSAO, CODEOWNERS, LICENSE, .gitattributes) e todo script
+// importável.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { acoes, chaveDoJob, corposRun, existe, jobs, ler, passos, usos, valorNoPasso, workflows } from './yaml-texto.mjs';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  RAIZ, acoes, chaveDoJob, corposRun, existe, jobs, ler, passos, usos, valorNoPasso, workflows,
+} from './yaml-texto.mjs';
 
 const ARQUIVOS_YAML = [...workflows(), ...acoes()];
 
@@ -185,5 +191,23 @@ describe('arquivos de base', () => {
       `- 'specifying action "\\$/acoes/[a-z-]+" in invalid format'`,
       `- 'property "workflow_sha" is not defined in object type \\{check_run_id: number; container:'`,
     ]);
+  });
+});
+
+describe('scripts do núcleo', () => {
+  // Um export renomeado só quebra quando o módulo carrega, e os scripts das obras ainda não rodam em workflow.
+  it('todo scripts/*.mjs importa sem erro e sem rodar a função principal', async () => {
+    const nomes = readdirSync(join(RAIZ, 'scripts')).filter((nome) => nome.endsWith('.mjs')).sort();
+    assert.ok(nomes.includes('lib.mjs') && nomes.length >= 10, `scripts achados: ${nomes.join(', ')}`);
+    const codigoAntes = process.exitCode;
+    for (const nome of nomes) {
+      try {
+        await import(pathToFileURL(join(RAIZ, 'scripts', nome)).href);
+      } catch (erro) {
+        assert.fail(`scripts/${nome} não importa: ${erro?.message ?? erro}`);
+      }
+    }
+    await new Promise((resolver) => setImmediate(resolver));
+    assert.equal(process.exitCode, codigoAntes, 'algum script rodou a função principal só por ser importado');
   });
 });

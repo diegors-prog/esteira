@@ -41,10 +41,23 @@ export const PROPOSTA_INICIO = '<!-- esteira:proposta:inicio -->';
 export const PROPOSTA_FIM = '<!-- esteira:proposta:fim -->';
 export const MARCADOR_LADINO = '<!-- esteira:origem=ladino -->';
 
+/**
+ * Chave do marcador de origem `<!-- esteira:origem=<chave> -->`, que um adaptador (de chat, de e-mail...) põe no
+ * comentário que escreve por uma pessoa. O rótulo de cada chave vem de aviso.origens do config.
+ */
+export const REGEX_CHAVE_ORIGEM = /^[a-z0-9-]{1,30}$/;
+
 export const LINHA_MAIN = '\u{1F6E0} Esteira · main';
 
 /** Único autor dos comentários da esteira: os scripts comentam com o GITHUB_TOKEN. */
 export const AUTOR_ESTEIRA = 'github-actions[bot]';
+
+/**
+ * Branches das obras: esteira/<n>-<slug>, com -tN no fim quando a branch anterior da issue já existe. O prefixo é
+ * fixo (não vem do config) e separa as branches da esteira das do dono do repositório.
+ */
+export const PREFIXO_BRANCH = 'esteira/';
+export const REGEX_BRANCH_ESTEIRA = /^esteira\/([1-9][0-9]{0,9})-[a-z0-9]+(-[a-z0-9]+)*$/;
 
 /**
  * Caminhos que nenhuma obra pode tocar (a esteira, a config do Claude, as regras e o que roda na CI).
@@ -60,6 +73,31 @@ export const CAMINHOS_PROTEGIDOS = Object.freeze([
   '.mcp.json',
 ]);
 
+/**
+ * Protegidos fixos na raiz, conferidos por ehProtegido junto com os extras do config (caminhos.protegidos): a
+ * esteira, o que os workflows e o git executam, a config do Claude e quem revisa (o GitHub lê o CODEOWNERS também
+ * na raiz e em docs/). Terminado em "/" = a pasta inteira, e também um arquivo ou link com o nome dela.
+ */
+export const PROTEGIDOS_RAIZ = Object.freeze([
+  '.github/',
+  '.esteira/',
+  '.husky/',
+  '.gitignore',
+  '.gitattributes',
+  '.gitmodules',
+  '.mcp.json',
+  '.claude.json',
+  '.ripgreprc',
+  'CODEOWNERS',
+  'docs/CODEOWNERS',
+]);
+
+/**
+ * Protegidos em qualquer pasta, inclusive na raiz: um CLAUDE.md aninhado vira instrução na rodada seguinte e
+ * perpetuaria uma injeção, e uma pasta .claude aninhada traz skills e agentes de projeto.
+ */
+export const PROTEGIDOS_EM_QUALQUER_PASTA = Object.freeze(['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.claude/']);
+
 // ---------------------------------------------------------------------------
 // Execução direta (CLI fino)
 // ---------------------------------------------------------------------------
@@ -71,11 +109,13 @@ export function ehExecucaoDireta(urlDoModulo) {
   return urlDoModulo === pathToFileURL(script).href;
 }
 
-/** Roda o main de um CLI; erro vira ::error:: e código de saída 1 (nunca engole). */
-export function rodarCli(main) {
-  main().catch((erro) => {
-    const mensagem = String(erro?.message ?? erro).replace(/\r?\n/g, ' ');
-    console.error(`::error::${mensagem}`);
+/**
+ * Roda a função principal de um CLI; erro vira anotação ::error:: (escapada por comandoAnotacao) e código de saída 1
+ * (nunca engole). Devolve a promessa, para quem precisa esperar o fim.
+ */
+export function rodarCli(principal) {
+  return principal().catch((erro) => {
+    console.error(comandoAnotacao('error', String(erro?.message ?? erro)));
     process.exitCode = 1;
   });
 }
@@ -181,9 +221,12 @@ export function urlApi() {
   return (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
 }
 
+/** dono/repo, como no GITHUB_REPOSITORY. Uma regra só: a de repo() e a da 1ª linha dos avisos. */
+export const REGEX_REPO = /^[\w.-]+\/[\w.-]+$/;
+
 export function repo() {
   const nome = process.env.GITHUB_REPOSITORY;
-  if (!nome || !/^[\w.-]+\/[\w.-]+$/.test(nome)) throw new Error('GITHUB_REPOSITORY ausente ou inválido');
+  if (!nome || !REGEX_REPO.test(nome)) throw new Error('GITHUB_REPOSITORY ausente ou inválido');
   return nome;
 }
 
@@ -257,6 +300,18 @@ export function escreverSaida(nome, valor) {
   let delimitador = `ESTEIRA_${randomUUID()}`;
   while (texto.includes(delimitador)) delimitador = `ESTEIRA_${randomUUID()}`;
   appendFileSync(arquivo, `${nome}<<${delimitador}\n${texto}\n${delimitador}\n`, 'utf8');
+}
+
+/**
+ * Acrescenta markdown ao resumo da execução (GITHUB_STEP_SUMMARY, aba Summary do run). Ali o texto não passa pelo
+ * log nem vira comando do Actions. Sem a variável (fora do Actions) ou sem texto, não grava. Devolve se gravou.
+ */
+export function anexarResumo(markdown, env = process.env) {
+  const arquivo = env.GITHUB_STEP_SUMMARY;
+  const texto = String(markdown ?? '');
+  if (!arquivo || !texto) return false;
+  appendFileSync(arquivo, texto.endsWith('\n') ? texto : `${texto}\n`, 'utf8');
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -425,6 +480,17 @@ export function lerMarcadorBot(corpo) {
   return campos;
 }
 
+const REGEX_MARCADOR_ORIGEM = /<!-- esteira:origem=([a-z0-9-]{1,30}) -->/;
+
+/**
+ * Chave do 1º marcador de origem do comentário (`<!-- esteira:origem=<chave> -->`, em qualquer linha), ou null.
+ * Só a grafia exata: espaço a mais, maiúscula ou chave fora de REGEX_CHAVE_ORIGEM não contam. Quem usa o rótulo o
+ * procura com Object.hasOwn(config.aviso.origens, chave) ("constructor" também é uma chave válida).
+ */
+export function origemDoComentario(corpo) {
+  return REGEX_MARCADOR_ORIGEM.exec(String(corpo ?? ''))?.[1] ?? null;
+}
+
 export function ehBot(usuario) {
   return usuario?.type === 'Bot';
 }
@@ -544,6 +610,21 @@ export function extrairPartes(corpo) {
 }
 
 // ---------------------------------------------------------------------------
+// Branches das obras
+// ---------------------------------------------------------------------------
+
+/** Número da issue de uma branch da esteira (esteira/12-x-t2 → 12), ou null quando a branch não é da esteira. */
+export function numeroDaBranch(branch) {
+  if (typeof branch !== 'string') return null;
+  const m = REGEX_BRANCH_ESTEIRA.exec(branch);
+  return m ? Number(m[1]) : null;
+}
+
+export function ehBranchDaEsteira(branch) {
+  return numeroDaBranch(branch) !== null;
+}
+
+// ---------------------------------------------------------------------------
 // Consultas compostas
 // ---------------------------------------------------------------------------
 
@@ -565,6 +646,119 @@ export async function linhaDoPR(numeroPR, opcoes = {}) {
 // ---------------------------------------------------------------------------
 // Guardas de publicação e de caminhos
 // ---------------------------------------------------------------------------
+
+// Padrão de caminho do config (editáveis e protegidos extras) contra um caminho relativo à raiz:
+// - ancorado na raiz: "package.json" é só o da raiz; para qualquer pasta, "**/package.json";
+// - "*" é qualquer trecho sem "/", inclusive com ponto no começo ("*.json" casa ".mcp.json");
+// - "**" como pasta inteira vale zero ou mais pastas ("**/x.md", "a/**/b"); no fim, vale tudo o que está dentro
+//   ("lib/**" casa "lib/a/b.js", mas não "lib");
+// - terminado em "/", o mesmo que terminado em "/**";
+// - o resto é literal: nenhuma RegExp é montada com o texto do config.
+// ignorarCaixa compara sem diferenciar maiúsculas (é assim que os protegidos são conferidos).
+export function casaGlob(padrao, caminho, { ignorarCaixa = false } = {}) {
+  if (typeof padrao !== 'string' || !padrao || typeof caminho !== 'string') return false;
+  const comparavel = (texto) => (ignorarCaixa ? texto.toLowerCase() : texto);
+  const partesDoPadrao = comparavel(padrao.endsWith('/') ? `${padrao}**` : padrao).split('/');
+  return casaPartes(partesDoPadrao, comparavel(caminho).split('/'));
+}
+
+/** Partes do padrão contra as partes do caminho, por programação dinâmica (vários "**" não explodem). */
+function casaPartes(padrao, caminho) {
+  const n = padrao.length;
+  const m = caminho.length;
+  // depois[j]: padrao[i + 1..] casa caminho[j..]; agora[j]: padrao[i..] casa caminho[j..].
+  let depois = Array.from({ length: m + 1 }, (_, j) => j === m);
+  for (let i = n - 1; i >= 0; i--) {
+    const agora = new Array(m + 1).fill(false);
+    for (let j = m; j >= 0; j--) {
+      if (padrao[i] !== '**') agora[j] = j < m && casaParte(padrao[i], caminho[j]) && depois[j + 1];
+      else if (i === n - 1) agora[j] = j < m;
+      else agora[j] = depois[j] || (j < m && agora[j + 1]);
+    }
+    depois = agora;
+  }
+  return depois[0];
+}
+
+/** Uma parte do padrão (sem "/"), em que só "*" é curinga, contra um nome. */
+function casaParte(padrao, nome) {
+  let p = 0;
+  let n = 0;
+  let estrela = -1;
+  let retomada = 0;
+  while (n < nome.length) {
+    if (padrao[p] === '*') {
+      estrela = p;
+      p += 1;
+      retomada = n;
+    } else if (p < padrao.length && padrao[p] === nome[n]) {
+      p += 1;
+      n += 1;
+    } else if (estrela >= 0) {
+      p = estrela + 1;
+      retomada += 1;
+      n = retomada;
+    } else {
+      return false;
+    }
+  }
+  while (padrao[p] === '*') p += 1;
+  return p === padrao.length;
+}
+
+/** Caminho que o git não lista assim, ou que outra ferramenta leria diferente: na dúvida, é protegido. */
+function caminhoEstranho(caminho) {
+  return caminho === ''
+    || caminho.startsWith('/')
+    || caminho.startsWith('"')
+    || caminho.includes('\0')
+    || caminho.split('/').some((parte) => parte === '' || parte === '.' || parte === '..');
+}
+
+/**
+ * O caminho (relativo à raiz, como o git lista) é protegido? Confere PROTEGIDOS_RAIZ, PROTEGIDOS_EM_QUALQUER_PASTA
+ * e os extras do config (caminhos.protegidos; obrigatório, mesmo vazio), sem diferenciar maiúsculas: num disco que
+ * não diferencia, "Claude.md" é lido como CLAUDE.md. Um padrão terminado em "/" protege também um arquivo ou link com
+ * o nome da pasta. Fecha na dúvida: caminho vazio, absoluto, entre aspas (nome citado pelo core.quotePath), com NUL
+ * ou com uma parte vazia, "." ou ".." conta como protegido. Um "./" na frente é tirado antes.
+ */
+export function ehProtegido(caminho, extras) {
+  if (!Array.isArray(extras) || !extras.every((p) => typeof p === 'string')) {
+    throw new Error('ehProtegido: extras precisa ser a lista caminhos.protegidos do config (vazia, se não houver)');
+  }
+  if (typeof caminho !== 'string') return true;
+  const normal = caminho.startsWith('./') ? caminho.slice(2) : caminho;
+  if (caminhoEstranho(normal)) return true;
+  const casa = (padrao) => casaGlob(padrao, normal, { ignorarCaixa: true })
+    || (padrao.endsWith('/') && casaGlob(padrao.slice(0, -1), normal, { ignorarCaixa: true }));
+  return PROTEGIDOS_RAIZ.some(casa)
+    || PROTEGIDOS_EM_QUALQUER_PASTA.some((p) => casa(`**/${p}`))
+    || extras.some(casa);
+}
+
+/** Caractere que fica como está no JSON de nomeSeguro: letra (com acento), número, espaço, ".", "_", "/" e "-". */
+const CARACTERE_LEGIVEL = /^[\p{L}\p{M}\p{N} ._/-]$/u;
+const ESCAPE_CURTO = Object.freeze({ '\n': '\\n', '\r': '\\r', '\t': '\\t' });
+
+/**
+ * Nome de arquivo para um texto público (comentário, resumo, anotação). Só com [A-Za-z0-9._/-], sai como está. O
+ * resto sai em JSON, cortado em 120 caracteres: letra com acento e espaço ficam legíveis; quebra de linha, retorno e
+ * tabulação viram \n, \r e \t; qualquer outro caractere vira \uXXXX (aspas, crase, @, #, <, >, colchetes, os
+ * invisíveis e os que mudam a direção do texto). Assim o nome não quebra a linha nem vira markdown, menção ou
+ * marcador da esteira, e JSON.parse devolve o nome original quando não houve corte.
+ */
+export function nomeSeguro(caminho) {
+  const texto = String(caminho ?? '');
+  if (/^[A-Za-z0-9._/-]+$/.test(texto)) return texto;
+  const corpo = Array.from(texto, (c) => {
+    if (CARACTERE_LEGIVEL.test(c)) return c;
+    if (Object.hasOwn(ESCAPE_CURTO, c)) return ESCAPE_CURTO[c];
+    let escapado = '';
+    for (let i = 0; i < c.length; i++) escapado += `\\u${c.charCodeAt(i).toString(16).padStart(4, '0')}`;
+    return escapado;
+  }).join('');
+  return truncar(`"${corpo}"`, 120);
+}
 
 /** Arquivos (caminhos relativos à raiz) que caem em CAMINHOS_PROTEGIDOS. */
 export function arquivosProibidos(arquivos) {
