@@ -648,12 +648,17 @@ export function dobrar(texto) {
 //   ("lib/**" casa "lib/a/b.js", mas não "lib");
 // - terminado em "/", o mesmo que terminado em "/**";
 // - o resto é literal: nenhuma RegExp é montada com o texto do config.
-// ignorarCaixa compara pela dobra (dobrar), no padrão e no caminho: é assim que os protegidos são conferidos.
+// ignorarCaixa compara pela dobra (dobrar), no padrão e no caminho: é assim que os protegidos são conferidos. Pela
+// dobra, o caminho casa de dois jeitos, e qualquer um basta: dobrado inteiro (a barra de largura total vira pasta) e
+// dobrado parte a parte, como no disco. A dobra de U+FF0F, U+2100, U+2101, U+2105 e U+2106 tem "/": só dobrado
+// inteiro, um "migrations/0042_x" + U+FF0F + "y.sql" ganharia uma pasta a mais e escaparia de "migrations/*.sql",
+// embora o arquivo esteja em migrations/.
 export function casaGlob(padrao, caminho, { ignorarCaixa = false } = {}) {
   if (typeof padrao !== 'string' || !padrao || typeof caminho !== 'string') return false;
   const comparavel = (texto) => (ignorarCaixa ? dobrar(texto) : texto);
   const partesDoPadrao = comparavel(padrao.endsWith('/') ? `${padrao}**` : padrao).split('/');
-  return casaPartes(partesDoPadrao, comparavel(caminho).split('/'));
+  return casaPartes(partesDoPadrao, comparavel(caminho).split('/'))
+    || (ignorarCaixa && casaPartes(partesDoPadrao, caminho.split('/').map(dobrar)));
 }
 
 /** Partes do padrão contra as partes do caminho, por programação dinâmica (vários "**" não explodem). */

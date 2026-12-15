@@ -564,6 +564,21 @@ describe('casaGlob', () => {
     assert.equal(casaGlob('docs/', `doc${sLongo}/a.md`, { ignorarCaixa: true }), true);
     assert.equal(casaGlob('lib/*.js', `lib${cp(0xFF0F)}a.js`, { ignorarCaixa: true }), true);
   });
+  it('ignorarCaixa casa também parte a parte: o "/" que a dobra cria não vira pasta', () => {
+    // No disco, U+FF0F e os U+2100, U+2101, U+2105 e U+2106 são um caractere só do nome; a dobra deles tem "/".
+    for (const ponto of [0xFF0F, 0x2100, 0x2101, 0x2105, 0x2106]) {
+      const c = cp(ponto);
+      const rotulo = `U+${ponto.toString(16)}`;
+      assert.equal(casaGlob('migrations/*.sql', `migrations/0042_x${c}y.sql`, { ignorarCaixa: true }), true, rotulo);
+      assert.equal(casaGlob('*.pem', `chave${c}.pem`, { ignorarCaixa: true }), true, rotulo);
+      assert.equal(casaGlob('*/deploy.sh', `x${c}/deploy.sh`, { ignorarCaixa: true }), true, rotulo);
+      assert.equal(casaGlob('migrations/*.sql', `migration${cp(0x17F)}/0042_x${c}y.sql`, { ignorarCaixa: true }), true,
+        `${rotulo} com o s longo na pasta`);
+    }
+    // Pela dobra inteira, a barra de largura total continua valendo como pasta (protege a mais).
+    assert.equal(casaGlob('lib/*.js', `lib${cp(0xFF0F)}a.js`, { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('*.pem', 'chave.pem.txt', { ignorarCaixa: true }), false);
+  });
   it('padrão vazio ou entrada que não é texto não casa', () => {
     assert.equal(casaGlob('', ''), false);
     assert.equal(casaGlob(undefined, 'a'), false);
