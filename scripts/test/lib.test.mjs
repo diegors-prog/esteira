@@ -509,14 +509,23 @@ describe('acharSegredos', () => {
     ];
     for (const [nome, texto] of casos) assert.deepEqual(acharSegredos(texto), [nome], nome);
   });
-  it('partida depois do 10º caractere (Anthropic) ou do 20º (OpenAI), com fronteira antes, a chave continua sendo achada', () => {
-    // Uma quebra de linha ou um espaço no meio da chave: o pedaço do começo basta.
-    for (const [nome, chave, corte] of [['chave da Anthropic', UM_DE_CADA()[0][1], 7 + 15], ['chave da OpenAI', UM_DE_CADA()[2][1], 8 + 25]]) {
+  it('partida no 10º caractere (Anthropic) ou no 20º (OpenAI), com fronteira antes, a chave continua sendo achada', () => {
+    // Uma quebra de linha ou um espaço no meio da chave: o pedaço do começo basta, se tem o mínimo depois do prefixo.
+    for (const [nome, chave, prefixo, minimo] of [['chave da Anthropic', UM_DE_CADA()[0][1], 7, 10], ['chave da OpenAI', UM_DE_CADA()[2][1], 8, 20]]) {
       for (const separador of ['\n', ' ', '\t']) {
-        const partida = `${chave.slice(0, corte)}${separador}${chave.slice(corte)}`;
-        assert.deepEqual(acharSegredos(`a chave é ${partida}`), [nome], `${nome} com ${JSON.stringify(separador)}`);
-        assert.deepEqual(acharSegredos(JSON.stringify({ como: `a chave:\n${partida}` })), [nome], `${nome} no JSON`);
+        const partida = (corte) => `${chave.slice(0, corte)}${separador}${chave.slice(corte)}`;
+        assert.deepEqual(acharSegredos(`a chave é ${partida(prefixo + minimo)}`), [nome], `${nome} com ${JSON.stringify(separador)}`);
+        assert.deepEqual(acharSegredos(JSON.stringify({ como: `a chave:\n${partida(prefixo + minimo)}` })), [nome], `${nome} no JSON`);
+        // Com um a menos, o pedaço não tem cara de chave: é o custo de não barrar "sk-proj-nome" e afins.
+        assert.deepEqual(acharSegredos(`a chave é ${partida(prefixo + minimo - 1)}`), [], `${nome} antes do mínimo`);
       }
+    }
+  });
+  it('grudada, a chave sk- precisa de uma maiúscula entre os 200 primeiros caracteres depois do prefixo', () => {
+    for (const [nome, prefixo] of [['chave da Anthropic', `sk-${'ant'}-`], ['chave da OpenAI', `sk-${'proj'}-`]]) {
+      const comMaiusculaNo = (posicao) => `x${prefixo}${repetir('a', posicao - 1)}A${repetir('b', 40)}`;
+      assert.deepEqual(acharSegredos(comMaiusculaNo(200)), [nome], `${nome}, maiúscula no 200º`);
+      assert.deepEqual(acharSegredos(comMaiusculaNo(201)), [], `${nome}, maiúscula no 201º`);
     }
   });
   it('com os "_" escapados do Markdown ("\\_"), como o GitHub mostra, a chave continua sendo achada', () => {
@@ -527,14 +536,33 @@ describe('acharSegredos', () => {
       assert.deepEqual(acharSegredos(`a chave é ${escapada}.`), [nome], nome);
       assert.deepEqual(acharSegredos(JSON.stringify({ resumo: `a chave:\n${escapada}` })), [nome], `${nome} no JSON`);
     }
+    // Também o "\-" e as outras pontuações que o Markdown escapa.
+    assert.deepEqual(acharSegredos(`a chave é ${UM_DE_CADA()[0][1].replaceAll('-', '\\-')}.`), ['chave da Anthropic']);
   });
   it('um comentário HTML, um invisível ou um <wbr> no meio não separa a chave: o GitHub mostra os pedaços juntos', () => {
     for (const [nome, chave] of UM_DE_CADA()) {
-      for (const separador of ['<!-- -->', '<!--x-->', cp(0x200B), cp(0xAD), cp(0x2060), '<wbr>', '<WBR/>']) {
+      // "<wbr />" e "<wbr\n/>": o espaço e a quebra de linha antes da barra (a forma do JSX).
+      for (const separador of ['<!-- -->', '<!--x-->', cp(0x200B), cp(0xAD), cp(0x2060), '<wbr>', '<WBR/>', '<wbr />', '<wbr\n/>']) {
         // Depois do 3º caractere: nenhum pedaço sozinho tem cara de chave.
         const partida = `${chave.slice(0, 3)}${separador}${chave.slice(3)}`;
         assert.deepEqual(acharSegredos(`veja ${partida} aqui`), [nome], `${nome} com ${JSON.stringify(separador)}`);
         assert.deepEqual(acharSegredos(JSON.stringify({ como: `veja:\n${partida}` })), [nome], `${nome} com ${JSON.stringify(separador)} no JSON`);
+      }
+      // Dois <wbr> na mesma chave: os dois saem.
+      const duasVezes = `${chave.slice(0, 3)}<wbr>${chave.slice(3, 7)}<wbr>${chave.slice(7)}`;
+      assert.deepEqual(acharSegredos(`veja ${duasVezes} aqui`), [nome], `${nome} com dois <wbr>`);
+    }
+  });
+  it('um "<wbr" que é só texto não leva junto o que vem até um ">" adiante', () => {
+    // O GitHub mostra "`<wbr`" e "<wbr para..." como texto. A chave partida depois dele continua sendo achada.
+    for (const [nome, chave] of UM_DE_CADA()) {
+      for (const separador of ['<!-- -->', cp(0x200B), '<wbr>', '<wbr />']) {
+        const partida = `${chave.slice(0, 3)}${separador}${chave.slice(3)}`;
+        for (const texto of [`O componente insere \`<wbr\` entre os segmentos. Chave: ${partida} . npm test => passa`,
+          `Usei <wbr para quebrar URLs longas: ${partida} (a -> b)`]) {
+          assert.deepEqual(acharSegredos(texto), [nome], `${nome} com ${JSON.stringify(separador)}: ${texto.slice(0, 20)}`);
+          assert.deepEqual(acharSegredos(JSON.stringify({ como: texto })), [nome], `${nome} com ${JSON.stringify(separador)} no JSON`);
+        }
       }
     }
   });
@@ -547,6 +575,9 @@ describe('acharSegredos', () => {
       ];
       for (const texto of contextos) assert.deepEqual(acharSegredos(texto), [nome], `${nome} em ${texto.slice(0, 30)}`);
     }
+    // Três níveis (o "\n" só vira quebra de linha na 3ª passada), com um token que precisa da fronteira antes.
+    const log = JSON.stringify({ como: JSON.stringify({ log: JSON.stringify({ linha: `x\n${UM_DE_CADA()[8][1]}` }) }) });
+    assert.deepEqual(acharSegredos(log), ['chave de acesso da AWS']);
   });
   it('o token do Telegram grudado no "bot" da URL da API ou num "_" é achado', () => {
     const token = UM_DE_CADA()[6][1];
@@ -554,11 +585,15 @@ describe('acharSegredos', () => {
     assert.deepEqual(acharSegredos(JSON.stringify({ como: `curl https://api.telegram.org/bot${token}/sendMessage` })),
       ['token de bot do Telegram']);
     assert.deepEqual(acharSegredos(`token_${token}`), ['token de bot do Telegram']);
-    // Grudado em outra letra, não (um número a mais na frente forma outro id, de 10 dígitos, que também vale).
+    // A maiúscula pode estar em qualquer um dos 35 caracteres, até no último.
+    assert.deepEqual(acharSegredos(`token_123456789:${repetir('c', 34)}A`), ['token de bot do Telegram']);
+    // Grudado em outra letra, não (um número a mais na frente forma outro id, de 10 dígitos, que também vale), nem
+    // numa palavra que só termina em "bot", nem depois de "-bot".
     assert.deepEqual(acharSegredos(`x${token}`), []);
+    assert.deepEqual(acharSegredos(`o robot${token}, o chatbot${token} e o x-bot${token}`), []);
   });
   it('não fica quadrático: 256 KB hostis levam menos de 2 s', () => {
-    for (const peca of ['_eyJ', '-eyJ', 'eyJ.', 'sk-ant-', 'sk-proj-a', '<!--', '%25', '\\u00', 'fixes:']) {
+    for (const peca of ['_eyJ', '-eyJ', 'eyJ.', 'sk-ant-', 'sk-proj-a', '<!--', '%25', '\\u00', 'fixes:', '<wbr', '<WBR x']) {
       const texto = `${peca.repeat(Math.ceil((256 * 1024) / peca.length))}.eyJ`;
       const inicio = performance.now();
       acharSegredos(texto);
@@ -592,6 +627,8 @@ describe('acharSegredos', () => {
       // Data e nome de tarefa com a forma do token do Telegram, grudados num "_" ou num "bot", mas sem maiúscula.
       'run_1765843200:processar_pedidos_do_dia_anterior_x',
       JSON.stringify({ como: 'log do robot123456789:processar_pedidos_do_dia_anterior_x' }),
+      // JWT grudado numa letra antes.
+      `x${UM_DE_CADA()[5][1]}`,
     ];
     for (const texto of textos) assert.deepEqual(acharSegredos(texto), [], texto);
   });

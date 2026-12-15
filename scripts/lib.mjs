@@ -866,18 +866,19 @@ export function arquivosProibidos(arquivos, extras) {
 export const PADROES_SEGREDO = Object.freeze([
   {
     nome: 'chave da Anthropic',
-    regex: /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{10,}|sk-ant-(?=[A-Za-z0-9_-]{0,200}?[A-Z])[A-Za-z0-9_-]{40,}/,
+    regex: /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{10,}|sk-ant-(?=[A-Za-z0-9_-]{0,199}?[A-Z])[A-Za-z0-9_-]{40,}/,
   },
   { nome: 'token do GitHub', regex: /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}/ },
   { nome: 'token fino do GitHub', regex: /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}/ },
   // De trás para a frente: começa no "." e só ali confere o cabeçalho, então cada trecho é lido uma vez. A forma
   // direta, que começa em cada "eyJ", relê o resto do trecho a cada um e fica quadrática ("_eyJ" repetido).
   { nome: 'JWT', regex: /\.(?<=(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.)eyJ[A-Za-z0-9_-]{10,}/ },
-  // Também grudado no "bot" da URL da API (api.telegram.org/bot<token>/getMe) e num "_". Nesses dois casos, só com
+  // Também grudado no "/bot" da URL da API (api.telegram.org/bot<token>/getMe) e num "_". Nesses dois casos, só com
   // uma maiúscula no segredo, como o de verdade tem (começa com "AA"): "run_<data>:<nome em minúsculas>" não é token.
+  // "robot" e "chatbot" antes do número também não contam.
   {
     nome: 'token de bot do Telegram',
-    regex: /(?<![A-Za-z0-9_])\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])|(?<=_|bot)\d{8,10}:(?=[a-z0-9_-]{0,34}[A-Z])[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/,
+    regex: /(?<![A-Za-z0-9_])\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])|(?<=_|\/bot)\d{8,10}:(?=[a-z0-9_-]{0,34}[A-Z])[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/,
   },
   // O formato da ESTEIRA_APP_PRIVATE_KEY: o cabeçalho basta, o corpo vem nas linhas de baixo. Vale também o da PGP.
   { nome: 'chave privada (PEM)', regex: /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/ },
@@ -885,7 +886,7 @@ export const PADROES_SEGREDO = Object.freeze([
   { nome: 'chave da OpenRouter', regex: /sk-or-v1-[0-9a-f]{64}/ },
   {
     nome: 'chave da OpenAI',
-    regex: /(?<![A-Za-z0-9])sk-proj-[A-Za-z0-9_-]{20,}|sk-proj-(?=[A-Za-z0-9_-]{0,200}?[A-Z])[A-Za-z0-9_-]{40,}/,
+    regex: /(?<![A-Za-z0-9])sk-proj-[A-Za-z0-9_-]{20,}|sk-proj-(?=[A-Za-z0-9_-]{0,199}?[A-Z])[A-Za-z0-9_-]{40,}/,
   },
   // A URL de um webhook é a própria credencial, como a ESTEIRA_WEBHOOK_URL (Slack: equipe/bot/token; Discord: id/token).
   { nome: 'URL de webhook do Slack', regex: /\bhooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/ },
@@ -907,6 +908,7 @@ function decodificarPorcento(texto) {
 /**
  * O texto como o GitHub o mostra a quem lê: sem comentários HTML fechados (o livre() também os tira, e os pedaços em
  * volta se juntam), sem <wbr>, sem os invisíveis (ignoráveis) e sem a barra dos escapes do Markdown ("\_" vira "_").
+ * Só o <wbr> sem atributos: um "<wbr" que é só texto ("`<wbr`") não pode levar o que vem até um ">" adiante.
  */
 function comoAparece(texto) {
   return tirarComentariosFechados(texto)
