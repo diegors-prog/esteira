@@ -84,9 +84,8 @@ export const PRIMEIRAS_PALAVRAS_PROIBIDAS = Object.freeze([
 
 /**
  * Os equivalentes de npx e bunx em duas palavras (programa e subcomando): baixam e rodam um pacote (dlx, x, create,
- * init) ou rodam qualquer programa (exec, explore). Depois de npm, pnpm, yarn ou bun, nenhuma palavra antes do "--" pode
- * ser um desses subcomandos nem ter *: "npm *" liberaria o "npm exec", e uma opção com valor ("npm --prefix x exec")
- * empurra o subcomando para a frente.
+ * init) ou rodam qualquer programa (exec, explore). Com npm, pnpm, yarn ou bun, nenhuma palavra do comando pode ser um
+ * desses subcomandos, e o * tem lugar certo (ver problemaDoGerenciador).
  */
 export const DUAS_PALAVRAS_PROIBIDAS = Object.freeze([
   'npm exec', 'npm x', 'npm explore', 'npm init', 'npm create',
@@ -330,6 +329,28 @@ function palavrasDoPrograma(comando) {
   return inicio === -1 ? palavras : palavras.slice(inicio);
 }
 
+/**
+ * npm, pnpm, yarn e bun, que leem as opções em qualquer lugar e não dizem quais levam valor:
+ * - nenhuma palavra, em lugar nenhum, é um subcomando de DUAS_PALAVRAS_PROIBIDAS: uma opção com valor
+ *   ("npm --prefix x exec") e o "--" ("npm -- exec") empurram o subcomando para a frente;
+ * - o * só vale depois de um "--" que vem logo depois do script, sem opção antes ("npm run lint -- *"): sem script, o
+ *   * vira o subcomando (com um arquivo "exec" na pasta, "npm -- *" vira "npm -- exec ..."); com uma opção antes, ela
+ *   pode levar valor ("npm --prefix x -- *").
+ * Devolve { ate, motivo } (a palavra do problema, contada no resto, e o porquê) ou null.
+ */
+function problemaDoGerenciador(programa, resto) {
+  const subcomando = resto.findIndex((parte) => DUAS_PALAVRAS_PROIBIDAS.includes(`${programa} ${parte.toLowerCase()}`));
+  if (subcomando !== -1) {
+    return { ate: subcomando, motivo: `"${resto[subcomando].toLowerCase()}" baixa ou roda outro programa; use um script do package.json` };
+  }
+  const estrela = resto.findIndex((parte) => parte.includes('*'));
+  if (estrela === -1) return null;
+  const separador = resto.indexOf('--');
+  const antes = separador === -1 ? [] : resto.slice(0, separador);
+  if (separador !== -1 && estrela > separador && antes.length && antes.every((parte) => !parte.startsWith('-'))) return null;
+  return { ate: estrela, motivo: `com ${programa}, o * só vale depois do "--" que vem logo depois do script, como em "${programa} test -- *"` };
+}
+
 function comandoValido(comando, erros) {
   if (typeof comando !== 'string' || !REGEX_COMANDO.test(comando)) {
     erros.push(typeof comando === 'string' && comando.length > 100
@@ -345,17 +366,10 @@ function comandoValido(comando, erros) {
     erros.push(`verificacao.comandos: ${citar(palavra)} não pode abrir um comando de verificação`);
     return false;
   }
-  if (GERENCIADORES.has(programa)) {
-    // Toda palavra antes do "--" conta: não dá para saber qual opção leva valor ("npm --prefix x exec" é o npm exec).
-    // Depois do "--" vêm só os argumentos do script ("npm run test -- *").
-    const separador = resto.indexOf('--');
-    const antes = separador === -1 ? resto : resto.slice(0, separador);
-    const proibida = antes.findIndex((parte) => parte.includes('*')
-      || DUAS_PALAVRAS_PROIBIDAS.includes(`${programa} ${parte.toLowerCase()}`));
-    if (proibida !== -1) {
-      erros.push(`verificacao.comandos: ${citar([palavra, ...antes.slice(0, proibida + 1)].join(' '))} não pode abrir um comando de verificação`);
-      return false;
-    }
+  const problema = GERENCIADORES.has(programa) ? problemaDoGerenciador(programa, resto) : null;
+  if (problema) {
+    erros.push(`verificacao.comandos: ${citar([palavra, ...resto.slice(0, problema.ate + 1)].join(' '))} não pode abrir um comando de verificação (${problema.motivo})`);
+    return false;
   }
   return true;
 }
