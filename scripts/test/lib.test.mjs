@@ -267,10 +267,25 @@ describe('texto de PR e proposta', () => {
     // Também com GH-n e com o endereço da issue ou do PR.
     assert.equal(neutralizarFechamentos('Fixes GH-9 e resolves: https://github.com/d/r/issues/9 e closes https://github.com/d/r/pull/9'),
       'Fixes → GH-9 e resolves → https://github.com/d/r/issues/9 e closes → https://github.com/d/r/pull/9');
-    // O que não é referência fica como está.
-    for (const texto of ['fixes the flaky test', 'closes the modal on esc', 'fix: corrige o login', 'veja https://github.com/d/r']) {
+    // Também as formas fora da documentação em que o GitHub liga a referência: sem espaço, com " :", invisível no meio,
+    // "#" como entidade do HTML, "ſ" no lugar do "s", endereço sem o https:// e a palavra depois de "_".
+    for (const [texto, esperado] of [
+      ['fixes#1', 'fixes → #1'], ['fixes :#1', 'fixes → #1'], ['Fixes : #1', 'Fixes → #1'], [`fix: ${cp(0x200B)}#1`, 'fix → #1'],
+      ['fixes &#35;1', 'fixes → &#35;1'], ['closes &#X23;2', 'closes → &#X23;2'], ['resolves &num;3', 'resolves → &num;3'],
+      [`clo${cp(0x17F)}es #1`, `clo${cp(0x17F)}es → #1`], ['Fixes github.com/o/r/issues/1', 'Fixes → github.com/o/r/issues/1'],
+      ['_fixes #1', '_fixes → #1'], ['closes\t#2', 'closes → #2'], [`closes${cp(0xA0)}#2`, 'closes → #2'],
+    ]) {
+      assert.equal(neutralizarFechamentos(texto), esperado, texto);
+    }
+    // O que não é referência, ou não vem depois de uma palavra de fechamento, fica como está.
+    for (const texto of ['fixes the flaky test', 'closes the modal on esc', 'fix: corrige o login', 'veja https://github.com/d/r',
+      'prefixes #1', 'suffix #1', '1fixes #1', 'fixed in v2', 'resolve o problema #1 depois']) {
       assert.equal(neutralizarFechamentos(texto), texto);
     }
+    // Muitos "fixes:" seguidos não fazem reler o texto todo a cada um.
+    const inicio = performance.now();
+    neutralizarFechamentos('fixes:'.repeat(40000));
+    assert.ok(performance.now() - inicio < 2000);
   });
   it('removerComentariosHtml tira os comentários e não deixa "<!--": o aninhado não remonta o marcador', () => {
     const { removerComentariosHtml, limparTextoLivre } = lib;

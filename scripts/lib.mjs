@@ -548,12 +548,21 @@ export function limparTextoLivre(texto) {
 
 /**
  * Referência que uma palavra de fechamento ("fixes", "closes"...) fecharia: #12, dono/repo#12, GH-12 e o endereço da
- * issue ou do PR (https://github.com/dono/repo/issues/12). Ancorada no começo do texto.
+ * issue ou do PR (https://github.com/dono/repo/issues/12, também sem o https://). O "#" vale também como entidade do
+ * HTML (&#35;, &#x23; e &num;), que o GitHub mostra como "#". Ancorada no começo do texto. Os trechos têm teto (dono e
+ * repositório até 100, endereço até 253): sem ele, muitos "fixes:" seguidos fariam o FECHAMENTO reler o texto todo a
+ * cada um.
  */
-export const REFERENCIA_DE_ISSUE = /^(?:(?:[\w.-]+\/[\w.-]+)?#\d|gh-\d|https?:\/\/[^\s/]+\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d)/i;
+export const REFERENCIA_DE_ISSUE = /^(?:(?:[\w.-]{1,100}\/[\w.-]{1,100})?(?:#|&#0*35;|&#x0*23;|&num;)\d|gh-\d|(?:https?:\/\/)?[^\s/]{1,253}\/[\w.-]{1,100}\/[\w.-]{1,100}\/(?:issues|pull)\/\d)/i;
 
+/**
+ * Palavra de fechamento seguida de referência. Antes da palavra, nenhuma letra ou número do ASCII ("_fixes" conta).
+ * Entre as duas: espaços, invisíveis (ignoráveis) e dois-pontos em qualquer ordem, ou nada. Com a flag u, a caixa
+ * segue o Unicode: o "ſ" (s longo) e o "K" (Kelvin) contam como "s" e "k".
+ */
 const FECHAMENTO = new RegExp(
-  `\\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\\s*:?\\s+|:)(?=${REFERENCIA_DE_ISSUE.source.slice(1)})`, 'gi');
+  `(?<![A-Za-z0-9])(close[sd]?|fix(?:e[sd])?|resolve[sd]?)[\\s\\p{Default_Ignorable_Code_Point}:]*(?=${REFERENCIA_DE_ISSUE.source.slice(1)})`,
+  'giu');
 
 /** Impede que texto do Claude feche issues sem querer ("fixes #3" → "fixes → #3"; também com GH-3 e com o endereço). */
 export function neutralizarFechamentos(texto) {
