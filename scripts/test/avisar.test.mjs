@@ -384,6 +384,18 @@ describe('acoes/avisar · comportamento', { skip: PODE_RODAR ? false : 'sem bash
       }
     });
 
+    it('o código vale mesmo com o curl saindo com erro depois da resposta (corpo curto, lento ou cortado)', () => {
+      const base = { canal: 'webhook', texto: LINHA, url: URL_WEBHOOK };
+      for (const saidaDoCurl of ['18', '28', '56']) {
+        assert.deepEqual(rodar({ ...base, codigo: '200', saidaDoCurl }).linhas, ['aviso enviado ao webhook'], saidaDoCurl);
+      }
+      assert.deepEqual(rodar({ ...base, codigo: '500', saidaDoCurl: '18' }).linhas, [NAO_ACEITOU_WEBHOOK('500')]);
+      // Controle: sem resposta nenhuma o -w imprime 000, e sem saída nenhuma (curl ausente) também vira 000.
+      for (const [codigo, saidaDoCurl] of [['000', '7'], ['', '127']]) {
+        assert.deepEqual(rodar({ ...base, codigo, saidaDoCurl }).linhas, [NAO_ACEITOU_WEBHOOK('000')], saidaDoCurl);
+      }
+    });
+
     it('código fora do formato vira 000: nada que o curl imprima abre comando', () => {
       const r = rodar({ canal: 'webhook', texto: LINHA, url: URL_WEBHOOK, codigo: '200\n::error::injetado' });
       assert.deepEqual(r.linhas, [NAO_ACEITOU_WEBHOOK('000')]);

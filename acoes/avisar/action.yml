@@ -150,11 +150,13 @@ runs:
         #    numa anotação. O código HTTP só entra no log com 3 dígitos.
         if [ "$CANAL" = webhook ]; then
           # Só https (--proto), sem seguir redirecionamento (sem -L) e sem globbing no endereço. A resposta e os erros
-          # do curl, que citariam o servidor, não vão para o log.
+          # do curl, que citariam o servidor, não vão para o log. O código do -w vale mesmo se o curl sai com erro
+          # depois da resposta (corpo curto, lento ou cortado): o destino já respondeu, e 2xx é entregue. Sem resposta,
+          # o -w dá 000; sem saída nenhuma, o case abaixo dá 000.
           codigo=$(curl -s --globoff --proto '=https' --max-time 20 -K "$pasta/curl.cfg" \
             -o /dev/null -w '%{http_code}' \
             -H 'Content-Type: application/json' -H 'User-Agent: esteira' \
-            --data-binary "@$pasta/corpo.json" 2>/dev/null) || codigo=000
+            --data-binary "@$pasta/corpo.json" 2>/dev/null) || true
           case "$codigo" in [0-9][0-9][0-9]) ;; *) codigo=000 ;; esac
           case "$codigo" in
             2[0-9][0-9]) echo "aviso enviado ao webhook" ;;
