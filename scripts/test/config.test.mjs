@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ARQUIVO_CONFIG,
+  DUAS_PALAVRAS_PROIBIDAS,
   ErroDeConfig,
   PADROES,
   PRIMEIRAS_PALAVRAS_PROIBIDAS,
@@ -422,10 +423,35 @@ describe('config v2 · verificacao', () => {
     assert.deepEqual(comOutro(longo), [`verificacao.comandos: comando com mais de 100 caracteres: ${citado(longo)}`]);
   });
 
-  it('1ª palavra git, gh, curl, wget, sudo, sh, bash, env, npx ou bunx não abre um comando', () => {
-    assert.deepEqual(PRIMEIRAS_PALAVRAS_PROIBIDAS, ['git', 'gh', 'curl', 'wget', 'sudo', 'sh', 'bash', 'env', 'npx', 'bunx']);
+  it('1ª palavra de rede, git e gh, sudo, npx e bunx, ou um embrulho que roda outro comando, não abre um comando', () => {
+    assert.deepEqual(PRIMEIRAS_PALAVRAS_PROIBIDAS, [
+      'git', 'gh', 'curl', 'wget', 'sudo', 'sh', 'bash', 'env', 'npx', 'bunx',
+      'command', 'exec', 'eval', 'builtin', 'xargs', 'timeout', 'time', 'nice', 'nohup', 'stdbuf', 'setsid', 'doas', 'su',
+      'busybox',
+    ]);
     for (const palavra of PRIMEIRAS_PALAVRAS_PROIBIDAS) {
       assert.deepEqual(comOutro(`${palavra} x`), [`verificacao.comandos: "${palavra}" não pode abrir um comando de verificação`], palavra);
+    }
+    for (const [comando, palavra] of [['timeout 60 git push', 'timeout'], ['xargs *', 'xargs'], ['FOO=1 ferramentas/Nice git', 'ferramentas/Nice']]) {
+      assert.deepEqual(comOutro(comando), [`verificacao.comandos: "${palavra}" não pode abrir um comando de verificação`], comando);
+    }
+  });
+
+  it('npm exec, npm x, pnpm dlx, yarn dlx e bun x (baixam e rodam um pacote) e * no subcomando de npm, pnpm, yarn e bun', () => {
+    assert.deepEqual(DUAS_PALAVRAS_PROIBIDAS, ['npm exec', 'npm x', 'pnpm dlx', 'yarn dlx', 'bun x']);
+    for (const [comando, trecho] of [
+      ['bun x vitest', 'bun x'], ['npm exec jest', 'npm exec'], ['npm x jest', 'npm x'], ['pnpm dlx jest', 'pnpm dlx'],
+      ['yarn dlx jest', 'yarn dlx'], ['npm *', 'npm *'], ['pnpm *', 'pnpm *'], ['yarn *', 'yarn *'], ['bun *', 'bun *'],
+      ['npm e* jest', 'npm e*'],
+      // A mesma normalização da 1ª palavra (caixa, pasta e atribuições), e as opções antes do subcomando contam.
+      ['NPM Exec jest', 'NPM Exec'], ['ferramentas/npm x jest', 'ferramentas/npm x'], ['FOO=1 bun x vitest', 'bun x'],
+      ['npm --yes exec jest', 'npm --yes exec'], ['pnpm --filter * test', 'pnpm --filter *'],
+    ]) {
+      assert.deepEqual(comOutro(comando), [`verificacao.comandos: "${trecho}" não pode abrir um comando de verificação`], comando);
+    }
+    for (const comando of ['npm test', 'npm run lint', 'pnpm test', 'yarn test', 'bun test', 'make check', 'node --test',
+      'npm --silent test', 'npm test -- *', 'pnpm -r test', 'npm']) {
+      assert.deepEqual(comOutro(comando), [], comando);
     }
   });
 
@@ -684,6 +710,7 @@ describe('config v2 · o que as mensagens mostram', () => {
       variar('pessoas.pessoa-a.pode', [longo]),
       variar('verificacao.comandos', ['make check', longo]),
       variar('verificacao.comandos', ['make check', `FOO=1 g*${longo.slice(0, 90)}`]),
+      variar('verificacao.comandos', ['make check', `npm -${longo.slice(0, 90)}*`]),
       variar('caminhos.editaveis', [longo]),
       variar('caminhos.editaveis', [`${curto}**`]),
       variar('caminhos', { editaveis: [`${curto}/**`], protegidos: [`${curto}/x`] }),

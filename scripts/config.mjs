@@ -71,10 +71,24 @@ export const REGEX_NODE = /^(?:2[2-9]|30)$/;
  */
 export const REGEX_COMANDO = /^[A-Za-z0-9][A-Za-z0-9 ._/*:=@+-]{0,99}$/;
 
-/** Programas que não abrem um comando de verificação: rede, git e gh, sudo e o que roda outro comando. */
+/**
+ * Programas que não abrem um comando de verificação: rede, git e gh, sudo, o que baixa e roda um pacote (npx, bunx) e
+ * os embrulhos que rodam o comando que vem depois (env, timeout, xargs...): com eles, qualquer programa passaria.
+ */
 export const PRIMEIRAS_PALAVRAS_PROIBIDAS = Object.freeze([
   'git', 'gh', 'curl', 'wget', 'sudo', 'sh', 'bash', 'env', 'npx', 'bunx',
+  'command', 'exec', 'eval', 'builtin', 'xargs', 'timeout', 'time', 'nice', 'nohup', 'stdbuf', 'setsid', 'doas', 'su',
+  'busybox',
 ]);
+
+/**
+ * Os equivalentes de npx e bunx em duas palavras (programa e subcomando): também baixam e rodam um pacote. Depois de
+ * npm, pnpm, yarn ou bun, o subcomando não pode ter *: "npm *" liberaria o "npm exec" e o resto.
+ */
+export const DUAS_PALAVRAS_PROIBIDAS = Object.freeze(['npm exec', 'npm x', 'pnpm dlx', 'yarn dlx', 'bun x']);
+
+/** npm, pnpm, yarn e bun: os programas das formas de duas palavras. */
+const GERENCIADORES = new Set(DUAS_PALAVRAS_PROIBIDAS.map((forma) => forma.split(' ')[0]));
 
 /** Padrão de caminho (editáveis e protegidos extras): relativo à raiz, sem "..". */
 export const REGEX_PADRAO_CAMINHO = /^(?!\/)(?!.*\.\.)[A-Za-z0-9._/*-]{1,200}$/;
@@ -301,10 +315,11 @@ function validarStack(bruto, erros) {
   return undefined;
 }
 
-/** 1ª palavra do comando, pulando as atribuições da frente ("FOO=1 git push" abre com git). */
-function primeiraPalavra(comando) {
+/** As palavras do comando a partir do programa, pulando as atribuições da frente ("FOO=1 git push" abre com git). */
+function palavrasDoPrograma(comando) {
   const palavras = comando.split(' ').filter(Boolean);
-  return palavras.find((palavra) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(palavra)) ?? palavras[0] ?? '';
+  const inicio = palavras.findIndex((palavra) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(palavra));
+  return inicio === -1 ? palavras : palavras.slice(inicio);
 }
 
 function comandoValido(comando, erros) {
@@ -316,11 +331,21 @@ function comandoValido(comando, erros) {
   }
   // O nome do programa vale também depois de uma pasta (ferramentas/git), em qualquer caixa. Um * no programa casaria
   // outro programa, e na regra Bash(...) do Claude o * é curinga.
-  const palavra = primeiraPalavra(comando);
+  const [palavra = '', ...resto] = palavrasDoPrograma(comando);
   const programa = palavra.slice(palavra.lastIndexOf('/') + 1).toLowerCase();
   if (palavra.includes('*') || PRIMEIRAS_PALAVRAS_PROIBIDAS.includes(programa)) {
     erros.push(`verificacao.comandos: ${citar(palavra)} não pode abrir um comando de verificação`);
     return false;
+  }
+  if (GERENCIADORES.has(programa)) {
+    // O subcomando é a 1ª palavra depois das opções: "npm --yes exec" também é o npm exec, e nem a opção pode ter *.
+    const fim = resto.findIndex((parte) => !parte.startsWith('-'));
+    const ateSubcomando = fim === -1 ? resto : resto.slice(0, fim + 1);
+    const subcomando = (resto[fim] ?? '').toLowerCase();
+    if (ateSubcomando.some((parte) => parte.includes('*')) || DUAS_PALAVRAS_PROIBIDAS.includes(`${programa} ${subcomando}`)) {
+      erros.push(`verificacao.comandos: ${citar([palavra, ...ateSubcomando].join(' '))} não pode abrir um comando de verificação`);
+      return false;
+    }
   }
   return true;
 }
