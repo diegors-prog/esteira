@@ -628,6 +628,19 @@ export async function linhaDoPR(numeroPR, opcoes = {}) {
 // Guardas de publicação e de caminhos
 // ---------------------------------------------------------------------------
 
+/** Os ignoráveis do Unicode: o HFS+ ignora vários deles no nome do arquivo, e eles não aparecem na tela. */
+const IGNORAVEIS = /\p{Default_Ignorable_Code_Point}/gu;
+
+/**
+ * Um nome como o disco do macOS o compara: sem os ignoráveis, na forma NFKC e em minúsculas, com a volta pelas
+ * maiúsculas. O APFS dobra o U+017F (s longo) em "s", o U+00DF e o U+1E9E em "ss", o U+212A (Kelvin) em "k" e as
+ * ligaduras U+FB00 a U+FB06 em "ff", "fi", "fl", "ffi", "ffl" e "st"; o toLowerCase sozinho só leva o Kelvin ao ASCII.
+ * A dobra protege a mais (uma letra de largura total também vira ASCII), nunca a menos.
+ */
+export function dobrar(texto) {
+  return String(texto).replace(IGNORAVEIS, '').normalize('NFKC').toLowerCase().toUpperCase().toLowerCase();
+}
+
 // Padrão de caminho do config (editáveis e protegidos extras) contra um caminho relativo à raiz:
 // - ancorado na raiz: "package.json" é só o da raiz; para qualquer pasta, "**/package.json";
 // - "*" é qualquer trecho sem "/", inclusive com ponto no começo ("*.json" casa ".mcp.json");
@@ -635,10 +648,10 @@ export async function linhaDoPR(numeroPR, opcoes = {}) {
 //   ("lib/**" casa "lib/a/b.js", mas não "lib");
 // - terminado em "/", o mesmo que terminado em "/**";
 // - o resto é literal: nenhuma RegExp é montada com o texto do config.
-// ignorarCaixa compara sem diferenciar maiúsculas (é assim que os protegidos são conferidos).
+// ignorarCaixa compara pela dobra (dobrar), no padrão e no caminho: é assim que os protegidos são conferidos.
 export function casaGlob(padrao, caminho, { ignorarCaixa = false } = {}) {
   if (typeof padrao !== 'string' || !padrao || typeof caminho !== 'string') return false;
-  const comparavel = (texto) => (ignorarCaixa ? texto.toLowerCase() : texto);
+  const comparavel = (texto) => (ignorarCaixa ? dobrar(texto) : texto);
   const partesDoPadrao = comparavel(padrao.endsWith('/') ? `${padrao}**` : padrao).split('/');
   return casaPartes(partesDoPadrao, comparavel(caminho).split('/'));
 }
@@ -705,16 +718,18 @@ function exigirExtras(extras, quem) {
 
 /**
  * O caminho (relativo à raiz, como o git lista) é protegido? Confere PROTEGIDOS_RAIZ, PROTEGIDOS_EM_QUALQUER_PASTA
- * e os extras do config (caminhos.protegidos; obrigatório, mesmo vazio), sem diferenciar maiúsculas: num disco que
- * não diferencia, "Claude.md" é lido como CLAUDE.md. Um padrão terminado em "/" protege também um arquivo ou link com
- * o nome da pasta. Fecha na dúvida: caminho vazio, absoluto, entre aspas (nome citado pelo core.quotePath), com NUL
- * ou com uma parte vazia, "." ou ".." conta como protegido. Um "./" na frente é tirado antes.
+ * e os extras do config (caminhos.protegidos; obrigatório, mesmo vazio) pela dobra (dobrar): num disco que não
+ * diferencia maiúsculas, "Claude.md" é lido como CLAUDE.md, e no APFS o "AGENTS.md" com o s longo (U+017F) também.
+ * Um padrão terminado em "/" protege também um arquivo ou link com o nome da pasta. Fecha na dúvida: caminho vazio,
+ * absoluto, entre aspas (nome citado pelo core.quotePath), com NUL ou com uma parte vazia, "." ou ".." conta como
+ * protegido, no nome cru ou no dobrado (os pontos e a barra de largura total viram "." e "/" na dobra). Um "./" na
+ * frente é tirado antes.
  */
 export function ehProtegido(caminho, extras) {
   exigirExtras(extras, 'ehProtegido');
   if (typeof caminho !== 'string') return true;
   const normal = caminho.startsWith('./') ? caminho.slice(2) : caminho;
-  if (caminhoEstranho(normal)) return true;
+  if (caminhoEstranho(normal) || caminhoEstranho(dobrar(normal))) return true;
   const casa = (padrao) => casaGlob(padrao, normal, { ignorarCaixa: true })
     || (padrao.endsWith('/') && casaGlob(padrao.slice(0, -1), normal, { ignorarCaixa: true }));
   return PROTEGIDOS_RAIZ.some(casa)

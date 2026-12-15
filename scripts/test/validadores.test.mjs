@@ -181,6 +181,22 @@ describe('guardas da obra', () => {
       ['.github/workflows/ci.yml', 'docs/CLAUDE.md']);
     assert.deepEqual(nomesDaComparacao(undefined), []);
   });
+  it('na API de compare vale a mesma dobra do disco: s longo, ligadura e ignorável não escapam', () => {
+    // Montados na hora: o arquivo de teste não carrega letra que se confunde com ASCII nem invisível.
+    const sLongo = String.fromCodePoint(0x17F);
+    const arquivos = [
+      { filename: `.hu${sLongo}ky/pre-commit`, status: 'added' },
+      { filename: 'src/b.js', previous_filename: `src/AGENT${sLongo}.md`, status: 'renamed' },
+      { filename: `.e${String.fromCodePoint(0xFB06)}eira/config.json`, status: 'added' },
+      { filename: `CLAUDE${String.fromCodePoint(0x200B)}.md`, status: 'added' },
+      { filename: `package.j${sLongo}on`, status: 'modified' },
+      { filename: 'src/ação.js', status: 'added' },
+    ];
+    assert.deepEqual(arquivosProibidos(nomesDaComparacao(arquivos), CONFIG.caminhos.protegidos), [
+      `.hu${sLongo}ky/pre-commit`, `src/AGENT${sLongo}.md`, `.e${String.fromCodePoint(0xFB06)}eira/config.json`,
+      `CLAUDE${String.fromCodePoint(0x200B)}.md`, `package.j${sLongo}on`,
+    ]);
+  });
   it('entrada sem nome na API conta como protegida (fecha na dúvida)', () => {
     assert.deepEqual(nomesDaComparacao([{}, null, { filename: 'a.js', previous_filename: '' }]), [undefined, undefined, 'a.js', '']);
     assert.deepEqual(arquivosProibidos(nomesDaComparacao([{}, null, { filename: 'a.js', previous_filename: '' }]), []),

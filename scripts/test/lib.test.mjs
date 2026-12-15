@@ -20,6 +20,7 @@ import {
   casaGlob,
   comandoAnotacao,
   contarMarcadores,
+  dobrar,
   ehBranchDaEsteira,
   ehComando,
   ehComentarioDaEsteira,
@@ -438,6 +439,55 @@ describe('regrasFaltandoNaBase', () => {
   });
 });
 
+// Montados em tempo de execução: o arquivo de teste não carrega letra que se confunde com ASCII nem invisível.
+const cp = (...pontos) => String.fromCodePoint(...pontos);
+
+/** Os 11 pontos que o APFS do macOS dobra em ASCII, cada um com o par ASCII em que ele vira. */
+const DOBRAM_EM_ASCII = Object.freeze([
+  [0x017F, 's'], [0x00DF, 'ss'], [0x1E9E, 'ss'], [0x212A, 'k'], [0xFB00, 'ff'], [0xFB01, 'fi'], [0xFB02, 'fl'],
+  [0xFB03, 'ffi'], [0xFB04, 'ffl'], [0xFB05, 'st'], [0xFB06, 'st'],
+].map(([ponto, ascii]) => [cp(ponto), ascii]));
+
+/** Ignoráveis (\p{Default_Ignorable_Code_Point}): formatação, seletores de variante e letras ou marcas invisíveis. */
+const IGNORAVEIS = Object.freeze([0x00AD, 0x034F, 0x115F, 0x180B, 0x200B, 0x200C, 0x200D, 0x2060, 0x3164, 0xFE0F, 0xFEFF,
+  0xFFA0, 0xE0100].map((ponto) => cp(ponto)));
+
+/** O texto ASCII em letras de largura total (U+FF01 a U+FF5E). */
+const larguraTotal = (texto) => Array.from(texto, (c) => cp(c.codePointAt(0) + 0xFEE0)).join('');
+
+/** Cada troca de uma ocorrência do par ASCII (sem diferenciar maiúsculas) pelo ponto que o disco dobra nele. */
+function trocasPelaDobra(caminho) {
+  const minusculo = caminho.toLowerCase();
+  return DOBRAM_EM_ASCII.flatMap(([ponto, ascii]) => {
+    const trocas = [];
+    for (let i = minusculo.indexOf(ascii); i !== -1; i = minusculo.indexOf(ascii, i + 1)) {
+      trocas.push({ ponto, caminho: `${caminho.slice(0, i)}${ponto}${caminho.slice(i + ascii.length)}` });
+    }
+    return trocas;
+  });
+}
+
+describe('dobrar', () => {
+  it('os 11 pontos que o disco do macOS dobra viram o par ASCII', () => {
+    for (const [ponto, ascii] of DOBRAM_EM_ASCII) {
+      assert.equal(dobrar(ponto), ascii, `U+${ponto.codePointAt(0).toString(16)}`);
+      assert.equal(dobrar(`A${ponto}B`), `a${ascii}b`, `U+${ponto.codePointAt(0).toString(16)}`);
+    }
+  });
+  it('tira os ignoráveis, leva a largura total ao ASCII e deixa tudo em minúsculas', () => {
+    for (const c of IGNORAVEIS) assert.equal(dobrar(`CLAUDE${c}.md`), 'claude.md', `U+${c.codePointAt(0).toString(16)}`);
+    assert.equal(dobrar(`${larguraTotal('CLAUDE')}.md`), 'claude.md');
+    assert.equal(dobrar(`${cp(0xFF0E, 0xFF0E)}${cp(0xFF0F)}x`), '../x');
+    assert.equal(dobrar('src/Ação.js'), 'src/ação.js');
+    assert.equal(dobrar(`lib/Stra${cp(0xDF)}e.js`), 'lib/strasse.js');
+    assert.equal(dobrar('docs/日本語.md'), 'docs/日本語.md');
+  });
+  it('no ASCII, é só o toLowerCase', () => {
+    const ascii = Array.from({ length: 0x7F }, (_, i) => cp(i)).join('');
+    assert.equal(dobrar(ascii), ascii.toLowerCase());
+  });
+});
+
 describe('casaGlob', () => {
   it('"*" não cruza "/" e casa ponto no começo', () => {
     assert.equal(casaGlob('*', 'a.js'), true);
@@ -484,6 +534,14 @@ describe('casaGlob', () => {
     assert.equal(casaGlob('CLAUDE.md', 'claude.md'), false);
     assert.equal(casaGlob('CLAUDE.md', 'claude.md', { ignorarCaixa: true }), true);
     assert.equal(casaGlob('lib/**', 'LIB/a.js', { ignorarCaixa: true }), true);
+  });
+  it('ignorarCaixa compara pela dobra, no padrão e no caminho', () => {
+    const sLongo = cp(0x17F);
+    assert.equal(casaGlob('AGENTS.md', `AGENT${sLongo}.md`), false);
+    assert.equal(casaGlob('AGENTS.md', `AGENT${sLongo}.md`, { ignorarCaixa: true }), true);
+    assert.equal(casaGlob(`AGENT${sLongo}.md`, 'agents.md', { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('docs/', `doc${sLongo}/a.md`, { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('lib/*.js', `lib${cp(0xFF0F)}a.js`, { ignorarCaixa: true }), true);
   });
   it('padrão vazio ou entrada que não é texto não casa', () => {
     assert.equal(casaGlob('', ''), false);
@@ -550,6 +608,43 @@ describe('ehProtegido', () => {
   it('"./" na frente é tirado antes de conferir', () => {
     nao(['./src/x.js']);
     sim(['./.github/x.yml', './CLAUDE.md']);
+  });
+  it('a dobra do disco: nenhum dos 11 pontos no lugar do par ASCII tira o caminho da lista', () => {
+    // Um caminho de cada protegido fixo (neles há s, st e k, mas não ss nem f) e extras com ss, ff, fi, fl, ffi e ffl.
+    const extras = ['package.json', 'office/access.yml', 'shuffle.lock'];
+    const amostras = ['CLAUDE.md', 'docs/CLAUDE.local.md', 'AGENTS.md', 'src/AGENTS.md', '.husky/pre-commit', '.mcp.json',
+      '.gitmodules', '.gitattributes', 'CODEOWNERS', 'docs/CODEOWNERS', '.esteira/config.json', '.claude.json',
+      '.claude/settings.json', ...extras];
+    const usados = new Set();
+    for (const amostra of amostras) {
+      for (const { ponto, caminho } of trocasPelaDobra(amostra)) {
+        usados.add(ponto);
+        assert.equal(ehProtegido(caminho, extras), true, rotulo(caminho));
+      }
+    }
+    assert.equal(usados.size, DOBRAM_EM_ASCII.length, 'algum dos 11 pontos ficou sem caso');
+    const sLongo = cp(0x17F);
+    sim([`AGENT${sLongo}.md`, `.hu${sLongo}ky/pre-commit`, `.mcp.j${sLongo}on`, `CODEOWNER${sLongo}`, `docs/CODEOWNER${sLongo}`,
+      `.gitmodule${sLongo}`, `.gitattribute${sLongo}`, `.e${cp(0xFB06)}eira/config.json`, `.hus${cp(0x212A)}y/x`]);
+    sim([`package.j${sLongo}on`], ['package.json']);
+    nao([`package.j${sLongo}on`]);
+  });
+  it('ignoráveis no meio, no começo ou no fim do nome não tiram o caminho da lista', () => {
+    for (const c of IGNORAVEIS) {
+      sim([`CLAUDE${c}.md`, `${c}AGENTS.md`, `AGENTS.md${c}`, `.git${c}hub/x.yml`, `src/.cla${c}ude/x`, `CODE${c}OWNERS`]);
+      sim([`package${c}.json`], ['package.json']);
+    }
+  });
+  it('fecha na dúvida também depois da dobra: os pontos e a barra de largura total viram "." e "/"', () => {
+    const ponto = cp(0xFF0E);
+    const barra = cp(0xFF0F);
+    sim([`${ponto}${ponto}/x`, `a/${ponto}${ponto}/b`, `${ponto}/x`, `${barra}etc/passwd`, `a${barra}${barra}b`, `x${barra}`,
+      `.github${barra}x.yml`, `src${barra}CLAUDE.md`, cp(0x200B), `a/${cp(0x200B)}/b`]);
+  });
+  it('protege a mais, nunca a menos: largura total vira ASCII, e os nomes comuns continuam livres', () => {
+    sim([`${larguraTotal('CLAUDE')}.md`, `${larguraTotal('.github')}/x`]);
+    nao(['src/ação.js', 'app/[...slug]/page.tsx', 'docs/日本語.md', `lib/Stra${cp(0xDF)}e.js`, `src/emoji-${cp(0x2764)}.png`,
+      `src/emoji-${cp(0x2764, 0xFE0F)}.png`]);
   });
   it('extras é obrigatório: a lista caminhos.protegidos do config, mesmo vazia', () => {
     assert.throws(() => ehProtegido('src/x.js'), /extras precisa ser a lista/);
