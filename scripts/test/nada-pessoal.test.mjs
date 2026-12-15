@@ -165,13 +165,13 @@ function emailsProibidos(texto) {
 }
 
 /**
- * Caminho de home, que traz o usuário da máquina: /Users/<x>/ e /home/<x>/ (menos /home/runner/, a home do runner do
- * GitHub) e C:\Users\<x>\ (também com a barra dobrada de uma string ou com "/"). Só no começo de um caminho: em
- * "exemplo.invalid/home/x/" é pedaço de URL. <x> é um nome de usuário (letras, números, ".", "_" e "-"; no Windows,
- * também espaço): "<usuario>", "$USER" e "%USERNAME%" são marcadores, não alguém.
+ * Caminho de home, que traz o usuário da máquina: /Users/<x> e /home/<x> (menos /home/runner, a home do runner do
+ * GitHub) e C:\Users\<x> (também com a barra dobrada de uma string ou com "/"), com ou sem nada depois: o
+ * "HOME=/Users/<x>" também conta. Só no começo de um caminho: em "exemplo.invalid/home/x/" é pedaço de URL. <x> começa
+ * com letra, número, ".", "_" ou "-": "<usuario>", "$USER" e "%USERNAME%" são marcadores, não alguém.
  */
-const HOME_UNIX = /\/(?:Users|home)\/(?!runner\/)[\p{L}\p{N}._-]+\//u;
-const HOME_WINDOWS = /[A-Za-z]:(?:\\{1,2}|\/)[Uu]sers(?:\\{1,2}|\/)[\p{L}\p{N}._-][\p{L}\p{N}._ -]*[\\/]/u;
+const HOME_UNIX = /\/(?:Users|home)\/(?!runner(?![\p{L}\p{N}._-]))[\p{L}\p{N}._-]+/u;
+const HOME_WINDOWS = /[A-Za-z]:(?:\\{1,2}|\/)[Uu]sers(?:\\{1,2}|\/)[\p{L}\p{N}._-]/u;
 // As duas numa regex só: o "/Users/<x>/" de dentro de um "C:/Users/<x>/" não conta de novo.
 const REGEX_HOME = new RegExp(`(?<![\\p{L}\\p{N}_.-])(?:${HOME_WINDOWS.source}|${HOME_UNIX.source})`, 'gu');
 
@@ -431,11 +431,21 @@ describe('nada pessoal nos arquivos versionados', () => {
       unix('home', 'runnerx', 'work'),
     ];
     assert.deepEqual(caminhosDeHome(amostra.join('\n')), [1, 2, 3, 4, 5, 6, 7]);
+    // Sem nada depois do usuário também conta.
+    const semBarra = [
+      `export HOME=${unix('Users', 'fulano')}`,
+      `cd ${unix('home', 'fulano')}`,
+      `"${unix('Users', 'fulano')}"`,
+      ['C:', 'Users', 'fulano'].join('\\'),
+      `(${unix('home', 'runner2')})`,
+    ];
+    assert.deepEqual(caminhosDeHome(semBarra.join('\n')), [1, 2, 3, 4, 5]);
     const nada = [
       'Read(//home/runner/work/_temp/**) e /home/runner/work',
       'https://exemplo.invalid/home/fulano/ e repo/Users/fulano/',
       '/Users/<usuario>/, /home/$USER/, C:\\Users\\%USERNAME%\\, ~/repositorios e $HOME/x',
       'GET /users/fulano/repos (a API, em minúsculas), /usr/local/bin e /home/',
+      'HOME=/home/runner, cd /home/runner e (/home/runner)',
     ];
     assert.deepEqual(caminhosDeHome(nada.join('\n')), []);
     assert.deepEqual(varrer(arquivosComTexto(), ['home']), []);
