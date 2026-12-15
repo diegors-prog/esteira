@@ -858,9 +858,12 @@ describe('nomeSeguro', () => {
   });
   it('só com [A-Za-z0-9._/-] e sem "www." no começo ou depois de "_" nem "GH-<n>": continua saindo cru', () => {
     for (const nome of ['lib/www.js', 'a/www.exemplo.com', 'wwwx.js', 'www', '.www.x', 'lib/a-b_c.js', 'CLAUDE.md',
-      'docs/a_wwwx.md', 'gh-pages/index.html', 'a/gh-x.md']) {
+      'docs/a_wwwx.md', 'gh-pages/index.html', 'a/gh-x.md', 'scripts/ugh-1.md', 'notas/high-5.md']) {
       assert.equal(nomeSeguro(nome), nome);
     }
+    // Com letra ou número grudado antes, "gh-<n>" não é referência: o traço fica como está, também no JSON.
+    assert.equal(nomeSeguro('notas de reunião/high-5.md'), '"notas de reunião/high-5.md"');
+    assert.equal(nomeSeguro('a b/2gh-1.md'), '"a b/2gh-1.md"');
   });
   it('os ignoráveis saem como \\uXXXX, também os que são letra ou marca', () => {
     for (const ponto of [0x034F, 0xFE0F, 0x3164, 0x115F, 0xFFA0, 0x1160, 0x180B, 0x17B4, 0x00AD, 0x200B]) {

@@ -770,17 +770,20 @@ function escaparUnidades(c) {
 /**
  * O que o GitHub transformaria em link num nome só com [A-Za-z0-9._/-]: "www." no começo ou depois de "_" (o autolink
  * do GFM vale no começo, depois de espaço e depois de *, _, ~ e "("; dos quatro, só o "_" cabe no nome cru) e
- * "GH-<n>", que liga a issue n e deixa uma referência na linha do tempo dela. Sem diferenciar maiúsculas.
+ * "GH-<n>" sem letra nem número grudado antes, que liga a issue n e deixa uma referência na linha do tempo dela. Sem
+ * diferenciar maiúsculas.
  */
-const VIRA_LINK = /(?:^|_)www\.|gh-\d/i;
+const VIRA_LINK = /(?:^|_)www\.|(?<![A-Za-z0-9])gh-\d/i;
 
 /**
  * Nome de arquivo para um texto público (comentário, resumo, anotação). Só com [A-Za-z0-9._/-] e sem nada de
  * VIRA_LINK, sai como está. O resto sai em JSON, cortado em 120 caracteres: letra com acento e espaço ficam legíveis;
  * quebra de linha, retorno e tabulação viram \n, \r e \t; qualquer outro caractere vira \uXXXX (aspas, crase, @, #,
- * <, >, colchetes, os invisíveis e os que mudam a direção do texto), e também o ponto de todo "www." e o traço de
- * todo "GH-<n>" (sem diferenciar maiúsculas), que o GitHub transformaria em link. Assim o nome não quebra a linha nem
- * vira markdown, menção, link ou marcador da esteira, e JSON.parse devolve o nome original quando não houve corte.
+ * <, >, colchetes, os invisíveis e os que mudam a direção do texto), e também o ponto de todo "www." e o traço do
+ * "GH-<n>" de VIRA_LINK (sem diferenciar maiúsculas), que o GitHub transformaria em link. Assim o nome não quebra a linha nem
+ * vira menção, link de endereço, referência de issue ou marcador da esteira, e JSON.parse devolve o nome original
+ * quando não houve corte. Fica só de exibição: "_x_" e "__init__" saem com ênfase, e um prefixo de SHA vira link do
+ * commit.
  */
 export function nomeSeguro(caminho) {
   const texto = String(caminho ?? '');
@@ -791,7 +794,7 @@ export function nomeSeguro(caminho) {
     return escaparUnidades(c);
   }).join('')
     .replace(/(www)\./gi, (_, www) => `${www}${escaparUnidades('.')}`)
-    .replace(/(gh)-(?=\d)/gi, (_, gh) => `${gh}${escaparUnidades('-')}`);
+    .replace(/(?<![A-Za-z0-9])(gh)-(?=\d)/gi, (_, gh) => `${gh}${escaparUnidades('-')}`);
   return truncar(`"${corpo}"`, 120);
 }
 
