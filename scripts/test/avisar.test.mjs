@@ -295,6 +295,9 @@ describe('acoes/avisar · comportamento', { skip: PODE_RODAR ? false : 'sem bash
         [`${TOKEN}\r\n`, `${CHAT}\r\n`, CHAT],
         [` \t${TOKEN} \r\n`, '\t @canal_de_avisos \n', '@canal_de_avisos'],
         [TOKEN, '-1001234567890\n', '-1001234567890'],
+        // O @ de 4 caracteres (nome colecionável) e o de 32 valem.
+        [TOKEN, '@abcd', '@abcd'],
+        [TOKEN, `@${'a'.repeat(32)}\n`, `@${'a'.repeat(32)}`],
       ];
       for (const [token, chat, chatLimpo] of casos) {
         const r = rodar({ canal: 'telegram', texto: LINHA, token, chat, resposta: '{"ok":true}' });
@@ -315,6 +318,7 @@ describe('acoes/avisar · comportamento', { skip: PODE_RODAR ? false : 'sem bash
         [TOKEN_INVALIDO, ' \r\n', CHAT],
         [CHAT_INVALIDO, TOKEN, 'SEGREDO-com-letras'],
         [CHAT_INVALIDO, TOKEN, '@SEG'],
+        [CHAT_INVALIDO, TOKEN, `@SEG${'a'.repeat(30)}`],
         [CHAT_INVALIDO, TOKEN, `${CHAT}\n::error::SEGREDO`],
       ];
       for (const [aviso, token, chat] of casos) {

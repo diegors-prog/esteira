@@ -85,7 +85,8 @@ runs:
             exit 0
           fi
           TG_TOKEN=${BASH_REMATCH[1]}
-          formato=$'^[ \t\r\n]*(-?[0-9]+|@[A-Za-z0-9_]{5,32})[ \t\r\n]*$'
+          # O @ do canal tem de 4 (os nomes colecionáveis) a 32 caracteres.
+          formato=$'^[ \t\r\n]*(-?[0-9]+|@[A-Za-z0-9_]{4,32})[ \t\r\n]*$'
           if ! [[ $TG_CHAT =~ $formato ]]; then
             echo "::warning::TELEGRAM_CHAT_ID com formato inválido (use o número do chat ou @canal); aviso pulado"
             exit 0
