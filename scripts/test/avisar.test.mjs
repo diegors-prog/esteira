@@ -34,6 +34,8 @@ const SEGREDO_DO_CAMINHO = 'c0ffee-caminho-secreto';
 const URL_WEBHOOK = `https://${HOST}/aviso/${SEGREDO_DO_CAMINHO}`;
 
 const NAO_ACEITOU_WEBHOOK = (codigo) => `::warning::o webhook não aceitou o aviso (HTTP ${codigo})`;
+const TOKEN_INVALIDO = '::warning::TELEGRAM_BOT_TOKEN com formato inválido (espaço ou quebra de linha?); aviso pulado';
+const CHAT_INVALIDO = '::warning::TELEGRAM_CHAT_ID com formato inválido (use o número do chat ou @canal); aviso pulado';
 
 /**
  * Os comandos que o runner do GitHub processaria nesta saída, numa imitação simples: a linha termina em \r, \n ou
@@ -284,6 +286,44 @@ describe('acoes/avisar · comportamento', { skip: PODE_RODAR ? false : 'sem bash
         const r = rodar({ canal: 'telegram', texto: LINHA, token, chat });
         assert.deepEqual(r.linhas, ['::warning::telegram sem TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID; aviso pulado']);
         assert.equal(r.curl, null);
+      }
+    });
+
+    it('as pontas do token e do chat (espaço, tab, CR, LF) não contam: o segredo colado com o Enter funciona', () => {
+      const casos = [
+        [`${TOKEN}\n`, CHAT, CHAT],
+        [`${TOKEN}\r\n`, `${CHAT}\r\n`, CHAT],
+        [` \t${TOKEN} \r\n`, '\t @canal_de_avisos \n', '@canal_de_avisos'],
+        [TOKEN, '-1001234567890\n', '-1001234567890'],
+      ];
+      for (const [token, chat, chatLimpo] of casos) {
+        const r = rodar({ canal: 'telegram', texto: LINHA, token, chat, resposta: '{"ok":true}' });
+        const onde = JSON.stringify([token, chat]);
+        assert.deepEqual(r.linhas, ['aviso enviado ao Telegram'], onde);
+        assert.equal(r.curl.configuracao, `url = "https://api.telegram.org/bot${TOKEN}/sendMessage"\n`, onde);
+        assert.ok(r.curl.argumentos.includes(`chat_id=${chatLimpo}`), onde);
+      }
+    });
+
+    it('token ou chat fora do formato do Telegram: warning próprio, sem rede e sem ecoar o valor', () => {
+      // Todo valor ruim tem "SEG" (de segredo), que nunca aparece na saída.
+      const casos = [
+        [TOKEN_INVALIDO, '123456:SEGREDO com-espaco', CHAT],
+        [TOKEN_INVALIDO, '123456:"SEGREDO"', CHAT],
+        [TOKEN_INVALIDO, `123456:SEGREDO\nurl = "https://outro.exemplo.invalid/"`, CHAT],
+        [TOKEN_INVALIDO, 'SEGREDO-sem-numero', CHAT],
+        [TOKEN_INVALIDO, ' \r\n', CHAT],
+        [CHAT_INVALIDO, TOKEN, 'SEGREDO-com-letras'],
+        [CHAT_INVALIDO, TOKEN, '@SEG'],
+        [CHAT_INVALIDO, TOKEN, `${CHAT}\n::error::SEGREDO`],
+      ];
+      for (const [aviso, token, chat] of casos) {
+        const r = rodar({ canal: 'telegram', texto: LINHA, token, chat, resposta: '{"ok":true}' });
+        const onde = JSON.stringify([token, chat]);
+        assert.deepEqual(r.linhas, [aviso], onde);
+        assert.equal(r.curl, null, onde);
+        assert.deepEqual(comandosDoRunner(r.saida), { comandos: [aviso], parado: false }, onde);
+        assert.ok(!r.saida.includes('SEG') && !r.erro.includes('SEG'), onde);
       }
     });
 

@@ -2,7 +2,7 @@ name: Avisa
 description: >-
   Manda o aviso da esteira pelo canal do config (aviso.canal), que é telegram, webhook ou nenhum. Texto puro, cortado
   em 3500 caracteres (terminando com "…"); no Telegram, sem parse_mode e sem prévia de link. Nunca derruba o job:
-  canal vazio ou desconhecido, segredo do canal faltando e falha de rede ou do destino viram warning, sem ecoar
+  canal vazio ou desconhecido, segredo faltando ou inválido e falha de rede ou do destino viram warning, sem ecoar
   valores. Com nenhum, nada sai do runner: a 1ª linha vira um notice, e o texto vai para o log com "| " no começo de
   cada linha. O webhook recebe um POST (Content-Type application/json, User-Agent esteira) com o corpo
   {"versao": 1, "repositorio": "<dono/repo>", "linha": "<1ª linha do texto>", "texto": "<o texto cortado>",
@@ -74,6 +74,23 @@ runs:
         if [ "$CANAL" = webhook ] && [ -z "$WEBHOOK_URL" ]; then
           echo "::warning::webhook sem ESTEIRA_WEBHOOK_URL; aviso pulado"
           exit 0
+        fi
+        # O segredo do Telegram também precisa ter o formato dele: uma quebra de linha ou uma aspa quebraria o curl.cfg,
+        # e todo aviso sairia como "HTTP 000". As pontas (espaço, \t, \r, \n) não contam, como no endereço do webhook:
+        # o segredo colado com o Enter do fim funciona. O warning não ecoa o valor.
+        if [ "$CANAL" = telegram ]; then
+          formato=$'^[ \t\r\n]*([0-9]+:[A-Za-z0-9_-]+)[ \t\r\n]*$'
+          if ! [[ $TG_TOKEN =~ $formato ]]; then
+            echo "::warning::TELEGRAM_BOT_TOKEN com formato inválido (espaço ou quebra de linha?); aviso pulado"
+            exit 0
+          fi
+          TG_TOKEN=${BASH_REMATCH[1]}
+          formato=$'^[ \t\r\n]*(-?[0-9]+|@[A-Za-z0-9_]{5,32})[ \t\r\n]*$'
+          if ! [[ $TG_CHAT =~ $formato ]]; then
+            echo "::warning::TELEGRAM_CHAT_ID com formato inválido (use o número do chat ou @canal); aviso pulado"
+            exit 0
+          fi
+          TG_CHAT=${BASH_REMATCH[1]}
         fi
         # 3. Texto vazio: nada a mandar, seja qual for o canal.
         if [ -z "${TEXTO//[[:space:]]/}" ]; then
