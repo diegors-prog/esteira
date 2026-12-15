@@ -419,7 +419,7 @@ describe('acharSegredos', () => {
   });
   /** Um de cada formato, montado na hora. */
   const UM_DE_CADA = () => [
-    ['chave da Anthropic', `sk-${'ant'}-api03-${repetir('y', 95)}`],
+    ['chave da Anthropic', `sk-${'ant'}-api03-${repetir('aB3_', 24)}`],
     ['chave da OpenRouter', `sk-${'or'}-v1-${repetir('0f', 32)}`],
     ['chave da OpenAI', `sk-${'proj'}-${repetir('Ab9_-', 30)}`],
     ['token do GitHub', `gh${'s'}_${repetir('A', 36)}`],
@@ -456,6 +456,63 @@ describe('acharSegredos', () => {
     ];
     for (const [nome, texto] of casos) assert.deepEqual(acharSegredos(texto), [nome], nome);
   });
+  it('partida depois do 10º caractere (Anthropic) ou do 20º (OpenAI), com fronteira antes, a chave continua sendo achada', () => {
+    // Uma quebra de linha ou um espaço no meio da chave: o pedaço do começo basta.
+    for (const [nome, chave, corte] of [['chave da Anthropic', UM_DE_CADA()[0][1], 7 + 15], ['chave da OpenAI', UM_DE_CADA()[2][1], 8 + 25]]) {
+      for (const separador of ['\n', ' ', '\t']) {
+        const partida = `${chave.slice(0, corte)}${separador}${chave.slice(corte)}`;
+        assert.deepEqual(acharSegredos(`a chave é ${partida}`), [nome], `${nome} com ${JSON.stringify(separador)}`);
+        assert.deepEqual(acharSegredos(JSON.stringify({ como: `a chave:\n${partida}` })), [nome], `${nome} no JSON`);
+      }
+    }
+  });
+  it('com os "_" escapados do Markdown ("\\_"), como o GitHub mostra, a chave continua sendo achada', () => {
+    const comSublinhado = UM_DE_CADA().filter(([, chave]) => chave.includes('_'));
+    assert.ok(comSublinhado.length >= 4);
+    for (const [nome, chave] of comSublinhado) {
+      const escapada = chave.replaceAll('_', '\\_');
+      assert.deepEqual(acharSegredos(`a chave é ${escapada}.`), [nome], nome);
+      assert.deepEqual(acharSegredos(JSON.stringify({ resumo: `a chave:\n${escapada}` })), [nome], `${nome} no JSON`);
+    }
+  });
+  it('um comentário HTML, um invisível ou um <wbr> no meio não separa a chave: o GitHub mostra os pedaços juntos', () => {
+    for (const [nome, chave] of UM_DE_CADA()) {
+      for (const separador of ['<!-- -->', '<!--x-->', cp(0x200B), cp(0xAD), cp(0x2060), '<wbr>', '<WBR/>']) {
+        // Depois do 3º caractere: nenhum pedaço sozinho tem cara de chave.
+        const partida = `${chave.slice(0, 3)}${separador}${chave.slice(3)}`;
+        assert.deepEqual(acharSegredos(`veja ${partida} aqui`), [nome], `${nome} com ${JSON.stringify(separador)}`);
+        assert.deepEqual(acharSegredos(JSON.stringify({ como: `veja:\n${partida}` })), [nome], `${nome} com ${JSON.stringify(separador)} no JSON`);
+      }
+    }
+  });
+  it('JSON dentro de JSON e URL dentro de URL: a decodificação se repete', () => {
+    for (const [nome, valor] of UM_DE_CADA()) {
+      const contextos = [
+        JSON.stringify({ como: JSON.stringify({ log: `linha\n${valor}` }) }),
+        `https://exemplo.invalid/?volta=${encodeURIComponent(`https://exemplo.invalid/?k=%3D${valor}`)}`,
+        JSON.stringify({ como: `printf "x\\n${valor}"` }),
+      ];
+      for (const texto of contextos) assert.deepEqual(acharSegredos(texto), [nome], `${nome} em ${texto.slice(0, 30)}`);
+    }
+  });
+  it('o token do Telegram grudado no "bot" da URL da API ou num "_" é achado', () => {
+    const token = UM_DE_CADA()[6][1];
+    assert.deepEqual(acharSegredos(`curl https://api.telegram.org/bot${token}/getMe`), ['token de bot do Telegram']);
+    assert.deepEqual(acharSegredos(JSON.stringify({ como: `curl https://api.telegram.org/bot${token}/sendMessage` })),
+      ['token de bot do Telegram']);
+    assert.deepEqual(acharSegredos(`token_${token}`), ['token de bot do Telegram']);
+    // Grudado em outra letra, não (um número a mais na frente forma outro id, de 10 dígitos, que também vale).
+    assert.deepEqual(acharSegredos(`x${token}`), []);
+  });
+  it('não fica quadrático: 256 KB hostis levam menos de 2 s', () => {
+    for (const peca of ['_eyJ', '-eyJ', 'eyJ.', 'sk-ant-', 'sk-proj-a', '<!--', '%25', '\\u00', 'fixes:']) {
+      const texto = `${peca.repeat(Math.ceil((256 * 1024) / peca.length))}.eyJ`;
+      const inicio = performance.now();
+      acharSegredos(texto);
+      const ms = performance.now() - inicio;
+      assert.ok(ms < 2000, `${JSON.stringify(peca)}: ${Math.round(ms)} ms`);
+    }
+  });
   it('texto comum passa, também como JSON', () => {
     assert.deepEqual(acharSegredos('Adiciona filtro de concluídas em src/tarefas.js (#12). Testes: 42 ok.'), []);
     assert.deepEqual(acharSegredos(undefined), []);
@@ -474,7 +531,14 @@ describe('acharSegredos', () => {
       `task-proj-${repetir('relatorio-mensal-', 2)}, flask-proj-${repetir('t', 25)} e kiosk-ant-${repetir('z', 12)}`,
       'kiosk-ant-design-components-library-v2 e risk-or-v1-plano',
       JSON.stringify({ como: 'pasta\ntask-proj-relatorio-mensal-exportacao' }),
+      // Nome longo em minúsculas grudado no prefixo também não é chave: a de verdade tem maiúsculas.
+      'src/task-proj-relatorio-mensal-de-vendas-por-regiao-e-produto.ts',
+      'components/kiosk-ant-design-tabela-de-pedidos-com-filtro-por-status-e-data.tsx',
+      JSON.stringify({ como: 'kubectl logs task-proj-relatorio-mensal-worker-deployment-7d9f8b6c5d-xk2lp' }),
       `${cinco}BEGIN PGP PUBLIC KEY BLOCK${cinco}`,
+      // Data e nome de tarefa com a forma do token do Telegram, grudados num "_" ou num "bot", mas sem maiúscula.
+      'run_1765843200:processar_pedidos_do_dia_anterior_x',
+      JSON.stringify({ como: 'log do robot123456789:processar_pedidos_do_dia_anterior_x' }),
     ];
     for (const texto of textos) assert.deepEqual(acharSegredos(texto), [], texto);
   });
