@@ -659,17 +659,20 @@ export function dobrar(texto) {
 //   ("lib/**" casa "lib/a/b.js", mas não "lib");
 // - terminado em "/", o mesmo que terminado em "/**";
 // - o resto é literal: nenhuma RegExp é montada com o texto do config.
-// ignorarCaixa compara pela dobra (dobrar), no padrão e no caminho: é assim que os protegidos são conferidos. Pela
-// dobra, o caminho casa de dois jeitos, e qualquer um basta: dobrado inteiro (a barra de largura total vira pasta) e
-// dobrado parte a parte, como no disco. A dobra de U+FF0F, U+2100, U+2101, U+2105 e U+2106 tem "/": só dobrado
-// inteiro, um "migrations/0042_x" + U+FF0F + "y.sql" ganharia uma pasta a mais e escaparia de "migrations/*.sql",
-// embora o arquivo esteja em migrations/.
+// ignorarCaixa não diferencia maiúsculas: é assim que os protegidos são conferidos. O caminho casa de três jeitos, e
+// qualquer um basta: pela dobra (dobrar) do padrão e do caminho inteiro (a barra de largura total vira pasta), pela
+// dobra parte a parte, como no disco, e só em minúsculas (toLowerCase), sem a dobra. A dobra de U+FF0F, U+2100,
+// U+2101, U+2105 e U+2106 tem "/": só dobrado inteiro, um "migrations/0042_x" + U+FF0F + "y.sql" ganharia uma pasta a
+// mais e escaparia de "migrations/*.sql", embora o arquivo esteja em migrations/. E a NFKC junta letra e acento: só
+// pela dobra, um ".env" + U+0303 + ".local" (o "v" vira "ṽ") escaparia de ".env*".
 export function casaGlob(padrao, caminho, { ignorarCaixa = false } = {}) {
   if (typeof padrao !== 'string' || !padrao || typeof caminho !== 'string') return false;
-  const comparavel = (texto) => (ignorarCaixa ? dobrar(texto) : texto);
-  const partesDoPadrao = comparavel(padrao.endsWith('/') ? `${padrao}**` : padrao).split('/');
-  return casaPartes(partesDoPadrao, comparavel(caminho).split('/'))
-    || (ignorarCaixa && casaPartes(partesDoPadrao, caminho.split('/').map(dobrar)));
+  const completo = padrao.endsWith('/') ? `${padrao}**` : padrao;
+  if (!ignorarCaixa) return casaPartes(completo.split('/'), caminho.split('/'));
+  const partesDobradas = dobrar(completo).split('/');
+  return casaPartes(partesDobradas, dobrar(caminho).split('/'))
+    || casaPartes(partesDobradas, caminho.split('/').map(dobrar))
+    || casaPartes(completo.toLowerCase().split('/'), caminho.toLowerCase().split('/'));
 }
 
 /** Partes do padrão contra as partes do caminho, por programação dinâmica (vários "**" não explodem). */

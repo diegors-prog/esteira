@@ -651,6 +651,19 @@ describe('casaGlob', () => {
     assert.equal(casaGlob('lib/*.js', `lib${cp(0xFF0F)}a.js`, { ignorarCaixa: true }), true);
     assert.equal(casaGlob('*.pem', 'chave.pem.txt', { ignorarCaixa: true }), false);
   });
+  it('ignorarCaixa casa também só em minúsculas: a NFKC junta letra e acento', () => {
+    // Na NFKC, "v" + U+0303 vira "ṽ" e "y" + U+0301 vira "ý": só pela dobra, estes nomes escapariam.
+    const til = cp(0x303);
+    const agudo = cp(0x301);
+    assert.equal(dobrar(`.env${til}.local`).startsWith('.env'), false);
+    assert.equal(casaGlob('.env*', `.env${til}.local`, { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('.ENV*', `.Env${til}.local`, { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('scripts/deploy*', `scripts/deploy${agudo}-prod.sh`, { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('scripts/deploy*', `scripts/deploy${agudo}-prod.sh`), true);
+    assert.equal(casaGlob('.env*', `.en${til}v.local`, { ignorarCaixa: true }), false);
+    assert.equal(ehProtegido(`.env${til}.local`, ['.env*']), true);
+    assert.equal(ehProtegido(`config/segredo${agudo}s/a.json`, ['config/segredo*/**']), true);
+  });
   it('padrão vazio ou entrada que não é texto não casa', () => {
     assert.equal(casaGlob('', ''), false);
     assert.equal(casaGlob(undefined, 'a'), false);
