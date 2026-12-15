@@ -1,8 +1,9 @@
 // Nada pessoal no núcleo, que é público (o log da CI também), e nada da demo no código dele. Varre os arquivos
-// versionados (git ls-files) sem escrever em claro nenhum dos termos que proíbe:
+// versionados (git ls-files) e a lista dos caminhos deles, como mais um arquivo, sem escrever em claro nenhum dos
+// termos que proíbe:
 // - o login do dono vem do LICENSE. "<dono>/esteira" (o próprio núcleo) vale em qualquer arquivo, com o nome do
 //   repositório acabando ali ("<dono>/esteira-x" é outro repositório e não vale); "@<dono>" só no .github/CODEOWNERS;
-//   o login sozinho só no LICENSE;
+//   o login sozinho só no LICENSE (as duas exceções valem para o conteúdo deles, não para os caminhos);
 // - e-mail, só com o domínio reservado .invalid;
 // - o nome do agente pessoal do dono, montado aqui na hora, em arquivo nenhum;
 // - nenhum formato de segredo do lib (PADROES_SEGREDO);
@@ -10,12 +11,13 @@
 // - nada da demo no código do núcleo: nada fixo que seja de um repositório alvo (pasta, comando, checks, base).
 // Palavra é comparada inteira: por pedaço, um nome curto casaria palavras comuns do português.
 
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { PADROES_SEGREDO } from '../lib.mjs';
 import { RAIZ, donoDoNucleo } from './yaml-texto.mjs';
 
@@ -32,6 +34,9 @@ const PROIBIDOS_SHA256 = Object.freeze([]);
 /** O nome do agente pessoal do dono, montado na hora: este arquivo não o carrega escrito. */
 const AGENTE = ['la', 'dino'].join('');
 
+/** Um endereço de e-mail montado na hora: este arquivo não carrega nenhum. */
+const email = (local, dominio) => [local, dominio].join('@');
+
 const DONO = donoDoNucleo();
 
 const sha256 = (texto) => createHash('sha256').update(texto, 'utf8').digest('hex');
@@ -41,14 +46,14 @@ const sha256 = (texto) => createHash('sha256').update(texto, 'utf8').digest('hex
 // ---------------------------------------------------------------------------
 
 /** Arquivos versionados, relativos à raiz, como o git lista (-z: cada nome vem cru, sem aspas). */
-function versionados() {
-  const saida = execFileSync('git', ['ls-files', '-z'], { cwd: RAIZ, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+function versionados(raiz = RAIZ) {
+  const saida = execFileSync('git', ['ls-files', '-z'], { cwd: raiz, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   return saida.split('\0').filter(Boolean);
 }
 
 /** O texto de um arquivo versionado: o destino, se for link; null fora do disco ou quando não é texto (tem NUL). */
-function textoDe(arquivo) {
-  const caminho = join(RAIZ, arquivo);
+function textoDe(arquivo, raiz = RAIZ) {
+  const caminho = join(raiz, arquivo);
   let info;
   try {
     info = lstatSync(caminho);
@@ -62,11 +67,25 @@ function textoDe(arquivo) {
   return bytes.includes(0) ? null : bytes.toString('utf8');
 }
 
+/** O nome com que a lista dos caminhos entra na varredura: a linha de um achado é a do caminho no git ls-files. */
+const CAMINHOS = '(git ls-files)';
+
+/**
+ * O que a varredura lê: cada arquivo versionado que é texto, com o texto, e a lista dos caminhos, um por linha, como
+ * mais um arquivo (CAMINHOS): um nome de arquivo ou de pasta é tão público quanto o conteúdo. As exceções do LICENSE e
+ * do CODEOWNERS vão pelo nome do arquivo, então valem só para o conteúdo deles, nunca para a lista.
+ */
+function lerVarredura(raiz = RAIZ) {
+  const lista = versionados(raiz);
+  const arquivos = lista.map((arquivo) => ({ arquivo, texto: textoDe(arquivo, raiz) })).filter((a) => a.texto !== null);
+  return [...arquivos, { arquivo: CAMINHOS, texto: lista.join('\n') }];
+}
+
 let lidos = null;
 
-/** Os arquivos versionados que são texto, cada um com o texto (lidos uma vez só). */
+/** O que a varredura lê no núcleo (lerVarredura): os arquivos que são texto e a lista dos caminhos, lidos uma vez só. */
 function arquivosComTexto() {
-  lidos ??= versionados().map((arquivo) => ({ arquivo, texto: textoDe(arquivo) })).filter((a) => a.texto !== null);
+  lidos ??= lerVarredura();
   return lidos;
 }
 
@@ -111,6 +130,13 @@ const REGEX_EMAIL = /[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![A-Z
 /** Linhas com e-mail fora do domínio reservado .invalid (RFC 2606). */
 function emailsProibidos(texto) {
   return [...texto.matchAll(REGEX_EMAIL)].filter((m) => !/\.invalid$/i.test(m[1])).map((m) => linhaDe(texto, m.index));
+}
+
+/** Os formatos de segredo do lib (PADROES_SEGREDO) no texto, linha a linha: [{ linha, nome }]. */
+function segredosDoTexto(texto) {
+  return texto.split('\n').flatMap((linha, i) => PADROES_SEGREDO
+    .filter(({ regex }) => regex.test(linha))
+    .map(({ nome }) => ({ linha: i + 1, nome })));
 }
 
 /** Sem acento: decompõe (NFD) e tira as marcas. */
@@ -170,6 +196,25 @@ function acharProibidos(texto, hashes, memoria = new Map()) {
 /** O erro de um termo achado: o arquivo, a linha e o número do item na lista, nunca o termo. */
 const mensagemDoTermo = (arquivo, { linha, indice }) => `${arquivo}:${linha}: termo proibido nº ${indice + 1} de PROIBIDOS_SHA256`;
 
+/**
+ * As regras do nada pessoal: cada uma dá os erros de um arquivo da varredura ("<arquivo>:<linha>: <regra>"), nunca o
+ * que achou. memoria é a do acharProibidos, para os hashes não se repetirem de um arquivo para outro.
+ */
+const REGRAS = Object.freeze({
+  login: (arquivo, texto) => usosDoLogin(texto, DONO)
+    .filter(({ forma }) => !ONDE_VALE_O_LOGIN[forma](arquivo))
+    .map(({ linha, forma }) => `${arquivo}:${linha}: login do dono (${forma})`),
+  email: (arquivo, texto) => emailsProibidos(texto).map((linha) => `${arquivo}:${linha}: e-mail fora do .invalid`),
+  agente: (arquivo, texto) => linhasComPalavra(texto, AGENTE).map((linha) => `${arquivo}:${linha}: o nome do agente pessoal`),
+  segredo: (arquivo, texto) => segredosDoTexto(texto).map(({ linha, nome }) => `${arquivo}:${linha}: ${nome}`),
+  termo: (arquivo, texto, memoria) => acharProibidos(texto, PROIBIDOS_SHA256, memoria).map((a) => mensagemDoTermo(arquivo, a)),
+});
+
+/** Os erros das regras (todas, ou as da lista) em cada arquivo da varredura, na ordem dos arquivos e das regras. */
+function varrer(arquivos, regras = Object.keys(REGRAS), memoria = new Map()) {
+  return arquivos.flatMap(({ arquivo, texto }) => regras.flatMap((regra) => REGRAS[regra](arquivo, texto, memoria)));
+}
+
 /** O código do núcleo: scripts fora de scripts/test/, as ações, o runtime e os workflows reutilizáveis (esteira-*). */
 function ehCodigoDoNucleo(arquivo) {
   return (arquivo.startsWith('scripts/') && !arquivo.startsWith('scripts/test/'))
@@ -227,6 +272,8 @@ describe('nada pessoal nos arquivos versionados', () => {
       assert.ok(lista.includes(arquivo), `${arquivo} não está entre os versionados`);
       assert.ok(comTexto.includes(arquivo), `${arquivo} não foi lido como texto`);
     }
+    // E a lista dos caminhos, como mais um arquivo.
+    assert.equal(arquivosComTexto().find((a) => a.arquivo === CAMINHOS)?.texto, lista.join('\n'));
   });
 
   it('a regra do login, com o dono do LICENSE: "<dono>/esteira" só com o nome acabando ali, a menção e o login sozinho', () => {
@@ -246,30 +293,19 @@ describe('nada pessoal nos arquivos versionados', () => {
   });
 
   it('o login do dono: "<dono>/esteira" em qualquer arquivo, "@<dono>" só no .github/CODEOWNERS, sozinho só no LICENSE', () => {
-    const problemas = [];
-    const formasEm = {};
-    for (const { arquivo, texto } of arquivosComTexto()) {
-      for (const { linha, forma } of usosDoLogin(texto, DONO)) {
-        (formasEm[arquivo] ??= []).push(forma);
-        if (!ONDE_VALE_O_LOGIN[forma](arquivo)) problemas.push(`${arquivo}:${linha}: login do dono (${forma})`);
-      }
-    }
-    assert.deepEqual(problemas, []);
+    assert.deepEqual(varrer(arquivosComTexto(), ['login']), []);
     // A regra acha o dono onde ele está de verdade: não passa por não achar nada.
-    assert.deepEqual(formasEm.LICENSE, ['sozinho']);
-    assert.deepEqual(formasEm['.github/CODEOWNERS'], ['mencao']);
+    const formasEm = (arquivo) => usosDoLogin(arquivosComTexto().find((a) => a.arquivo === arquivo).texto, DONO).map((u) => u.forma);
+    assert.deepEqual(formasEm('LICENSE'), ['sozinho']);
+    assert.deepEqual(formasEm('.github/CODEOWNERS'), ['mencao']);
   });
 
   it('e-mail só com o domínio reservado .invalid', () => {
-    // Endereços montados na hora: este arquivo não carrega nenhum.
-    const email = (local, dominio) => [local, dominio].join('@');
     assert.deepEqual(emailsProibidos(`git config user.email ${email('teste', 'exemplo.invalid')}`), []);
     assert.deepEqual(emailsProibidos(`a\n${email('fulano.de-tal+x', 'exemplo.com.br')}`), [2]);
     assert.deepEqual(emailsProibidos(email('x', 'exemplo.invalid.com')), [1]);
     assert.deepEqual(emailsProibidos('uses: a/b@0123456789abcdef x.yml@refs/heads/trunk acao@v4.1.1 @types/node'), []);
-    const problemas = arquivosComTexto()
-      .flatMap(({ arquivo, texto }) => emailsProibidos(texto).map((linha) => `${arquivo}:${linha}: e-mail fora do .invalid`));
-    assert.deepEqual(problemas, []);
+    assert.deepEqual(varrer(arquivosComTexto(), ['email']), []);
   });
 
   it('o nome do agente pessoal (montado na hora) não aparece em arquivo nenhum, nem em camelCase ou como pedaço de um nome', () => {
@@ -277,20 +313,12 @@ describe('nada pessoal nos arquivos versionados', () => {
     const amostra = [`MARCADOR_${AGENTE.toUpperCase()}`, `esteira-${AGENTE}`, `via ${comMaiuscula}`, `marcador${comMaiuscula}`];
     assert.deepEqual(linhasComPalavra(amostra.join('\n'), AGENTE), [1, 2, 3, 4]);
     assert.deepEqual(linhasComPalavra(`pa${AGENTE} ${AGENTE}s`, AGENTE), [], 'outra palavra não é o nome');
-    const problemas = arquivosComTexto()
-      .flatMap(({ arquivo, texto }) => linhasComPalavra(texto, AGENTE).map((linha) => `${arquivo}:${linha}: o nome do agente pessoal`));
-    assert.deepEqual(problemas, []);
+    assert.deepEqual(varrer(arquivosComTexto(), ['agente']), []);
   });
 
   it('nenhum arquivo versionado casa um formato de segredo (PADROES_SEGREDO, do lib)', () => {
     assert.ok(PADROES_SEGREDO.length >= 5, 'sem formatos de segredo, a varredura passaria à toa');
-    const problemas = [];
-    for (const { arquivo, texto } of arquivosComTexto()) {
-      texto.split('\n').forEach((linha, i) => {
-        for (const { nome, regex } of PADROES_SEGREDO) if (regex.test(linha)) problemas.push(`${arquivo}:${i + 1}: ${nome}`);
-      });
-    }
-    assert.deepEqual(problemas, []);
+    assert.deepEqual(varrer(arquivosComTexto(), ['segredo']), []);
   });
 
   it('a lista de termos proibidos: sha256 em hexadecimal minúsculo, sem repetir, o mesmo do shasum -a 256', () => {
@@ -330,10 +358,51 @@ describe('nada pessoal nos arquivos versionados', () => {
 
   it('nenhuma palavra nem par de palavras vizinhas de arquivo versionado tem o hash na lista', () => {
     const memoria = new Map();
-    const problemas = arquivosComTexto()
-      .flatMap(({ arquivo, texto }) => acharProibidos(texto, PROIBIDOS_SHA256, memoria).map((a) => mensagemDoTermo(arquivo, a)));
-    assert.deepEqual(problemas, []);
+    assert.deepEqual(varrer(arquivosComTexto(), ['termo'], memoria), []);
     assert.ok(memoria.size > 1000, 'a varredura não leu palavra nenhuma');
+  });
+});
+
+describe('nada pessoal nos caminhos versionados (num repositório de teste)', () => {
+  // Nomes montados na hora, com conteúdo neutro: só o caminho tem o que acusar.
+  const NOMES = Object.freeze({
+    nucleo: `docs/${DONO}/esteira/uso.md`,
+    sozinho: `notas/${DONO}.md`,
+    mencao: `notas/@${DONO}.md`,
+    agente: `notas/${AGENTE}-config.md`,
+    email: `notas/${email('fulano.detal', 'exemplo.com.br')}.txt`,
+    segredo: `notas/gh${'p'}_${'a'.repeat(30)}.txt`,
+  });
+  let raiz;
+
+  before(() => {
+    raiz = mkdtempSync(join(tmpdir(), 'esteira-nada-pessoal-'));
+    execFileSync('git', ['init', '--quiet', '--initial-branch=trunk', raiz]);
+    // O LICENSE e o CODEOWNERS com o dono no conteúdo, onde ele vale.
+    const arquivos = {
+      LICENSE: `Copyright (c) 2026 ${DONO}\n`,
+      '.github/CODEOWNERS': `* @${DONO}\n`,
+      ...Object.fromEntries(Object.values(NOMES).map((nome) => [nome, 'texto neutro\n'])),
+    };
+    for (const [nome, conteudo] of Object.entries(arquivos)) {
+      mkdirSync(dirname(join(raiz, nome)), { recursive: true });
+      writeFileSync(join(raiz, nome), conteudo);
+    }
+    execFileSync('git', ['add', '--', ...Object.keys(arquivos)], { cwd: raiz, stdio: ['ignore', 'pipe', 'pipe'] });
+  });
+  after(() => { rmSync(raiz, { recursive: true, force: true }); });
+
+  it('um nome com o login, o agente, um e-mail ou um segredo é acusado; o LICENSE e o CODEOWNERS não liberam caminho', () => {
+    const lista = versionados(raiz);
+    const em = (nome, regra) => `${CAMINHOS}:${lista.indexOf(nome) + 1}: ${regra}`;
+    assert.ok(Object.values(NOMES).every((nome) => lista.includes(nome)), 'o git não listou os nomes do teste');
+    assert.deepEqual(varrer(lerVarredura(raiz)).sort(), [
+      em(NOMES.sozinho, 'login do dono (sozinho)'),
+      em(NOMES.mencao, 'login do dono (mencao)'),
+      em(NOMES.agente, 'o nome do agente pessoal'),
+      em(NOMES.email, 'e-mail fora do .invalid'),
+      em(NOMES.segredo, 'token do GitHub'),
+    ].sort());
   });
 });
 
