@@ -450,6 +450,14 @@ describe('PR', () => {
     assert.ok(Array.from(longo).length <= 72);
     assert.ok(longo.endsWith(' (#12)'));
   });
+  it('título sem palavra de fechamento: no merge squash ele vira o título do commit, e "fixes #99" fecharia a #99', () => {
+    for (const titulo of ['feat: filtro fixes #99', 'fix: closes: #99 de vez', 'resolves d/r#99 <!-- x -->']) {
+      const t = montarTituloPR(titulo, 'feature', 12);
+      assert.equal(extrairCloses(t), null, t);
+      assert.ok(t.includes('#99') && t.endsWith(' (#12)'), t);
+      assert.ok(!t.includes('<!--'), t);
+    }
+  });
   it('corpo segue o §10 e só fecha a issue certa', () => {
     const corpo = montarCorpoPR(saidaImplementacao({ resumo: 'Isto fixes #99 também.' }), 12);
     assert.equal(corpo.split('\n')[0], '<!-- esteira:bot tipo=pr -->');
