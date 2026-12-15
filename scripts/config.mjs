@@ -115,11 +115,25 @@ export const APELIDOS_DO_NPM = Object.freeze({
 /** npm, pnpm, yarn e bun: os programas das formas de duas palavras. */
 const GERENCIADORES = new Set(DUAS_PALAVRAS_PROIBIDAS.map((forma) => forma.split(' ')[0]));
 
-/** Os subcomandos que rodam um script pelo nome que vem depois ("npm run lint"); "run-s" é abreviação de run-script. */
-const RODA_SCRIPT = /^(?:run|rum|urn|run-.*)$/;
+/** No npm, o run, os apelidos rum e urn, o "ur" (abreviação do urn) e as abreviações de run-script ("run-"... "run-scrip"). */
+const rodaScriptNoNpm = (palavra) =>
+  ['run', 'rum', 'urn', 'ur'].includes(palavra) || (palavra.startsWith('run-') && 'run-script'.startsWith(palavra));
 
-/** Palavra que é uma atribuição de variável ("CI=1"). */
-const ATRIBUICAO = /^[A-Za-z_][A-Za-z0-9_]*=/;
+/**
+ * Por gerenciador, os subcomandos que rodam um script pelo nome que vem depois ("npm run lint"), com a palavra como
+ * veio. O npm, antes de procurar o subcomando, troca cada maiúscula por "-" e a minúscula: "runScript" vira run-script
+ * e "runS" vira run-s. A palavra em minúsculas também é conferida, por cautela ("RUN"). No pnpm, o run-script é
+ * apelido do run. No yarn e no bun, só o run: neles, "run-e2e" e "rum" são nomes de script.
+ */
+const RODA_SCRIPT = Object.freeze({
+  npm: (palavra) => rodaScriptNoNpm(palavra.toLowerCase()) || rodaScriptNoNpm(palavra.replace(/[A-Z]/g, (letra) => `-${letra.toLowerCase()}`)),
+  pnpm: (palavra) => ['run', 'run-script'].includes(palavra.toLowerCase()),
+  yarn: (palavra) => palavra.toLowerCase() === 'run',
+  bun: (palavra) => palavra.toLowerCase() === 'run',
+});
+
+/** Palavra que é uma atribuição de variável ("CI=1"; também "X+=1", que o bash aceita na frente de um comando). */
+const ATRIBUICAO = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
 /** Padrão de caminho (editáveis e protegidos extras): relativo à raiz, sem "..". */
 export const REGEX_PADRAO_CAMINHO = /^(?!\/)(?!.*\.\.)[A-Za-z0-9._/*-]{1,200}$/;
@@ -348,12 +362,12 @@ function validarStack(bruto, erros) {
 
 /**
  * As palavras do comando: as atribuições da frente ("FOO=1 git push" abre com git) e, separadas, as do programa em
- * diante. Só com atribuições, a última conta como programa.
+ * diante. Só com atribuições, não há programa (e todas são conferidas como atribuição).
  */
 function separarAtribuicoes(comando) {
   const palavras = comando.split(' ').filter(Boolean);
   const inicio = palavras.findIndex((palavra) => !ATRIBUICAO.test(palavra));
-  if (inicio === -1) return { atribuicoes: palavras.slice(0, -1), doPrograma: palavras.slice(-1) };
+  if (inicio === -1) return { atribuicoes: palavras, doPrograma: [] };
   return { atribuicoes: palavras.slice(0, inicio), doPrograma: palavras.slice(inicio) };
 }
 
@@ -382,7 +396,7 @@ function problemaDoGerenciador(programa, resto) {
     const qual = nome === palavra ? `"${programa} ${nome}"` : `"${palavra}", que é o "${programa} ${nome}",`;
     return {
       ate: subcomando,
-      motivo: `${qual} baixa ou roda outro programa; essa palavra não vale em lugar nenhum do comando, nem como argumento`,
+      motivo: `${qual} baixa ou roda outro programa; essa palavra não vale em lugar nenhum do comando, nem como argumento. Ponha o comando num script do package.json e use "${programa} run <script>"`,
     };
   }
   const estrela = resto.findIndex((parte) => parte.includes('*'));
@@ -401,8 +415,8 @@ function problemaDoGerenciador(programa, resto) {
     };
   }
   if (!antes.length) return { ate: estrela, motivo: `falta o script antes do "--", ${exemplo}` };
-  if (antes.length === 1 && RODA_SCRIPT.test(antes[0].toLowerCase())) {
-    return { ate: estrela, motivo: `falta o nome do script entre "${antes[0]}" e o "--", como em "${programa} ${antes[0]} test -- *"` };
+  if (antes.length === 1 && RODA_SCRIPT[programa](antes[0])) {
+    return { ate: estrela, motivo: `falta o nome do script entre "${antes[0]}" e o "--", como em "${programa} run test -- *"` };
   }
   return null;
 }

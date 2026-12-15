@@ -450,7 +450,8 @@ describe('config v2 · verificacao', () => {
       exe: 'exec', explo: 'explore', explor: 'explore', ini: 'init', inn: 'init', inni: 'init', innit: 'init',
       cr: 'create', cre: 'create', crea: 'create', creat: 'create',
     });
-    const motivo = (qual) => `${qual} baixa ou roda outro programa; essa palavra não vale em lugar nenhum do comando, nem como argumento`;
+    // Com a saída: um script do package.json (que serve também para o argumento que só coincide com a palavra).
+    const motivo = (qual) => `${qual} baixa ou roda outro programa; essa palavra não vale em lugar nenhum do comando, nem como argumento. Ponha o comando num script do package.json e use "${/"(\w+) \w+"/.exec(qual)[1]} run <script>"`;
     for (const [comando, trecho, qual] of [
       ['bun x vitest', 'bun x', '"bun x"'], ['npm exec jest', 'npm exec', '"npm exec"'], ['npm x jest', 'npm x', '"npm x"'],
       ['pnpm dlx jest', 'pnpm dlx', '"pnpm dlx"'], ['yarn dlx jest', 'yarn dlx', '"yarn dlx"'],
@@ -505,18 +506,36 @@ describe('config v2 · verificacao', () => {
       const motivo = `com a opção "${opcao}" antes do "--", o * não vale (a opção pode levar um valor e trocar o subcomando); ponha a opção num script do package.json e use "${programa} run <script> -- *"`;
       assert.deepEqual(comOutro(comando), erro(comando, motivo), comando);
     }
-    // Depois de "run" sem o nome do script, o * viraria o script (qualquer um, também o "env" do npm).
+    // Depois de "run" sem o nome do script, o * viraria o script (qualquer um, também o "env" do npm). No npm, também os
+    // apelidos (rum, urn, e o "ur", abreviação do urn), as abreviações de run-script e as formas em camelCase, que o
+    // npm troca por "-" e a minúscula (runScript, runS... runScrip); no pnpm, o run-script.
     for (const [comando, run, programa] of [
       ['npm run -- *', 'run', 'npm'], ['npm run-script -- *', 'run-script', 'npm'], ['npm rum -- *', 'rum', 'npm'],
+      ['npm urn -- *', 'urn', 'npm'], ['npm run-s -- *', 'run-s', 'npm'], ['npm run- -- *', 'run-', 'npm'],
+      ['npm runScript -- *', 'runScript', 'npm'], ['pnpm run-script -- *', 'run-script', 'pnpm'], ['npm ur -- *', 'ur', 'npm'],
+      ['npm runS -- *', 'runS', 'npm'], ['npm runSc -- *', 'runSc', 'npm'], ['npm runScr -- *', 'runScr', 'npm'],
+      ['npm runScri -- *', 'runScri', 'npm'], ['npm runScrip -- *', 'runScrip', 'npm'], ['yarn RUN -- *', 'RUN', 'yarn'],
+      ['pnpm Run-Script -- *', 'Run-Script', 'pnpm'], ['bun Run -- *', 'Run', 'bun'],
       ['pnpm run -- *', 'run', 'pnpm'], ['yarn run -- *', 'run', 'yarn'], ['bun run -- *', 'run', 'bun'], ['NPM RUN -- *', 'RUN', 'npm'],
     ]) {
-      const motivo = `falta o nome do script entre "${run}" e o "--", como em "${programa} ${run} test -- *"`;
+      // O exemplo usa "run" em minúsculas, que todo gerenciador roda ("npm RUN" o npm não conhece).
+      const motivo = `falta o nome do script entre "${run}" e o "--", como em "${programa} run test -- *"`;
       assert.deepEqual(comOutro(comando), erro(comando, motivo), comando);
+      assert.deepEqual(comOutro(`${programa} run test -- *`), [], `o exemplo de ${comando} passa`);
     }
+    // Todo gerenciador de DUAS_PALAVRAS_PROIBIDAS tem a regra do run sem script (a lista do run é à parte).
+    for (const programa of new Set(DUAS_PALAVRAS_PROIBIDAS.map((forma) => forma.split(' ')[0]))) {
+      const comando = `${programa} run -- *`;
+      assert.deepEqual(comOutro(comando), erro(comando, `falta o nome do script entre "run" e o "--", como em "${programa} run test -- *"`), comando);
+    }
+    // No yarn, no pnpm e no bun, "run-e2e", "rum" e "urn" são nomes de script (no yarn e no bun, também "run-script");
+    // no npm, "run-e2e" não é comando (o npm para com erro).
     for (const comando of ['npm test', 'npm run lint', 'pnpm test', 'yarn test', 'bun test', 'make check', 'node --test',
       'npm --silent test', 'npm test -- *', 'npm t -- *', 'npm run test -- *', 'npm run lint:ci -- *', 'pnpm run test -- *',
       'yarn test -- --watch=false *', 'bun test -- *', 'pnpm -r test', 'npm', 'pnpm --filter web test',
-      'yarn workspaces foreach run test', 'npm run build -- --init']) {
+      'yarn workspaces foreach run test', 'npm run build -- --init', 'yarn run-e2e -- *', 'pnpm run-tests -- *',
+      'bun run-tests -- *', 'yarn rum -- *', 'yarn urn -- *', 'pnpm urn -- *', 'npm run-e2e -- *', 'yarn run-script -- *',
+      'bun run-script -- *']) {
       assert.deepEqual(comOutro(comando), [], comando);
     }
   });
@@ -525,20 +544,22 @@ describe('config v2 · verificacao', () => {
     const motivo = 'um * no valor da variável casa qualquer coisa, também outro comando; dê um valor exato';
     for (const [comando, atribuicao] of [
       ['X=* npm test', 'X=*'], ['NODE_OPTIONS=* npm test', 'NODE_OPTIONS=*'], ['A=1 B=* pnpm test', 'B=*'],
-      ['CI=* make check', 'CI=*'], ['X=a*b yarn test', 'X=a*b'],
+      ['CI=* make check', 'CI=*'], ['X=a*b yarn test', 'X=a*b'], ['X+=* npm test', 'X+=*'], ['foo=* npm test', 'foo=*'],
+      // Só atribuições: todas são conferidas como atribuição.
+      ['X=*', 'X=*'], ['A=1 B=*', 'B=*'], ['A=* B=1', 'A=*'],
     ]) {
       assert.deepEqual(comOutro(comando), [`verificacao.comandos: "${atribuicao}" não pode abrir um comando de verificação (${motivo})`], comando);
     }
-    // Só atribuições: a última conta como programa.
-    assert.deepEqual(comOutro('X=*'), ['verificacao.comandos: "X=*" não pode abrir um comando de verificação'], 'X=*');
     for (const comando of ['CI=1 npm test', 'FOO=bar make check', 'NODE_ENV=test npm run test -- *']) {
       assert.deepEqual(comOutro(comando), [], comando);
     }
   });
 
   it('nem em outra caixa, nem depois de uma pasta, nem depois de atribuições, nem com curinga no programa', () => {
+    // Atribuição em minúsculas e com "+=" (o bash aceita as duas na frente de um comando) também é pulada.
     for (const [comando, palavra] of [['GIT status', 'GIT'], ['ferramentas/git status', 'ferramentas/git'],
-      ['FOO=1 BAR=2 git push', 'git'], ['g*t push', 'g*t'], ['Bash -c x', 'Bash']]) {
+      ['FOO=1 BAR=2 git push', 'git'], ['g*t push', 'g*t'], ['Bash -c x', 'Bash'], ['foo=1 npx cowsay', 'npx'],
+      ['X+=1 npx cowsay', 'npx'], ['X+=1 git push', 'git']]) {
       assert.deepEqual(comOutro(comando), [`verificacao.comandos: "${palavra}" não pode abrir um comando de verificação`], comando);
     }
     for (const comando of ['make git', 'github-lint x', 'node --test *', 'shellcheck x.sh', 'gitleaks detect']) {
