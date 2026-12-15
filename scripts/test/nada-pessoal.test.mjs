@@ -170,7 +170,8 @@ function emailsProibidos(texto) {
  * "HOME=/Users/<x>" também conta. Só no começo de um caminho: em "exemplo.invalid/home/x/" é pedaço de URL. <x> começa
  * com letra, número, ".", "_" ou "-": "<usuario>", "$USER" e "%USERNAME%" são marcadores, não alguém.
  */
-const HOME_UNIX = /\/(?:Users|home)\/(?!runner(?![\p{L}\p{N}._-]))[\p{L}\p{N}._-]+/u;
+// O do runner pode vir com o ponto final da frase; com letra ou número depois do ponto ("runner.x"), é outro usuário.
+const HOME_UNIX = /\/(?:Users|home)\/(?!runner(?![\p{L}\p{N}_-]|\.[\p{L}\p{N}_-]))[\p{L}\p{N}._-]+/u;
 const HOME_WINDOWS = /[A-Za-z]:(?:\\{1,2}|\/)[Uu]sers(?:\\{1,2}|\/)[\p{L}\p{N}._-]/u;
 // As duas numa regex só: o "/Users/<x>/" de dentro de um "C:/Users/<x>/" não conta de novo.
 const REGEX_HOME = new RegExp(`(?<![\\p{L}\\p{N}_.-])(?:${HOME_WINDOWS.source}|${HOME_UNIX.source})`, 'gu');
@@ -437,14 +438,16 @@ describe('nada pessoal nos arquivos versionados', () => {
       `"${unix('Users', 'fulano')}"`,
       ['C:', 'Users', 'fulano'].join('\\'),
       `(${unix('home', 'runner2')})`,
+      `${unix('home', 'runner.x')} e ${unix('Users', 'runner-x')}`,
     ];
-    assert.deepEqual(caminhosDeHome(semBarra.join('\n')), [1, 2, 3, 4, 5]);
+    assert.deepEqual(caminhosDeHome(semBarra.join('\n')), [1, 2, 3, 4, 5, 6, 6]);
     const nada = [
       'Read(//home/runner/work/_temp/**) e /home/runner/work',
       'https://exemplo.invalid/home/fulano/ e repo/Users/fulano/',
       '/Users/<usuario>/, /home/$USER/, C:\\Users\\%USERNAME%\\, ~/repositorios e $HOME/x',
       'GET /users/fulano/repos (a API, em minúsculas), /usr/local/bin e /home/',
       'HOME=/home/runner, cd /home/runner e (/home/runner)',
+      'A home do runner é /home/runner. No macOS, /Users/runner.',
     ];
     assert.deepEqual(caminhosDeHome(nada.join('\n')), []);
     assert.deepEqual(varrer(arquivosComTexto(), ['home']), []);
