@@ -1,5 +1,6 @@
 // Config v2 (scripts/config.mjs): cada regra com a sua mensagem, os padrões, a saída normalizada e idempotente, a
-// leitura (arquivo só no decidir, na guarda e no desbloquear; o resto só pelo ESTEIRA_CONFIG) e o resumo dos erros.
+// leitura (arquivo só no decidir e no desbloquear, e na guarda a partir do passo 7; o resto só pelo ESTEIRA_CONFIG) e
+// o resumo dos erros.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
@@ -856,9 +857,10 @@ describe('config v2 · cópias e quem lê o arquivo', () => {
     for (const arquivo of ['scripts/lib.mjs', 'scripts/schemas.mjs']) assert.doesNotMatch(ler(arquivo), /from '\.\/config\.mjs'/, arquivo);
   });
 
-  // No ajustar e no corrigir-ci, o workspace é a branch do PR: quem não é o decidir, a guarda ou o desbloquear (que
-  // roda sem decidir) recebe a config validada em ESTEIRA_CONFIG e nunca abre o arquivo.
-  it('só autorizar.mjs, guarda-main.mjs e desbloquear.mjs chamam lerConfigDoArquivo, e nenhum outro script cita o arquivo', () => {
+  // No ajustar e no corrigir-ci, o workspace é a branch do PR: quem não é o decidir ou o desbloquear (que roda sem
+  // decidir) recebe a config validada em ESTEIRA_CONFIG e nunca abre o arquivo. A guarda fica na lista porque vai ler
+  // o arquivo no passo 7; hoje ela não lê.
+  it('só autorizar.mjs e desbloquear.mjs chamam lerConfigDoArquivo (guarda-main.mjs, no passo 7), e nenhum outro script cita o arquivo', () => {
     const leitores = ['scripts/autorizar.mjs', 'scripts/guarda-main.mjs', 'scripts/desbloquear.mjs'];
     const scripts = scriptsDoNucleo();
     assert.ok(scripts.includes('scripts/config.mjs') && scripts.includes('scripts/autorizar.mjs'), scripts.join(', '));
