@@ -359,6 +359,7 @@ describe('hash da proposta', () => {
 describe('acharSegredos', () => {
   // Montados em tempo de execução: o arquivo de teste não carrega nada com cara de token de verdade.
   const repetir = (c, n) => c.repeat(n);
+  const cinco = repetir('-', 5);
   it('acha os formatos conhecidos e devolve só o nome', () => {
     const casos = [
       ['chave da Anthropic', `sk-${'ant'}-oat01-${repetir('x', 30)}`],
@@ -366,6 +367,15 @@ describe('acharSegredos', () => {
       ['token fino do GitHub', `github${'_pat'}_${repetir('B', 40)}`],
       ['JWT', `ey${'J'}${repetir('h', 20)}.ey${'J'}${repetir('p', 20)}.sig`],
       ['token de bot do Telegram', `123456789:${repetir('C', 34)}-`],
+      ['chave privada (PEM)', `${cinco}BEGIN RSA PRIVATE KEY${cinco}\\nMIIE`],
+      ['chave privada (PEM)', `${cinco}BEGIN PRIVATE KEY${cinco}`],
+      ['chave privada (PEM)', `${cinco}BEGIN OPENSSH PRIVATE KEY${cinco}`],
+      ['chave de acesso da AWS', `AK${'IA'}${repetir('Q7', 8)}`],
+      ['chave da OpenRouter', `sk-${'or'}-v1-${repetir('0f', 32)}`],
+      ['chave da OpenAI', `sk-${'proj'}-${repetir('Ab9_-', 8)}`],
+      ['URL de webhook do Slack', `https://hooks.${'slack'}.com/services/T${repetir('0', 8)}/B${repetir('1', 8)}/${repetir('x', 24)}`],
+      ['URL de webhook do Discord', `https://${'discord'}.com/api/webhooks/${repetir('1', 18)}/${repetir('t', 68)}`],
+      ['URL de webhook do Discord', `https://${'discord'}app.com/api/v10/webhooks/${repetir('2', 18)}/${repetir('T', 68)}`],
     ];
     for (const [nome, valor] of casos) {
       const achados = acharSegredos(`texto antes ${valor} texto depois`);
@@ -376,6 +386,17 @@ describe('acharSegredos', () => {
   it('texto comum passa', () => {
     assert.deepEqual(acharSegredos('Adiciona filtro de concluídas em src/tarefas.js (#12). Testes: 42 ok.'), []);
     assert.deepEqual(acharSegredos(undefined), []);
+  });
+  it('o que só parece um formato novo passa: chave pública, prefixo curto e a URL sem o token', () => {
+    const textos = [
+      `A App assina com a chave privada; o certificado começa com ${cinco}BEGIN CERTIFICATE${cinco}.`,
+      `${cinco}BEGIN PUBLIC KEY${cinco} e BEGIN RSA PRIVATE KEY sem os traços`,
+      `AKIA${repetir('Q', 15)} e AKIA${repetir('q', 16)}`,
+      `sk-or-v1-${repetir('0f', 31)}, sk-or-v1-${repetir('AB', 32)}, sk-proj-${repetir('a', 19)} e o sk-proj-nome`,
+      'O webhook do Slack fica em hooks.slack.com/services/... (https://hooks.slack.com/services/ e api.slack.com/apps).',
+      'No Discord: discord.com/api/webhooks/{id}/{token}, discord.com/channels/123/456 e https://discord.com/api/webhooks/.',
+    ];
+    for (const texto of textos) assert.deepEqual(acharSegredos(texto), [], texto);
   });
 });
 

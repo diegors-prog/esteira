@@ -396,6 +396,10 @@ describe('nada pessoal nos arquivos versionados', () => {
 
   it('nenhum arquivo versionado casa um formato de segredo (PADROES_SEGREDO, do lib)', () => {
     assert.ok(PADROES_SEGREDO.length >= 5, 'sem formatos de segredo, a varredura passaria à toa');
+    // Linha a linha: o cabeçalho de uma chave PEM já denuncia o bloco (montado na hora, como os outros valores).
+    const cinco = '-'.repeat(5);
+    const pem = ['texto', `${cinco}BEGIN RSA PRIVATE KEY${cinco}`, 'MIIE'].join('\n');
+    assert.deepEqual(segredosDoTexto(pem), [{ linha: 2, nome: 'chave privada (PEM)' }]);
     assert.deepEqual(varrer(arquivosComTexto(), ['segredo']), []);
   });
 
