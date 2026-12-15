@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { commitsOrfaos, montarAlertaMain } from '../guarda-main.mjs';
 import { labelsFaltando } from '../labels.mjs';
 import { LABEL_ALERTA, lerMarcadorBot } from '../lib.mjs';
+import { TITULAR } from './fixtures.mjs';
 
 describe('guarda da main', () => {
   it('commit sem PR mergeado na main é órfão', () => {
@@ -18,7 +19,7 @@ describe('guarda da main', () => {
     const { titulo, corpo, aviso } = montarAlertaMain({
       orfaos: [{ id: 'b2c3d4e5f6', message: 'hotfix direto\n\ndetalhes' }],
       forcado: false,
-      quem: 'diegors-prog',
+      quem: TITULAR.login,
       runUrl: 'https://run',
       urlIssue: 'https://issue',
     });

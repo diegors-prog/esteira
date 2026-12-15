@@ -17,8 +17,10 @@ import {
   sobreposicaoComProtegido,
   validarConfig,
 } from '../config.mjs';
+import * as lib from '../lib.mjs';
 import { REGRA_MODELO } from '../montar-args.mjs';
 import { ESPECIALISTAS } from '../schemas.mjs';
+import { CONFIG, CONFIG_SO_RESPONDE } from './fixtures.mjs';
 import { RAIZ, existe, ler } from './yaml-texto.mjs';
 
 function congelado(valor) {
@@ -29,28 +31,8 @@ function congelado(valor) {
   return valor;
 }
 
-// O fixture CONFIG (fixtures.mjs) ainda é da v1. Este é o mesmo config na v2, neutro e já normalizado: a base não é a
-// de sempre e os nomes não são os da demo, para provar que nada vem fixo do código. Congelado: a validação não pode
-// mexer na entrada.
-const CONFIG = congelado({
-  versao: 2,
-  pessoas: { 'pessoa-a': { pode: ['pedir', 'responder', 'aprovar'] } },
-  auth: { credencial: 'assinatura', titular: 'pessoa-a' },
-  branches: { base: 'trunk' },
-  stack: { node: '22' },
-  verificacao: { teste: 'make check', comandos: ['make check'] },
-  caminhos: { editaveis: ['lib/**', 'README.md'], protegidos: ['package.json'] },
-  ci: { workflow: 'Checagem', checks: ['unidade', 'lint', 'esteira-pin'] },
-  modelos: { triagem: 'sonnet', obra: 'opus' },
-  rodadas_perguntas: 2,
-  implementar_tamanhos: ['P', 'M'],
-  especialistas: ['ux', 'front-web', 'back-end', 'seguranca', 'arquiteto'],
-  comandos: {
-    aprovar: ['aprovado', 'aprovada', 'aprovo', 'pode implementar'],
-    tentar_de_novo: ['tentar de novo', 'tenta de novo'],
-  },
-  aviso: { canal: 'nenhum', origens: { chat: 'pelo chat' } },
-});
+// CONFIG e CONFIG_SO_RESPONDE vêm do fixtures.mjs: v2, neutros, já normalizados e congelados (a validação não pode
+// mexer na entrada). A base não é a de sempre e os nomes não são os da demo, para provar que nada vem fixo do código.
 
 /** Só os obrigatórios. */
 const MINIMO = congelado({
@@ -230,11 +212,12 @@ describe('config v2 · válida e normalizada', () => {
     assert.equal(JSON.stringify(config), JSON.stringify(FUMACA));
   });
 
-  it('o config de quem só responde é válido (o titular não precisa de todas as permissões)', () => {
-    const soResponde = variar('auth.titular', 'pessoa-b', variar('pessoas', { 'pessoa-b': { pode: ['responder'] } }));
-    const { erros, config } = validarConfig(soResponde);
+  it('o config de quem só responde é válido (o titular não precisa de todas as permissões) e já está normalizado', () => {
+    const { erros, config } = validarConfig(CONFIG_SO_RESPONDE);
     assert.deepEqual(erros, []);
+    assert.equal(JSON.stringify(config), JSON.stringify(CONFIG_SO_RESPONDE));
     assert.deepEqual(config.pessoas, { 'pessoa-b': { pode: ['responder'] } });
+    assert.equal(config.auth.titular, 'pessoa-b');
   });
 });
 
@@ -879,14 +862,25 @@ describe('config v2 · cópias e quem lê o arquivo', () => {
     const leitores = ['scripts/autorizar.mjs', 'scripts/guarda-main.mjs', 'scripts/desbloquear.mjs'];
     const scripts = scriptsDoNucleo();
     assert.ok(scripts.includes('scripts/config.mjs') && scripts.includes('scripts/autorizar.mjs'), scripts.join(', '));
-    // Até a virada para a v2, a v1 continua no lib.mjs, com o caminho do arquivo; a exceção some junto com ela.
-    const libNaV1 = /export function lerConfigDoArquivo\b/.test(ler('scripts/lib.mjs'));
     for (const arquivo of scripts) {
-      if (arquivo === 'scripts/config.mjs' || leitores.includes(arquivo) || (arquivo === 'scripts/lib.mjs' && libNaV1)) continue;
+      if (arquivo === 'scripts/config.mjs' || leitores.includes(arquivo)) continue;
       const texto = ler(arquivo);
       assert.doesNotMatch(texto, /\blerConfigDoArquivo\s*\(/, `${arquivo} chama lerConfigDoArquivo`);
       assert.ok(!texto.includes(ARQUIVO_CONFIG), `${arquivo} cita ${ARQUIVO_CONFIG}`);
     }
     assert.match(ler('scripts/autorizar.mjs'), /\blerConfigDoArquivo\(\)/, 'o decidir lê o arquivo');
+    assert.match(ler('scripts/desbloquear.mjs'), /\blerConfigDoArquivo\(\)/, 'o desbloquear lê o arquivo');
+  });
+
+  it('a v1 saiu do lib.mjs: validar e ler o config só pelo config.mjs', () => {
+    for (const nome of ['validarConfig', 'lerConfig', 'lerConfigDoArquivo']) {
+      assert.equal(Object.hasOwn(lib, nome), false, `lib.mjs ainda exporta ${nome}`);
+    }
+    for (const arquivo of scriptsDoNucleo()) {
+      if (arquivo === 'scripts/config.mjs') continue;
+      const texto = ler(arquivo);
+      assert.doesNotMatch(texto, /\b(validarConfig|lerConfig|lerConfigDoArquivo)\b[^;]*from '\.\/lib\.mjs'/, arquivo);
+      assert.doesNotMatch(texto, /\b(branch_base|max_rodadas_perguntas)\b/, `${arquivo} usa um nome da v1`);
+    }
   });
 });

@@ -1,14 +1,16 @@
 // Quando uma issue fecha: acha as issues esteira:bloqueada cujas dependências fecharam TODAS
-// e dispara o esteira-implementar (workflow_dispatch, ref = branch_base, input issue).
+// e dispara o esteira-implementar (workflow_dispatch, ref = branches.base do config, input issue).
 // GITHUB_TOKEN pode disparar workflow_dispatch (é exceção à regra "token do workflow não dispara workflow").
+// O job que roda este script não tem decidir (não há ESTEIRA_CONFIG): ele lê o config do arquivo, no checkout da
+// branch padrão.
 // CLI: node desbloquear.mjs <n_fechada>
 
+import { lerConfigDoArquivo } from './config.mjs';
 import {
   caminhoRepo,
   ehExecucaoDireta,
   gh,
   inteiroPositivo,
-  lerConfig,
   paginar,
   rodarCli,
 } from './lib.mjs';
@@ -25,7 +27,7 @@ export function prontasParaDesbloquear(bloqueadas, estados) {
 
 async function main() {
   const fechada = inteiroPositivo(process.argv[2], 'issue fechada');
-  const config = lerConfig();
+  const config = lerConfigDoArquivo();
   const lista = await paginar(`${caminhoRepo()}/issues?state=open&labels=${encodeURIComponent('esteira:bloqueada')}`);
   const bloqueadas = lista
     .filter((i) => !i.pull_request)
@@ -39,7 +41,7 @@ async function main() {
   const prontas = prontasParaDesbloquear(bloqueadas, estados);
   for (const numero of prontas) {
     await gh('POST', `${caminhoRepo()}/actions/workflows/${WORKFLOW_IMPLEMENTAR}/dispatches`, {
-      ref: config.branch_base,
+      ref: config.branches.base,
       inputs: { issue: String(numero) },
     });
     console.log(`#${numero} desbloqueada (dependências fechadas); implementar disparado`);

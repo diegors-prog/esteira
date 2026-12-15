@@ -66,7 +66,7 @@ describe('avisos: primeira linha e formato (§11)', () => {
     assert.match(ok, /\nPR aberto: u\n/);
     assert.match(ok, /Testes: passaram ✅/);
     assert.ok(ok.endsWith('Revisão e merge são seus.'));
-    const falhou = avisoPR(saidaImplementacao({ testes: { comando: 'npm test', passou: false, detalhes: '' } }), { ...DADOS, urlPR: 'u' });
+    const falhou = avisoPR(saidaImplementacao({ testes: { comando: 'make check', passou: false, detalhes: '' } }), { ...DADOS, urlPR: 'u' });
     assert.match(falhou, /Testes: falharam ❌ \(veja o PR\)/);
   });
   it('CI: corrigi e de novo', () => {
@@ -169,7 +169,7 @@ describe('PR', () => {
     for (const secao of ['## O que mudou', '## Como foi feito', '## Arquitetura e padrões', '## Arquivos', '## Testes', '## Como testar', '## Riscos', '## Pendências']) {
       assert.ok(corpo.includes(`\n${secao}\n`) || corpo.includes(`${secao}\n`), secao);
     }
-    assert.match(corpo, /`npm test` → passou ✅/);
+    assert.match(corpo, /`make check` → passou ✅/);
     assert.match(corpo, /## Pendências\nnenhuma\n/);
     assert.match(corpo, /\nCloses #12\n/);
     assert.equal(extrairCloses(corpo), 12);

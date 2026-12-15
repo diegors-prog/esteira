@@ -27,8 +27,6 @@ import {
   extrairPartes,
   hashProposta,
   inteiroPositivo,
-  lerConfig,
-  lerConfigDoArquivo,
   lerMarcadorBot,
   linhaAviso,
   linhaAvisoPR,
@@ -50,9 +48,8 @@ import {
   truncar,
   ultimaPausa,
   ultimoHashProposta,
-  validarConfig,
 } from '../lib.mjs';
-import { BOT_ACTIONS, CONFIG, DIEGO, ESTRANHO, comentario } from './fixtures.mjs';
+import { BOT_ACTIONS, CONFIG, CONFIG_SO_RESPONDE, ESTRANHO, TITULAR, comentario } from './fixtures.mjs';
 
 const APROVAR = CONFIG.comandos.aprovar;
 
@@ -148,7 +145,7 @@ describe('marcadores', () => {
       comentario(BOT_ACTIONS, marcadorBot('perguntas')),
       comentario(BOT_ACTIONS, marcadorBot('ci', { acao: 'corrigi' })),
       comentario(BOT_ACTIONS, marcadorBot('ci', { acao: 'de-novo' })),
-      comentario(DIEGO, marcadorBot('perguntas')),
+      comentario(TITULAR, marcadorBot('perguntas')),
     ];
     assert.equal(contarMarcadores(comentarios, 'perguntas'), 1);
     assert.equal(contarMarcadores(comentarios, 'ci', { acao: 'corrigi' }), 1);
@@ -175,17 +172,14 @@ describe('labels', () => {
   });
 });
 
-describe('config e permissões', () => {
-  it('pode() não diferencia maiúsculas no login', () => {
-    assert.equal(pode(CONFIG, 'DiegoRS-Prog', 'aprovar'), true);
-    assert.equal(pode(CONFIG, 'so-responde', 'aprovar'), false);
+describe('permissões e números', () => {
+  it('pode() não diferencia maiúsculas no login e só dá o que a pessoa tem', () => {
+    assert.equal(pode(CONFIG, 'Pessoa-A', 'aprovar'), true);
+    assert.equal(pode(CONFIG_SO_RESPONDE, 'PESSOA-B', 'responder'), true);
+    assert.equal(pode(CONFIG_SO_RESPONDE, 'pessoa-b', 'aprovar'), false);
+    assert.equal(pode(CONFIG_SO_RESPONDE, 'pessoa-a', 'pedir'), false);
     assert.equal(pode(CONFIG, 'alguem-de-fora', 'pedir'), false);
     assert.equal(pode(CONFIG, undefined, 'pedir'), false);
-  });
-  it('validarConfig recusa config quebrada', () => {
-    assert.doesNotThrow(() => validarConfig(structuredClone(CONFIG)));
-    assert.throws(() => validarConfig({ versao: 2 }), /config inválida/);
-    assert.throws(() => validarConfig(null));
   });
   it('inteiroPositivo só aceita número de verdade', () => {
     assert.equal(inteiroPositivo('12'), 12);
@@ -288,7 +282,7 @@ describe('hash da proposta', () => {
     const comentarios = [
       comentario(BOT_ACTIONS, `${marcadorBot('proposta', { hash: h1 })}\nProposta`),
       comentario(BOT_ACTIONS, `${marcadorBot('grande', { hash: h2 })}\nGrande`),
-      comentario(DIEGO, `${marcadorBot('proposta', { hash: h1 })}\nforjado`),
+      comentario(TITULAR, `${marcadorBot('proposta', { hash: h1 })}\nforjado`),
       comentario({ login: 'claude[bot]', type: 'Bot' }, `${marcadorBot('proposta', { hash: h1 })}\nforjado`),
     ];
     assert.equal(ultimoHashProposta(comentarios), h2);
@@ -353,24 +347,6 @@ describe('regrasFaltandoNaMain', () => {
   it('resposta vazia ou estranha falha fechado', () => {
     assert.ok(regrasFaltandoNaMain(null).length >= 4);
     assert.ok(regrasFaltandoNaMain([null, 'x', { type: 'pull_request' }]).includes('pelo menos 1 aprovação no PR'));
-  });
-});
-
-describe('lerConfig', () => {
-  it('lê o JSON validado de ESTEIRA_CONFIG (a saída config do decidir)', () => {
-    assert.deepEqual(lerConfig({ ESTEIRA_CONFIG: JSON.stringify(CONFIG) }), JSON.parse(JSON.stringify(CONFIG)));
-  });
-
-  it('ESTEIRA_CONFIG que não é JSON, ou config inválida: erro', () => {
-    assert.throws(() => lerConfig({ ESTEIRA_CONFIG: '{nao' }), /ESTEIRA_CONFIG não é JSON válido/);
-    assert.throws(() => lerConfig({ ESTEIRA_CONFIG: JSON.stringify({ ...CONFIG, versao: 9 }) }), /config inválida/);
-  });
-
-  it('sem ESTEIRA_CONFIG, lê o arquivo (só o decidir e a guarda fazem isso)', () => {
-    const pasta = mkdtempSync(join(tmpdir(), 'config-'));
-    const arquivo = join(pasta, 'config.json');
-    writeFileSync(arquivo, JSON.stringify(CONFIG));
-    assert.deepEqual(lerConfigDoArquivo(arquivo), JSON.parse(JSON.stringify(CONFIG)));
   });
 });
 

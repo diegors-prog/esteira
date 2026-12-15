@@ -3,12 +3,18 @@
 // (anti-loop). Quando não roda, o motivo vira anotação do run: o log do job exige login, a anotação não.
 //
 // CLI: node autorizar.mjs triagem|implementar|ajustar|corrigir-ci
-// Saídas: rodar, issue, motivo, acao, rodada, max_rodadas, titulo, linha, pr, branch, base, pessoas_responder
-// Obras (implementar, ajustar, corrigir-ci): antes de dizer "rodar", confere que a main tem ruleset com PR
+// Saídas: rodar, issue, motivo, acao, rodada, titulo, linha, pr, branch, pessoas_responder, sha e, do config v2
+// (saidasDoConfig), base, max_rodadas, config, node, modelo e canal.
+// O decidir é um dos leitores do .esteira/config.json (lido da branch padrão, antes do evento e da API). Config
+// inválida: a lista de erros vai para o resumo da execução, os primeiros viram anotação ::error:: e o passo falha sem
+// gravar nenhuma saída, então o Claude não acorda e nenhum aviso sai.
+// Obras (implementar, ajustar, corrigir-ci): antes de dizer "rodar", confere que a base do config tem ruleset com PR
 // obrigatório e sem force push. Sem isso o CLI FALHA (fail-closed, erro visível no Actions).
 
 import { execFileSync } from 'node:child_process';
+import { ErroDeConfig, lerConfigDoArquivo, resumoDosErros, validarConfig } from './config.mjs';
 import {
+  anexarResumo,
   caminhoRepo,
   comandoAnotacao,
   contarMarcadores,
@@ -18,7 +24,6 @@ import {
   escreverSaida,
   extrairCloses,
   gh,
-  lerConfigDoArquivo,
   lerEvento,
   linhaAviso,
   linhaAvisoPR,
@@ -252,7 +257,7 @@ function decidirCorrigirCi({ evento, pr, topoAtual, comentarios }) {
  * Decisão pura. Entradas:
  *  - modo: triagem | implementar | ajustar | corrigir-ci
  *  - evento: { nome: GITHUB_EVENT_NAME, payload }
- *  - config: .esteira/config.json
+ *  - config: o config v2 normalizado (config.mjs)
  *  - labels, comentarios: da issue (frescos da API)
  *  - ator: github.actor
  *  - issue (opcional): { numero, estado, ehPR }
@@ -277,6 +282,51 @@ export function pessoasCom(config, permissao) {
   return Object.entries(config?.pessoas ?? {})
     .filter(([, pessoa]) => Array.isArray(pessoa?.pode) && pessoa.pode.includes(permissao))
     .map(([login]) => login);
+}
+
+// ---------------------------------------------------------------------------
+// Saídas que vêm do config
+// ---------------------------------------------------------------------------
+
+/**
+ * Saídas do decidir que vêm do config v2, em texto, como chegam aos jobs. O config é validado de novo (a normalização
+ * é idempotente), e um config inválido lança ErroDeConfig: nenhum valor sai fixo do código nem fica vazio.
+ *  - base: branches.base; max_rodadas: rodadas_perguntas; config: o JSON normalizado, numa linha;
+ *  - node: stack.node, o Node do alvo, que o job do Claude instala;
+ *  - modelo: modelos.triagem na triagem e modelos.obra nas obras;
+ *  - canal: aviso.canal, o canal da ação avisar.
+ */
+export function saidasDoConfig(config, modo) {
+  if (!MODOS.includes(modo)) throw new Error(`modo desconhecido: ${String(modo).slice(0, 20)}`);
+  const { erros, config: normal } = validarConfig(config);
+  if (erros.length) throw new ErroDeConfig(erros);
+  return {
+    base: normal.branches.base,
+    max_rodadas: String(normal.rodadas_perguntas),
+    config: JSON.stringify(normal),
+    node: normal.stack.node,
+    modelo: modo === 'triagem' ? normal.modelos.triagem : normal.modelos.obra,
+    canal: normal.aviso.canal,
+  };
+}
+
+/**
+ * Teto de anotações ::error:: para uma config inválida, contando a frase final (que o rodarCli também imprime como
+ * ::error::). O GitHub mostra até 10 anotações de erro por passo: com 9 erros e a frase, nenhuma some.
+ */
+export const MAX_ANOTACOES_CONFIG = 10;
+
+/**
+ * Config inválida no decidir (puro): o markdown do resumo da execução (resumoDosErros, até 50 erros), as anotações
+ * dos primeiros erros e a frase fixa com que o passo falha.
+ */
+export function relatorioDeConfigInvalida(erros) {
+  const lista = Array.isArray(erros) ? erros.map((erro) => String(erro)) : [];
+  return {
+    resumo: resumoDosErros(lista),
+    anotacoes: lista.slice(0, MAX_ANOTACOES_CONFIG - 1).map((erro) => comandoAnotacao('error', `config inválida: ${erro}`)),
+    mensagem: `config inválida (${lista.length} erro(s); veja o resumo da execução)`,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -368,10 +418,28 @@ async function linhaPara(pr) {
   return issue && titulo !== null ? linhaAviso(issue, titulo) : linhaAvisoPR(pr.numero, pr.titulo);
 }
 
+/**
+ * O config do arquivo da branch padrão. Inválido: grava o resumo da execução, imprime as anotações e falha com a frase
+ * fixa, antes de qualquer saída.
+ */
+function lerConfigDoDecidir() {
+  try {
+    return lerConfigDoArquivo();
+  } catch (erro) {
+    if (!(erro instanceof ErroDeConfig)) throw erro;
+    const relatorio = relatorioDeConfigInvalida(erro.erros);
+    anexarResumo(relatorio.resumo);
+    for (const anotacao of relatorio.anotacoes) console.error(anotacao);
+    throw new Error(relatorio.mensagem);
+  }
+}
+
 async function main() {
   const modo = process.argv[2];
   if (!MODOS.includes(modo)) throw new Error(`uso: node autorizar.mjs ${MODOS.join('|')}`);
-  const config = lerConfigDoArquivo();
+  // O config vem antes do evento e da API: config inválida falha aqui, sem saída nenhuma.
+  const config = lerConfigDoDecidir();
+  const doConfig = saidasDoConfig(config, modo);
   const evento = { nome: process.env.GITHUB_EVENT_NAME, payload: lerEvento() };
   const ator = process.env.GITHUB_ACTOR || evento.payload.sender?.login;
   const saidas = { titulo: '', linha: '' };
@@ -414,14 +482,14 @@ async function main() {
       chamador: process.env.CHAMADOR,
       workflowRef: process.env.WORKFLOW_REF,
       repositorio: repo(),
-      base: config.branch_base,
+      base: config.branches.base,
       padrao: evento.payload.repository?.default_branch,
     });
     const credencial = erroDaCredencial(process.env.CREDENCIAL);
     if (credencial) erros.push(credencial);
     if (erros.length) throw new Error(erros.join(' · '));
   }
-  if (resultado.rodar && MODOS_OBRA.includes(modo)) await exigirMainProtegida(config.branch_base);
+  if (resultado.rodar && MODOS_OBRA.includes(modo)) await exigirMainProtegida(config.branches.base);
 
   console.log(linhaDaDecisao(modo, resultado));
   escreverSaida('rodar', resultado.rodar ? 'true' : 'false');
@@ -429,18 +497,15 @@ async function main() {
   escreverSaida('motivo', resultado.motivo ?? '');
   escreverSaida('acao', resultado.acao ?? '');
   escreverSaida('rodada', resultado.rodada ?? '');
-  escreverSaida('max_rodadas', config.max_rodadas_perguntas);
   escreverSaida('pr', resultado.pr ?? '');
   escreverSaida('branch', resultado.branch ?? '');
-  escreverSaida('base', config.branch_base);
   // O ajustar passa esta lista ao include_comments_by_actor: só comentários dessas pessoas entram no prompt.
   escreverSaida('pessoas_responder', pessoasCom(config, 'responder').join(','));
   for (const [nome, valor] of Object.entries(saidas)) escreverSaida(nome, valor);
   // O job claude baixa exatamente o commit que este portão conferiu (o topo da base, aqui), nunca um nome de branch.
   escreverSaida('sha', resultado.rodar && (modo === 'triagem' || modo === 'implementar') ? execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() : '');
-  escreverSaida('config', JSON.stringify(config));
-  escreverSaida('node', '22');
-  escreverSaida('modelo', modo === 'triagem' ? 'sonnet' : 'opus');
+  // base, max_rodadas, config, node, modelo e canal: todos do config (nada fixo no código).
+  for (const [nome, valor] of Object.entries(doConfig)) escreverSaida(nome, valor);
 }
 
 if (ehExecucaoDireta(import.meta.url)) rodarCli(main);

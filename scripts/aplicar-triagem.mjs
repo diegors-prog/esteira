@@ -1,7 +1,8 @@
 // Aplica a saída estruturada da triagem (contrato §9.1) na issue: valida ANTES de escrever qualquer coisa.
 // Saída inválida → escreve "motivo" e falha (o workflow pausa a issue com esse motivo).
-// CLI (env): SAIDA, ISSUE, RODADA  → saídas: aviso (sucesso) | motivo (falha)
+// CLI (env): ESTEIRA_CONFIG, SAIDA, ISSUE, RODADA  → saídas: aviso (sucesso) | motivo (falha)
 
+import { lerConfig } from './config.mjs';
 import {
   ESTADOS,
   acharSegredos,
@@ -13,7 +14,6 @@ import {
   hashProposta,
   inteiroPositivo,
   juntarPlanos,
-  lerConfig,
   planoTrocaEstado,
   planoTrocaGrupo,
   rodarCli,
@@ -159,7 +159,7 @@ async function main() {
   const config = lerConfig();
   const numero = inteiroPositivo(process.env.ISSUE, 'ISSUE');
   const rodada = inteiroPositivo(process.env.RODADA, 'RODADA');
-  const max = config.max_rodadas_perguntas;
+  const max = config.rodadas_perguntas;
 
   // Antes de qualquer escrita: texto do Claude vira comentário público e aviso. Segredo achado = não publica.
   const segredos = acharSegredos(process.env.SAIDA);

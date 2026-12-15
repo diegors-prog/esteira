@@ -1,10 +1,12 @@
 // Monta o contexto da issue para o Claude: título, labels, pedido original, proposta atual e conversa.
 // Só entram comentários de pessoas da config e da própria esteira (repo público: estranho não entra no contexto).
 // CLI: node contexto.mjs <n> [caminho]   (padrão: $RUNNER_TEMP/esteira/issue.md)
-//   env PROPOSTA_HASH (implementar): o bloco da proposta precisa ter este hash, senão falha (não monta contexto).
+//   env ESTEIRA_CONFIG (a saída config do decidir); PROPOSTA_HASH (implementar): o bloco da proposta precisa ter este
+//   hash, senão falha (não monta contexto).
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { lerConfig } from './config.mjs';
 import {
   MARCADOR_LADINO,
   caminhoRepo,
@@ -15,7 +17,6 @@ import {
   gh,
   hashProposta,
   inteiroPositivo,
-  lerConfig,
   lerMarcadorBot,
   nomesLabels,
   paginar,

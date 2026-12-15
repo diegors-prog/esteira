@@ -1,11 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { dependenciasAbertas, estadoDaDependencia, extrairDependencias } from '../dependencias.mjs';
+import {
+  abertasDaIssue,
+  dependenciasAbertas,
+  estadoDaDependencia,
+  estadosDasDependencias,
+  extrairDependencias,
+} from '../dependencias.mjs';
 import { prontasParaDesbloquear } from '../desbloquear.mjs';
 import { escolherBranch, nomeBranch, planejarObra } from '../preparar-obra.mjs';
 import { aplicarBlocoProposta, montarBlocoProposta } from '../mensagens.mjs';
 import { hashProposta } from '../lib.mjs';
-import { CONFIG, saidaTriagemProposta } from './fixtures.mjs';
+import { CONFIG, CONFIG_SO_RESPONDE, PESSOA_B, TITULAR, saidaTriagemProposta } from './fixtures.mjs';
 
 const corpoCom = (extra = {}) => aplicarBlocoProposta('Pedido original. Depende de: #99 (isto é do pedido, não vale)', montarBlocoProposta(saidaTriagemProposta(extra)));
 
@@ -84,7 +90,7 @@ describe('planejarObra', () => {
 });
 
 describe('estadoDaDependencia', () => {
-  const fechada = (extra) => ({ state: 'closed', state_reason: 'completed', closed_by: { login: 'diegors-prog' }, ...extra });
+  const fechada = (extra) => ({ state: 'closed', state_reason: 'completed', closed_by: { login: TITULAR.login }, ...extra });
   it('só libera se fechou como concluída por uma pessoa da config', () => {
     assert.equal(estadoDaDependencia(fechada(), CONFIG), 'closed');
     assert.equal(estadoDaDependencia(fechada({ state_reason: 'not_planned' }), CONFIG), 'fechada_sem_concluir');
@@ -92,8 +98,25 @@ describe('estadoDaDependencia', () => {
     assert.equal(estadoDaDependencia(fechada({ closed_by: { login: 'alguem-de-fora' } }), CONFIG), 'fechada_sem_concluir');
     assert.equal(estadoDaDependencia({ state: 'open' }, CONFIG), 'open');
   });
-  it('sem config, basta fechar como concluída', () => {
-    assert.equal(estadoDaDependencia(fechada({ closed_by: null })), 'closed');
+  it('quem conta é a pessoa da config do repositório (qualquer permissão), sem diferenciar maiúsculas', () => {
+    const porB = fechada({ closed_by: { login: PESSOA_B.login } });
+    assert.equal(estadoDaDependencia(porB, CONFIG), 'fechada_sem_concluir');
+    assert.equal(estadoDaDependencia(porB, CONFIG_SO_RESPONDE), 'closed');
+    assert.equal(estadoDaDependencia(fechada(), CONFIG_SO_RESPONDE), 'fechada_sem_concluir');
+    assert.equal(estadoDaDependencia(fechada({ closed_by: { login: 'PESSOA-A' } }), CONFIG), 'closed');
+    assert.equal(estadoDaDependencia(fechada({ closed_by: null }), CONFIG), 'fechada_sem_concluir');
+  });
+  it('sem config lança, até para a issue aberta: falta de config nunca libera a obra', () => {
+    for (const config of [undefined, null, {}, { pessoas: null }, 'config']) {
+      assert.throws(() => estadoDaDependencia(fechada({ closed_by: null }), config), /falta o config/, String(config));
+      assert.throws(() => estadoDaDependencia({ state: 'open' }, config), /falta o config/, String(config));
+    }
+  });
+  it('sem config, a consulta das dependências falha antes de chamar a API', async () => {
+    await assert.rejects(estadosDasDependencias([1, 2]), /falta o config/);
+    await assert.rejects(estadosDasDependencias([], {}), /falta o config/);
+    await assert.rejects(abertasDaIssue(7, { config: null }), /falta o config/);
+    assert.deepEqual(await estadosDasDependencias([], { config: CONFIG }), new Map());
   });
   it('fechada sem concluir segura a obra como uma aberta', () => {
     const estados = new Map([[1, 'fechada_sem_concluir'], [2, 'closed']]);

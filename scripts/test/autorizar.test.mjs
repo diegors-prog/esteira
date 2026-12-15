@@ -1,7 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   CONTRATO,
+  MAX_ANOTACOES_CONFIG,
+  MODOS,
   decidir,
   erroDaCredencial,
   errosDoContrato,
@@ -9,29 +16,37 @@ import {
   linhaDaDecisao,
   numeroDoEvento,
   pessoasCom,
+  relatorioDeConfigInvalida,
+  saidasDoConfig,
 } from '../autorizar.mjs';
+import { ErroDeConfig, resumoDosErros, validarConfig } from '../config.mjs';
 import { marcadorBot } from '../lib.mjs';
 import {
   BOT_ACTIONS,
   CONFIG,
-  DIEGO,
+  CONFIG_SO_RESPONDE,
   ESTRANHO,
   ISSUE_ABERTA,
+  PESSOA_B,
+  REPOSITORIO,
+  TITULAR,
   comentario,
   eventoComentario,
   eventoDispatch,
   eventoLabel,
 } from './fixtures.mjs';
 
+const SCRIPT = fileURLToPath(new URL('../autorizar.mjs', import.meta.url));
+
 const pausa = (etapa) => comentario(BOT_ACTIONS, `${marcadorBot('pausa', { etapa })}\nParei.`);
 const perguntas = () => comentario(BOT_ACTIONS, `${marcadorBot('perguntas')}\n1. ?`);
 
-function triagem(evento, { labels = [], comentarios = [], ator = DIEGO.login, issue = ISSUE_ABERTA } = {}) {
-  return decidir({ modo: 'triagem', evento, config: CONFIG, labels, comentarios, ator, issue });
+function triagem(evento, { labels = [], comentarios = [], ator = TITULAR.login, issue = ISSUE_ABERTA, config = CONFIG } = {}) {
+  return decidir({ modo: 'triagem', evento, config, labels, comentarios, ator, issue });
 }
 
-function implementar(evento, { labels = [], comentarios = [], ator = DIEGO.login, issue = ISSUE_ABERTA } = {}) {
-  return decidir({ modo: 'implementar', evento, config: CONFIG, labels, comentarios, ator, issue });
+function implementar(evento, { labels = [], comentarios = [], ator = TITULAR.login, issue = ISSUE_ABERTA, config = CONFIG } = {}) {
+  return decidir({ modo: 'implementar', evento, config, labels, comentarios, ator, issue });
 }
 
 describe('decidir · triagem', () => {
@@ -88,13 +103,25 @@ describe('decidir · triagem', () => {
     assert.equal(semComando.rodar, false);
   });
   it('responder exige a permissão "responder"', () => {
-    const r = triagem(eventoComentario('resposta', { user: { login: 'so-responde', type: 'User' } }), { labels: ['esteira:perguntas'] });
+    const resposta = eventoComentario('resposta', { user: PESSOA_B });
+    const r = triagem(resposta, { labels: ['esteira:perguntas'], config: CONFIG_SO_RESPONDE, ator: PESSOA_B.login });
     assert.equal(r.rodar, true);
+    assert.equal(r.acao, 'resposta');
+    // Quem não está no config não responde, mesmo sendo a pessoa de outro config.
+    const fora = triagem(resposta, { labels: ['esteira:perguntas'], ator: PESSOA_B.login });
+    assert.equal(fora.rodar, false);
+    assert.equal(fora.motivo, 'pessoa não autorizada');
+  });
+  it('quem só responde não pede: label e disparo manual são ignorados', () => {
+    const label = triagem(eventoLabel('esteira:ideia', { sender: PESSOA_B }), { config: CONFIG_SO_RESPONDE, ator: PESSOA_B.login });
+    assert.equal(label.motivo, 'pessoa não autorizada');
+    const manual = triagem(eventoDispatch(7, PESSOA_B), { config: CONFIG_SO_RESPONDE, ator: PESSOA_B.login });
+    assert.equal(manual.motivo, 'pessoa não autorizada');
   });
   it('workflow_dispatch: pessoa com "pedir" roda; input inválido não', () => {
     assert.equal(triagem(eventoDispatch(7), { labels: ['esteira:ideia'] }).acao, 'manual');
     assert.equal(triagem(eventoDispatch(7, ESTRANHO), { ator: ESTRANHO.login }).rodar, false);
-    assert.equal(filtroInicial({ modo: 'triagem', evento: eventoDispatch('7; echo'), config: CONFIG, ator: DIEGO.login }).rodar, false);
+    assert.equal(filtroInicial({ modo: 'triagem', evento: eventoDispatch('7; echo'), config: CONFIG, ator: TITULAR.login }).rodar, false);
   });
   it('workflow_dispatch: "#7", como o GitHub mostra a issue, também roda', () => {
     assert.equal(triagem(eventoDispatch('#7')).acao, 'manual');
@@ -113,8 +140,15 @@ describe('decidir · implementar', () => {
     assert.equal(implementar(eventoComentario('não aprovado'), { labels: ['esteira:proposta'] }).rodar, false);
   });
   it('quem só responde não aprova; estranho também não', () => {
-    const soResponde = { login: 'so-responde', type: 'User' };
-    assert.equal(implementar(eventoComentario('aprovado', { user: soResponde }), { labels: ['esteira:proposta'] }).rodar, false);
+    const soResponde = implementar(eventoComentario('aprovado', { user: PESSOA_B }), {
+      labels: ['esteira:proposta'], config: CONFIG_SO_RESPONDE, ator: PESSOA_B.login,
+    });
+    assert.equal(soResponde.rodar, false);
+    assert.equal(soResponde.motivo, 'pessoa não autorizada');
+    const manual = implementar(eventoDispatch(7, PESSOA_B), {
+      labels: ['esteira:proposta'], config: CONFIG_SO_RESPONDE, ator: PESSOA_B.login,
+    });
+    assert.equal(manual.rodar, false);
     assert.equal(implementar(eventoComentario('aprovado', { user: ESTRANHO }), { labels: ['esteira:proposta'] }).rodar, false);
   });
   it('estado errado não implementa', () => {
@@ -151,8 +185,8 @@ describe('decidir · implementar', () => {
 
 describe('decidir · ajustar', () => {
   const pr = { numero: 9, estado: 'open', branch: 'feature/7-filtro', mesmoRepo: true, corpo: 'texto\n\nCloses #7' };
-  const evento = (body, user = DIEGO) => eventoComentario(body, { user, numero: 9, pr: true });
-  const ajustar = (ev, prDados = pr) => decidir({ modo: 'ajustar', evento: ev, config: CONFIG, ator: DIEGO.login, pr: prDados });
+  const evento = (body, user = TITULAR) => eventoComentario(body, { user, numero: 9, pr: true });
+  const ajustar = (ev, prDados = pr) => decidir({ modo: 'ajustar', evento: ev, config: CONFIG, ator: TITULAR.login, pr: prDados });
 
   it('@claude de quem pode responder num PR feature/ → roda e acha a issue', () => {
     const r = ajustar(evento('@claude troca o texto do botão'));
@@ -247,10 +281,17 @@ describe('linhaDaDecisao', () => {
 });
 
 describe('pessoasCom', () => {
-  it('lista os logins com a permissão, na ordem da config', () => {
-    assert.deepEqual(pessoasCom(CONFIG, 'responder'), ['diegors-prog', 'so-responde']);
-    assert.deepEqual(pessoasCom(CONFIG, 'aprovar'), ['diegors-prog']);
+  it('lista os logins com a permissão', () => {
+    assert.deepEqual(pessoasCom(CONFIG, 'responder'), ['pessoa-a']);
+    assert.deepEqual(pessoasCom(CONFIG, 'aprovar'), ['pessoa-a']);
+    assert.deepEqual(pessoasCom(CONFIG_SO_RESPONDE, 'responder'), ['pessoa-b']);
+    assert.deepEqual(pessoasCom(CONFIG_SO_RESPONDE, 'aprovar'), []);
     assert.deepEqual(pessoasCom({ pessoas: {} }, 'responder'), []);
+  });
+  it('na ordem da config', () => {
+    const duas = { pessoas: { 'pessoa-b': { pode: ['responder'] }, 'pessoa-a': { pode: ['pedir', 'responder'] } } };
+    assert.deepEqual(pessoasCom(duas, 'responder'), ['pessoa-b', 'pessoa-a']);
+    assert.deepEqual(pessoasCom(duas, 'pedir'), ['pessoa-a']);
   });
 });
 
@@ -313,5 +354,197 @@ describe('credencial do Claude', () => {
     assert.match(erroDaCredencial('falta'), /falta o segredo CLAUDE_CODE_OAUTH_TOKEN/);
     assert.match(erroDaCredencial(undefined), /falta o segredo/);
     assert.match(erroDaCredencial('OK'), /falta o segredo/);
+  });
+});
+
+describe('saidasDoConfig', () => {
+  it('triagem: base, rodadas, Node, modelo da triagem, canal e o config normalizado em JSON de uma linha', () => {
+    const saidas = saidasDoConfig(CONFIG, 'triagem');
+    assert.deepEqual(saidas, {
+      base: 'trunk',
+      max_rodadas: '2',
+      config: JSON.stringify(CONFIG),
+      node: '22',
+      modelo: 'sonnet',
+      canal: 'nenhum',
+    });
+    assert.ok(!/[\r\n]/.test(saidas.config), saidas.config);
+    assert.deepEqual(JSON.parse(saidas.config), CONFIG);
+  });
+
+  it('obras (implementar, ajustar e corrigir-ci): o mesmo, com o modelo da obra', () => {
+    const triagem = saidasDoConfig(CONFIG, 'triagem');
+    for (const modo of MODOS.filter((m) => m !== 'triagem')) {
+      assert.deepEqual(saidasDoConfig(CONFIG, modo), { ...triagem, modelo: 'opus' }, modo);
+    }
+  });
+
+  it('cada valor vem do config: nada fica fixo no código', () => {
+    const { erros, config } = validarConfig({
+      ...CONFIG,
+      branches: { base: 'develop' },
+      stack: { node: '24' },
+      modelos: { triagem: 'haiku', obra: 'claude-opus-5-5' },
+      rodadas_perguntas: 4,
+      aviso: { canal: 'telegram', origens: {} },
+    });
+    assert.deepEqual(erros, []);
+    assert.deepEqual(saidasDoConfig(config, 'triagem'), {
+      base: 'develop',
+      max_rodadas: '4',
+      config: JSON.stringify(config),
+      node: '24',
+      modelo: 'haiku',
+      canal: 'telegram',
+    });
+    assert.equal(saidasDoConfig(config, 'corrigir-ci').modelo, 'claude-opus-5-5');
+  });
+
+  it('o config sai normalizado mesmo fora de ordem; config inválido (inclusive da v1) lança ErroDeConfig', () => {
+    const foraDeOrdem = Object.fromEntries(Object.entries(CONFIG).reverse());
+    assert.equal(saidasDoConfig(foraDeOrdem, 'triagem').config, JSON.stringify(CONFIG));
+    for (const ruim of [{ ...CONFIG, versao: 1 }, { ...CONFIG, branch_base: 'trunk' }, null, undefined]) {
+      assert.throws(() => saidasDoConfig(ruim, 'triagem'), ErroDeConfig, JSON.stringify(ruim));
+    }
+  });
+
+  it('modo desconhecido lança', () => {
+    for (const modo of ['', 'obra', 'TRIAGEM', undefined]) {
+      assert.throws(() => saidasDoConfig(CONFIG, modo), /modo desconhecido/, String(modo));
+    }
+  });
+});
+
+describe('relatorioDeConfigInvalida', () => {
+  it('uma anotação escapada por erro, o resumo da execução e a frase fixa com o total', () => {
+    const erros = ['versao: precisa ser 2', 'a 100%\r\n::warning::x'];
+    const r = relatorioDeConfigInvalida(erros);
+    assert.deepEqual(r.anotacoes, [
+      '::error::config inválida: versao: precisa ser 2',
+      '::error::config inválida: a 100%25%0D%0A::warning::x',
+    ]);
+    assert.equal(r.mensagem, 'config inválida (2 erro(s); veja o resumo da execução)');
+    assert.equal(r.resumo, resumoDosErros(erros));
+    assert.match(r.resumo, /^### Config inválida\n/);
+  });
+
+  it('muitos erros: 9 anotações, porque a frase final também é um ::error:: e o GitHub mostra 10 por passo', () => {
+    const erros = Array.from({ length: 60 }, (_, i) => `erro ${i + 1}`);
+    const r = relatorioDeConfigInvalida(erros);
+    assert.equal(MAX_ANOTACOES_CONFIG, 10);
+    assert.equal(r.anotacoes.length, MAX_ANOTACOES_CONFIG - 1);
+    assert.equal(r.anotacoes.at(-1), '::error::config inválida: erro 9');
+    assert.equal(r.mensagem, 'config inválida (60 erro(s); veja o resumo da execução)');
+    assert.match(r.resumo, /\nerro 50\n\(\+10\)\n```\n$/);
+  });
+});
+
+/** Saídas gravadas no GITHUB_OUTPUT (nome<<DELIMITADOR, valor, DELIMITADOR). */
+function lerSaidas(texto) {
+  const saidas = {};
+  const linhas = texto.split('\n');
+  for (let i = 0; i < linhas.length; i++) {
+    const m = /^([A-Za-z_][A-Za-z0-9_-]*)<<(ESTEIRA_[0-9a-f-]+)$/.exec(linhas[i]);
+    if (!m) continue;
+    const valor = [];
+    for (i += 1; i < linhas.length && linhas[i] !== m[2]; i++) valor.push(linhas[i]);
+    saidas[m[1]] = valor.join('\n');
+  }
+  return saidas;
+}
+
+describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
+  // Sem token e sem rede. O config é lido antes do evento e da API: um inválido falha antes de tudo (nem há
+  // GITHUB_EVENT_PATH), e um válido com uma pessoa de fora para no filtro barato, sem chamar a API.
+  /** conteudo: o texto do .esteira/config.json; undefined = sem o arquivo; null = uma pasta no lugar dele. */
+  function rodarDecidir(conteudo, evento) {
+    const pasta = mkdtempSync(join(tmpdir(), 'esteira-decidir-'));
+    try {
+      if (conteudo === null) mkdirSync(join(pasta, '.esteira', 'config.json'), { recursive: true });
+      else if (conteudo !== undefined) {
+        mkdirSync(join(pasta, '.esteira'));
+        writeFileSync(join(pasta, '.esteira', 'config.json'), conteudo);
+      }
+      const resumo = join(pasta, 'resumo.md');
+      const saida = join(pasta, 'saida.txt');
+      const env = { ...process.env, GITHUB_STEP_SUMMARY: resumo, GITHUB_OUTPUT: saida, GITHUB_REPOSITORY: REPOSITORIO };
+      for (const nome of ['GITHUB_EVENT_PATH', 'GITHUB_EVENT_NAME', 'GITHUB_ACTOR', 'GITHUB_TOKEN', 'ESTEIRA_TOKEN', 'NODE_TEST_CONTEXT']) {
+        delete env[nome];
+      }
+      if (evento) {
+        env.GITHUB_EVENT_PATH = join(pasta, 'evento.json');
+        env.GITHUB_EVENT_NAME = evento.nome;
+        writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify(evento.payload));
+      }
+      const r = spawnSync(process.execPath, [SCRIPT, 'triagem'], { cwd: pasta, env, encoding: 'utf8' });
+      const conteudoDe = (arquivo) => (existsSync(arquivo) ? readFileSync(arquivo, 'utf8') : '');
+      const anotacoes = (texto) => String(texto ?? '').split('\n').filter((linha) => linha.startsWith('::error::'));
+      return {
+        status: r.status,
+        stderr: String(r.stderr ?? ''),
+        erros: anotacoes(r.stderr),
+        total: anotacoes(r.stdout).length + anotacoes(r.stderr).length,
+        resumo: conteudoDe(resumo),
+        output: conteudoDe(saida),
+      };
+    } finally {
+      rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+
+  it('config válido e pessoa de fora: não roda, sem API, e as saídas do config vão para o GITHUB_OUTPUT', () => {
+    const r = rodarDecidir(JSON.stringify(CONFIG), eventoComentario('oi', { user: ESTRANHO }));
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.erros, []);
+    assert.equal(r.resumo, '');
+    const saidas = lerSaidas(r.output);
+    assert.equal(saidas.rodar, 'false');
+    assert.equal(saidas.motivo, 'pessoa não autorizada');
+    assert.equal(saidas.pessoas_responder, 'pessoa-a');
+    for (const [nome, valor] of Object.entries(saidasDoConfig(CONFIG, 'triagem'))) assert.equal(saidas[nome], valor, nome);
+    assert.equal(saidas.config, JSON.stringify(CONFIG));
+    assert.equal(saidas.canal, 'nenhum');
+  });
+
+  it('12 erros: sai 1 com 10 ::error:: (9 erros e a frase final), o resumo traz todos e nenhuma saída é gravada', () => {
+    const extras = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`extra${i + 1}`, i]));
+    const r = rodarDecidir(JSON.stringify({ ...CONFIG, ...extras }));
+    assert.equal(r.status, 1);
+    assert.equal(r.total, MAX_ANOTACOES_CONFIG);
+    assert.deepEqual(r.erros, [
+      ...Array.from({ length: 9 }, (_, i) => `::error::config inválida: chave desconhecida: "extra${i + 1}"`),
+      '::error::config inválida (12 erro(s); veja o resumo da execução)',
+    ]);
+    assert.match(r.resumo, /^### Config inválida\n\n```text\n/);
+    for (let i = 1; i <= 12; i++) assert.ok(r.resumo.includes(`\nchave desconhecida: "extra${i}"\n`), `extra${i}`);
+    assert.equal(r.output, '');
+  });
+
+  it('config da v1, ou sem o arquivo: 1 erro, que diz o que fazer, e nenhuma saída', () => {
+    const v1 = rodarDecidir(JSON.stringify({ versao: 1, pessoas: {}, branch_base: 'trunk', max_rodadas_perguntas: 2 }));
+    assert.equal(v1.status, 1);
+    assert.deepEqual(v1.erros, [
+      '::error::config inválida: versao: a versão 1 não é aceita; veja o exemplo da v2 em modelos/config.json do núcleo',
+      '::error::config inválida (1 erro(s); veja o resumo da execução)',
+    ]);
+    assert.match(v1.resumo, /veja o exemplo da v2 em modelos\/config\.json/);
+    assert.equal(v1.output, '');
+
+    const sem = rodarDecidir(undefined);
+    assert.equal(sem.status, 1);
+    assert.deepEqual(sem.erros, [
+      '::error::config inválida: falta o .esteira/config.json na branch padrão',
+      '::error::config inválida (1 erro(s); veja o resumo da execução)',
+    ]);
+    assert.equal(sem.output, '');
+  });
+
+  it('erro que não é de config (uma pasta no lugar do arquivo) sobe como está: sem resumo e sem saída', () => {
+    const r = rodarDecidir(null);
+    assert.equal(r.status, 1);
+    assert.equal(r.erros.length, 1, r.erros.join('\n'));
+    assert.match(r.erros[0], /^::error::EISDIR/);
+    assert.equal(r.resumo, '');
+    assert.equal(r.output, '');
   });
 });

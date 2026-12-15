@@ -133,57 +133,11 @@ export function comandoAnotacao(nivel, texto) {
 }
 
 // ---------------------------------------------------------------------------
-// Configuração e evento
+// Permissões e evento
 // ---------------------------------------------------------------------------
 
-export function validarConfig(config) {
-  if (!config || typeof config !== 'object' || Array.isArray(config)) {
-    throw new Error('config inválida: não é um objeto');
-  }
-  const erros = [];
-  if (config.versao !== 1) erros.push('versao deve ser 1');
-  if (!config.pessoas || typeof config.pessoas !== 'object' || Array.isArray(config.pessoas)) {
-    erros.push('pessoas deve ser um objeto');
-  } else {
-    for (const [login, pessoa] of Object.entries(config.pessoas)) {
-      if (!pessoa || !Array.isArray(pessoa.pode)) erros.push(`pessoas.${login}.pode deve ser uma lista`);
-    }
-  }
-  if (!Array.isArray(config.implementar_tamanhos)) erros.push('implementar_tamanhos deve ser uma lista');
-  if (!Number.isInteger(config.max_rodadas_perguntas) || config.max_rodadas_perguntas < 1) {
-    erros.push('max_rodadas_perguntas deve ser inteiro >= 1');
-  }
-  if (!Array.isArray(config.especialistas)) erros.push('especialistas deve ser uma lista');
-  if (typeof config.branch_base !== 'string' || !/^[A-Za-z0-9._/-]+$/.test(config.branch_base)) {
-    erros.push('branch_base inválida');
-  }
-  if (!config.comandos || !Array.isArray(config.comandos.aprovar) || !Array.isArray(config.comandos.tentar_de_novo)) {
-    erros.push('comandos.aprovar e comandos.tentar_de_novo devem ser listas');
-  }
-  if (erros.length) throw new Error(`config inválida: ${erros.join('; ')}`);
-  return config;
-}
-
-/** Config do arquivo da branch padrão: só o job decidir e a guarda leem o arquivo. */
-export function lerConfigDoArquivo(caminho = '.esteira/config.json') {
-  return validarConfig(JSON.parse(readFileSync(caminho, 'utf8')));
-}
-
-/**
- * Config já validada pelo decidir, vinda em ESTEIRA_CONFIG (a saída config do job). Fora dos workflows (testes,
- * sessão local), sem ESTEIRA_CONFIG, lê o arquivo.
- */
-export function lerConfig(env = process.env) {
-  const texto = String(env.ESTEIRA_CONFIG ?? '').trim();
-  if (!texto) return lerConfigDoArquivo();
-  let config;
-  try {
-    config = JSON.parse(texto);
-  } catch {
-    throw new Error('ESTEIRA_CONFIG não é JSON válido');
-  }
-  return validarConfig(config);
-}
+// A validação e a leitura do config (v2) moram em config.mjs, que importa este arquivo (o contrário seria um ciclo).
+// Aqui ficam só as consultas a um config já normalizado.
 
 export function lerEvento(caminho = process.env.GITHUB_EVENT_PATH) {
   if (!caminho) throw new Error('GITHUB_EVENT_PATH não definido');

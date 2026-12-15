@@ -2,8 +2,9 @@
 //   G → comentário "grande" e para | dependência aberta → esteira:bloqueada e para
 //   sem proposta / proposta editada depois do PO / sem tamanho / tamanho fora da config → alerta e para
 //   senão → esteira:implementando, comentário "comecei", branch feature|fix/<n>-<slug>
-// CLI: node preparar-obra.mjs <n>  → saídas: seguir, branch, base, acao, aviso, hash
+// CLI: node preparar-obra.mjs <n>  (env ESTEIRA_CONFIG)  → saídas: seguir, branch, base, acao, aviso, hash
 
+import { lerConfig } from './config.mjs';
 import {
   caminhoRepo,
   ehExecucaoDireta,
@@ -12,7 +13,6 @@ import {
   gh,
   hashProposta,
   inteiroPositivo,
-  lerConfig,
   paginar,
   rodarCli,
   separarProposta,
@@ -125,7 +125,7 @@ async function main() {
   escreverSaida('acao', plano.acao);
   escreverSaida('seguir', seguir ? 'true' : 'false');
   escreverSaida('branch', branch);
-  escreverSaida('base', config.branch_base);
+  escreverSaida('base', config.branches.base);
   escreverSaida('aviso', aviso);
   // O contexto do Claude confere de novo este hash (a issue pode ser editada entre um passo e outro).
   escreverSaida('hash', seguir ? hashAprovado : '');

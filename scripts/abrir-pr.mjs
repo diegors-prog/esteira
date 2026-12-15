@@ -9,8 +9,9 @@
 // Roda num job SEM Claude, a partir da main (cópia confiável): a checagem de caminhos daqui não pode ter sido
 // trocada por um commit da obra.
 //
-// CLI (env): SAIDA, ISSUE, BRANCH  → saídas: aviso, pr (sucesso) | motivo (falha)
+// CLI (env): ESTEIRA_CONFIG, SAIDA, ISSUE, BRANCH  → saídas: aviso, pr (sucesso) | motivo (falha)
 
+import { lerConfig } from './config.mjs';
 import {
   acharSegredos,
   arquivosProibidos,
@@ -19,7 +20,6 @@ import {
   escreverSaida,
   gh,
   inteiroPositivo,
-  lerConfig,
   nomesLabels,
   repo,
   rodarCli,
@@ -84,7 +84,7 @@ async function main() {
   const numero = inteiroPositivo(process.env.ISSUE, 'ISSUE');
   const branch = String(process.env.BRANCH ?? '');
   if (!REGEX_BRANCH.test(branch)) falhar(`branch inválida: ${branch.slice(0, 80)}`);
-  const base = config.branch_base;
+  const base = config.branches.base;
 
   // Texto do Claude vira PR público, comentário e aviso: segredo achado = não publica (fail-closed).
   const segredos = acharSegredos(process.env.SAIDA);
