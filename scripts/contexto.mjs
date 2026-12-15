@@ -1,5 +1,7 @@
 // Monta o contexto da issue para o Claude: título, labels, pedido original, proposta atual e conversa.
 // Só entram comentários de pessoas da config e da própria esteira (repo público: estranho não entra no contexto).
+// Comentário que um adaptador escreveu por uma pessoa (marcador <!-- esteira:origem=<chave> -->) ganha o rótulo da
+// chave em aviso.origens do config; sem rótulo no config, entra sem marca.
 // CLI: node contexto.mjs <n> [caminho]   (padrão: $RUNNER_TEMP/esteira/issue.md)
 //   env ESTEIRA_CONFIG (a saída config do decidir); PROPOSTA_HASH (implementar): o bloco da proposta precisa ter este
 //   hash, senão falha (não monta contexto).
@@ -8,7 +10,6 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { lerConfig } from './config.mjs';
 import {
-  MARCADOR_LADINO,
   caminhoRepo,
   ehComentarioDaEsteira,
   ehExecucaoDireta,
@@ -19,6 +20,7 @@ import {
   inteiroPositivo,
   lerMarcadorBot,
   nomesLabels,
+  origemDoComentario,
   paginar,
   removerComentariosHtml,
   rodarCli,
@@ -39,11 +41,31 @@ function limpar(texto) {
   return removerComentariosHtml(texto).trim();
 }
 
-export function formatarComentario(comentario) {
+/**
+ * Rótulo da origem de um comentário de pessoa: o de aviso.origens para a chave do 1º marcador de origem, só por
+ * Object.hasOwn ("constructor" é uma chave válida no marcador, e o protótipo não pode virar rótulo), numa linha só.
+ * Chave fora do config, ou marcador malformado: sem rótulo, e o nome da chave não aparece.
+ */
+function rotuloDaOrigem(corpo, origens) {
+  const chave = origemDoComentario(corpo);
+  if (chave === null || !Object.hasOwn(origens, chave) || typeof origens[chave] !== 'string') return '';
+  const rotulo = umaLinha(origens[chave]);
+  return rotulo ? ` (${rotulo})` : '';
+}
+
+/**
+ * Um comentário no markdown do contexto. origens = aviso.origens do config (padrão: nenhuma). Qualquer coisa que não
+ * seja um objeto lança: chamado como .map(formatarComentario), o índice viria no lugar das origens e os rótulos
+ * sumiriam sem erro nenhum.
+ */
+export function formatarComentario(comentario, origens = {}) {
+  if (origens === null || typeof origens !== 'object' || Array.isArray(origens)) {
+    throw new Error('formatarComentario: origens precisa ser o objeto aviso.origens do config');
+  }
   const quando = String(comentario.created_at ?? '').replace('T', ' ').slice(0, 16);
-  let origem = '';
-  if (ehComentarioDaEsteira(comentario)) origem = ` (esteira: ${lerMarcadorBot(comentario.body)?.tipo ?? '?'})`;
-  else if (String(comentario.body ?? '').includes(MARCADOR_LADINO)) origem = ' (pelo Telegram, via Ladino)';
+  const origem = ehComentarioDaEsteira(comentario)
+    ? ` (esteira: ${lerMarcadorBot(comentario.body)?.tipo ?? '?'})`
+    : rotuloDaOrigem(comentario.body, origens);
   const autor = ehComentarioDaEsteira(comentario) ? 'esteira' : `@${comentario.user?.login ?? '?'}`;
   return `### ${autor} — ${quando}${origem}\n\n${limpar(comentario.body) || '_(vazio)_'}\n`;
 }
@@ -77,7 +99,8 @@ export function montarContexto({ issue, comentarios, config, limite = LIMITE_CON
   }
   const cabecalho = partes.join('\n');
 
-  let blocos = (comentarios ?? []).filter((c) => entraNoContexto(c, config)).map(formatarComentario);
+  const origens = config?.aviso?.origens ?? {};
+  let blocos = (comentarios ?? []).filter((c) => entraNoContexto(c, config)).map((c) => formatarComentario(c, origens));
   let omitidos = 0;
   const montar = () => {
     const conversa = blocos.length || omitidos ? ['', '## Conversa', ''] : ['', '## Conversa', '', '_(sem comentários)_'];

@@ -39,7 +39,6 @@ export const TIPOS_MARCADOR = Object.freeze([
 
 export const PROPOSTA_INICIO = '<!-- esteira:proposta:inicio -->';
 export const PROPOSTA_FIM = '<!-- esteira:proposta:fim -->';
-export const MARCADOR_LADINO = '<!-- esteira:origem=ladino -->';
 
 /**
  * Chave do marcador de origem `<!-- esteira:origem=<chave> -->`, que um adaptador (de chat, de e-mail...) põe no

@@ -60,7 +60,7 @@ describe('normalizarComando', () => {
     assert.equal(normalizarComando('"Pode   IMPLEMENTAR."'), 'pode implementar');
   });
   it('tira marcadores ocultos e linhas citadas', () => {
-    assert.equal(normalizarComando('aprovado\n<!-- esteira:origem=ladino -->'), 'aprovado');
+    assert.equal(normalizarComando('aprovado\n<!-- esteira:origem=chat -->'), 'aprovado');
     assert.equal(normalizarComando('> não aprovado\naprovado'), 'aprovado');
   });
   it('texto vazio vira string vazia', () => {
@@ -83,8 +83,8 @@ describe('ehComando', () => {
     assert.equal(ehComando('acho que está aprovado', APROVAR), false);
     assert.equal(ehComando('', APROVAR), false);
   });
-  it('comentário do Ladino com marcador conta', () => {
-    assert.equal(ehComando('aprovado\n\n<!-- esteira:origem=ladino -->', APROVAR), true);
+  it('comentário de adaptador com marcador conta', () => {
+    assert.equal(ehComando('aprovado\n\n<!-- esteira:origem=chat -->', APROVAR), true);
   });
 });
 
@@ -316,7 +316,7 @@ describe('acharSegredos', () => {
 });
 
 describe('regrasFaltandoNaMain', () => {
-  // Resposta real de GET /rules/branches/main do esteira-ladino em 12/12/2026 (ruleset final).
+  // Resposta real de GET /rules/branches/main de um repositório de teste em 12/12/2026 (ruleset final).
   const COMPLETO = [
     { type: 'deletion' },
     { type: 'non_fast_forward' },
