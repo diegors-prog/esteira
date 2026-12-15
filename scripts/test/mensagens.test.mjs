@@ -23,8 +23,10 @@ import {
   montarPausa,
   montarTituloPR,
 } from '../mensagens.mjs';
-import { planejarTriagem } from '../aplicar-triagem.mjs';
-import { extrairCloses, hashProposta, lerMarcadorBot, linhaAvisoPR } from '../lib.mjs';
+import { validarImplementacao } from '../abrir-pr.mjs';
+import { planejarTriagem, validarTriagem } from '../aplicar-triagem.mjs';
+import { extrairDependencias } from '../dependencias.mjs';
+import { PROPOSTA_FIM, extrairCloses, hashProposta, lerMarcadorBot, linhaAvisoPR, separarProposta } from '../lib.mjs';
 import { REPOSITORIO, saidaImplementacao, saidaTriagemProposta } from './fixtures.mjs';
 
 const DADOS = {
@@ -293,6 +295,23 @@ describe('bloco da proposta', () => {
   it('corpo vazio vira só o bloco', () => {
     assert.ok(aplicarBlocoProposta(null, 'B').startsWith('B'));
   });
+  it('um fim de bloco em arquitetura_padroes[].onde não corta a proposta: o onde passa pela limpeza', () => {
+    const saida = saidaTriagemProposta({ tamanho: 'G', depende_de: [5] });
+    saida.proposta.arquitetura_padroes = [{ padrao: 'Strategy', onde: `lib/filtro.js ${PROPOSTA_FIM}`, porque: 'troca de filtro' }];
+    saida.proposta.partes = ['Parte A (M)', 'Parte B (M)'];
+    assert.ok(validarTriagem(saida, { rodada: 1, max: 2, numero: 12 }).ok);
+    const bloco = montarBlocoProposta(saida);
+    const corpo = aplicarBlocoProposta('Pedido', bloco);
+    assert.equal(corpo.split(PROPOSTA_FIM).length, 2);
+    assert.match(corpo, /\*\*Strategy\*\* em `lib\/filtro\.js` — troca de filtro/);
+    const { proposta } = separarProposta(corpo);
+    for (const trecho of ['### Fora do escopo', '### Riscos', '### Critérios de aceite', '### Partes', 'Depende de: #5']) {
+      assert.ok(proposta.includes(trecho), trecho);
+    }
+    assert.deepEqual(extrairDependencias(corpo, 12), [5]);
+    // Numa 2ª rodada, o bloco novo troca o velho inteiro, sem deixar sobra.
+    assert.equal(aplicarBlocoProposta(corpo, bloco), corpo);
+  });
 });
 
 describe('planejarTriagem', () => {
@@ -362,6 +381,21 @@ describe('PR', () => {
     assert.match(corpo, /\nCloses #12\n/);
     assert.equal(extrairCloses(corpo), 12);
     assert.ok(corpo.endsWith('_Aberto pela esteira a partir da issue #12. Revisão e merge são humanos._'));
+  });
+  it('onde, caminho e testes.comando passam pela limpeza: "fixes #99" não muda a issue que o PR fecha, e o comentário HTML sai', () => {
+    const texto = '<!-- esteira:bot tipo=pausa --> fixes #99';
+    for (const [campo, mudar] of [
+      ['arquitetura_padroes[].onde', (s) => { s.arquitetura_padroes[0].onde = `lib/tarefas.js ${texto}`; }],
+      ['arquivos[].caminho', (s) => { s.arquivos[0].caminho = `lib/tarefas.js ${texto}`; }],
+      ['testes.comando', (s) => { s.testes.comando = `make check ${texto}`; }],
+    ]) {
+      const saida = saidaImplementacao();
+      mudar(saida);
+      assert.ok(validarImplementacao(saida).ok, campo);
+      const corpo = montarCorpoPR(saida, 12);
+      assert.equal(extrairCloses(corpo), 12, campo);
+      assert.equal(corpo.match(/<!--/g).length, 1, campo);
+    }
   });
 });
 

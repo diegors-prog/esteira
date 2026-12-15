@@ -186,7 +186,7 @@ export function montarBlocoProposta(saida) {
     '',
     '### Arquitetura e padrões',
     ...(p.arquitetura_padroes?.length
-      ? p.arquitetura_padroes.map((a) => `- **${umaLinha(livre(a.padrao))}** em \`${semCrase(umaLinha(a.onde))}\` — ${umaLinha(livre(a.porque))}`)
+      ? p.arquitetura_padroes.map((a) => `- **${umaLinha(livre(a.padrao))}** em \`${semCrase(umaLinha(livre(a.onde)))}\` — ${umaLinha(livre(a.porque))}`)
       : ['- nenhum padrão novo']),
     '',
     '### Fora do escopo',
@@ -282,10 +282,10 @@ export function montarTituloPR(titulo, tipo, numero) {
 /** Corpo do PR (contrato §10). */
 export function montarCorpoPR(saida, numero) {
   const padroes = saida.arquitetura_padroes?.length
-    ? saida.arquitetura_padroes.map((a) => `- **${umaLinha(livre(a.padrao))}** em \`${semCrase(umaLinha(a.onde))}\` — ${umaLinha(livre(a.porque))}`)
+    ? saida.arquitetura_padroes.map((a) => `- **${umaLinha(livre(a.padrao))}** em \`${semCrase(umaLinha(livre(a.onde)))}\` — ${umaLinha(livre(a.porque))}`)
     : ['- nenhum padrão novo'];
   const arquivos = saida.arquivos?.length
-    ? saida.arquivos.map((a) => `- \`${semCrase(umaLinha(a.caminho))}\` — ${umaLinha(livre(a.mudanca))}`)
+    ? saida.arquivos.map((a) => `- \`${semCrase(umaLinha(livre(a.caminho)))}\` — ${umaLinha(livre(a.mudanca))}`)
     : ['- (nenhum listado)'];
   const pendencias = livre(saida.pendencias);
   return [
@@ -303,7 +303,7 @@ export function montarCorpoPR(saida, numero) {
     ...arquivos,
     '',
     '## Testes',
-    `\`${semCrase(umaLinha(saida.testes.comando))}\` → ${saida.testes.passou ? 'passou ✅' : 'falhou ❌'}`,
+    `\`${semCrase(umaLinha(livre(saida.testes.comando)))}\` → ${saida.testes.passou ? 'passou ✅' : 'falhou ❌'}`,
     livre(saida.testes.detalhes),
     '',
     '## Como testar',
