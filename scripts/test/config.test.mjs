@@ -423,9 +423,9 @@ describe('config v2 · verificacao', () => {
     assert.deepEqual(comOutro(longo), [`verificacao.comandos: comando com mais de 100 caracteres: ${citado(longo)}`]);
   });
 
-  it('1ª palavra de rede, git e gh, sudo, npx e bunx, ou um embrulho que roda outro comando, não abre um comando', () => {
+  it('1ª palavra de rede, git e gh, sudo, npx, bunx, pnpx e corepack, ou um embrulho que roda outro comando, não abre um comando', () => {
     assert.deepEqual(PRIMEIRAS_PALAVRAS_PROIBIDAS, [
-      'git', 'gh', 'curl', 'wget', 'sudo', 'sh', 'bash', 'env', 'npx', 'bunx',
+      'git', 'gh', 'curl', 'wget', 'sudo', 'sh', 'bash', 'env', 'npx', 'bunx', 'pnpx', 'corepack',
       'command', 'exec', 'eval', 'builtin', 'xargs', 'timeout', 'time', 'nice', 'nohup', 'stdbuf', 'setsid', 'doas', 'su',
       'busybox',
     ]);
@@ -437,8 +437,13 @@ describe('config v2 · verificacao', () => {
     }
   });
 
-  it('npm exec, npm x, pnpm dlx, yarn dlx e bun x (baixam e rodam um pacote) e * no subcomando de npm, pnpm, yarn e bun', () => {
-    assert.deepEqual(DUAS_PALAVRAS_PROIBIDAS, ['npm exec', 'npm x', 'pnpm dlx', 'yarn dlx', 'bun x']);
+  it('npm, pnpm, yarn e bun: nenhuma palavra antes do "--" é um subcomando que baixa ou roda outro programa, nem tem *', () => {
+    assert.deepEqual(DUAS_PALAVRAS_PROIBIDAS, [
+      'npm exec', 'npm x', 'npm explore', 'npm init', 'npm create',
+      'pnpm dlx', 'pnpm exec', 'pnpm create',
+      'yarn dlx', 'yarn exec', 'yarn create',
+      'bun x', 'bun exec', 'bun create',
+    ]);
     for (const [comando, trecho] of [
       ['bun x vitest', 'bun x'], ['npm exec jest', 'npm exec'], ['npm x jest', 'npm x'], ['pnpm dlx jest', 'pnpm dlx'],
       ['yarn dlx jest', 'yarn dlx'], ['npm *', 'npm *'], ['pnpm *', 'pnpm *'], ['yarn *', 'yarn *'], ['bun *', 'bun *'],
@@ -446,11 +451,20 @@ describe('config v2 · verificacao', () => {
       // A mesma normalização da 1ª palavra (caixa, pasta e atribuições), e as opções antes do subcomando contam.
       ['NPM Exec jest', 'NPM Exec'], ['ferramentas/npm x jest', 'ferramentas/npm x'], ['FOO=1 bun x vitest', 'bun x'],
       ['npm --yes exec jest', 'npm --yes exec'], ['pnpm --filter * test', 'pnpm --filter *'],
+      // Os outros que baixam ou rodam um programa.
+      ['pnpm exec jest', 'pnpm exec'], ['yarn exec *', 'yarn exec'], ['bun exec x', 'bun exec'], ['npm explore x', 'npm explore'],
+      ['npm init vite', 'npm init'], ['npm create vite', 'npm create'], ['pnpm create vite', 'pnpm create'],
+      ['yarn create vite', 'yarn create'], ['bun create vite', 'bun create'],
+      // Uma opção com valor empurra o subcomando: toda palavra antes do "--" conta.
+      ['npm --prefix foo exec jest', 'npm --prefix foo exec'], ['npm -w foo exec *', 'npm -w foo exec'],
+      ['pnpm -C . dlx jest', 'pnpm -C . dlx'], ['bun --cwd . x vitest', 'bun --cwd . x'],
+      ['npm --workspace foo *', 'npm --workspace foo *'], ['npm run *', 'npm run *'],
     ]) {
       assert.deepEqual(comOutro(comando), [`verificacao.comandos: "${trecho}" não pode abrir um comando de verificação`], comando);
     }
     for (const comando of ['npm test', 'npm run lint', 'pnpm test', 'yarn test', 'bun test', 'make check', 'node --test',
-      'npm --silent test', 'npm test -- *', 'pnpm -r test', 'npm']) {
+      'npm --silent test', 'npm test -- *', 'pnpm -r test', 'npm', 'npm run test -- exec *', 'pnpm --filter web test',
+      'yarn workspaces foreach run test', 'npm run build -- --init']) {
       assert.deepEqual(comOutro(comando), [], comando);
     }
   });

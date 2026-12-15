@@ -72,20 +72,28 @@ export const REGEX_NODE = /^(?:2[2-9]|30)$/;
 export const REGEX_COMANDO = /^[A-Za-z0-9][A-Za-z0-9 ._/*:=@+-]{0,99}$/;
 
 /**
- * Programas que não abrem um comando de verificação: rede, git e gh, sudo, o que baixa e roda um pacote (npx, bunx) e
- * os embrulhos que rodam o comando que vem depois (env, timeout, xargs...): com eles, qualquer programa passaria.
+ * Programas que não abrem um comando de verificação: rede, git e gh, sudo, o que baixa e roda um pacote (npx, bunx,
+ * pnpx; o corepack roda o gerenciador que for, também o dlx dele) e os embrulhos que rodam o comando que vem depois
+ * (env, timeout, xargs...): com eles, qualquer programa passaria.
  */
 export const PRIMEIRAS_PALAVRAS_PROIBIDAS = Object.freeze([
-  'git', 'gh', 'curl', 'wget', 'sudo', 'sh', 'bash', 'env', 'npx', 'bunx',
+  'git', 'gh', 'curl', 'wget', 'sudo', 'sh', 'bash', 'env', 'npx', 'bunx', 'pnpx', 'corepack',
   'command', 'exec', 'eval', 'builtin', 'xargs', 'timeout', 'time', 'nice', 'nohup', 'stdbuf', 'setsid', 'doas', 'su',
   'busybox',
 ]);
 
 /**
- * Os equivalentes de npx e bunx em duas palavras (programa e subcomando): também baixam e rodam um pacote. Depois de
- * npm, pnpm, yarn ou bun, o subcomando não pode ter *: "npm *" liberaria o "npm exec" e o resto.
+ * Os equivalentes de npx e bunx em duas palavras (programa e subcomando): baixam e rodam um pacote (dlx, x, create,
+ * init) ou rodam qualquer programa (exec, explore). Depois de npm, pnpm, yarn ou bun, nenhuma palavra antes do "--" pode
+ * ser um desses subcomandos nem ter *: "npm *" liberaria o "npm exec", e uma opção com valor ("npm --prefix x exec")
+ * empurra o subcomando para a frente.
  */
-export const DUAS_PALAVRAS_PROIBIDAS = Object.freeze(['npm exec', 'npm x', 'pnpm dlx', 'yarn dlx', 'bun x']);
+export const DUAS_PALAVRAS_PROIBIDAS = Object.freeze([
+  'npm exec', 'npm x', 'npm explore', 'npm init', 'npm create',
+  'pnpm dlx', 'pnpm exec', 'pnpm create',
+  'yarn dlx', 'yarn exec', 'yarn create',
+  'bun x', 'bun exec', 'bun create',
+]);
 
 /** npm, pnpm, yarn e bun: os programas das formas de duas palavras. */
 const GERENCIADORES = new Set(DUAS_PALAVRAS_PROIBIDAS.map((forma) => forma.split(' ')[0]));
@@ -338,12 +346,14 @@ function comandoValido(comando, erros) {
     return false;
   }
   if (GERENCIADORES.has(programa)) {
-    // O subcomando é a 1ª palavra depois das opções: "npm --yes exec" também é o npm exec, e nem a opção pode ter *.
-    const fim = resto.findIndex((parte) => !parte.startsWith('-'));
-    const ateSubcomando = fim === -1 ? resto : resto.slice(0, fim + 1);
-    const subcomando = (resto[fim] ?? '').toLowerCase();
-    if (ateSubcomando.some((parte) => parte.includes('*')) || DUAS_PALAVRAS_PROIBIDAS.includes(`${programa} ${subcomando}`)) {
-      erros.push(`verificacao.comandos: ${citar([palavra, ...ateSubcomando].join(' '))} não pode abrir um comando de verificação`);
+    // Toda palavra antes do "--" conta: não dá para saber qual opção leva valor ("npm --prefix x exec" é o npm exec).
+    // Depois do "--" vêm só os argumentos do script ("npm run test -- *").
+    const separador = resto.indexOf('--');
+    const antes = separador === -1 ? resto : resto.slice(0, separador);
+    const proibida = antes.findIndex((parte) => parte.includes('*')
+      || DUAS_PALAVRAS_PROIBIDAS.includes(`${programa} ${parte.toLowerCase()}`));
+    if (proibida !== -1) {
+      erros.push(`verificacao.comandos: ${citar([palavra, ...antes.slice(0, proibida + 1)].join(' '))} não pode abrir um comando de verificação`);
       return false;
     }
   }
