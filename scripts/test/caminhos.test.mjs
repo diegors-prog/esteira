@@ -1,21 +1,34 @@
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { REGEX_REF, lerListaDeArquivos, motivoBranchAusente, motivoDaConferencia, motivoNaoConseguiu } from '../caminhos.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  REGEX_REF, argumentosDasBases, argumentosDoDiff, lerListaDeArquivos, motivoBranchAusente, motivoDasBases,
+  motivoDaConferencia, motivoNaoConseguiu,
+} from '../caminhos.mjs';
 import { topoMudou } from '../ajuste.mjs';
+import { CONFIG } from './fixtures.mjs';
+
+const SCRIPT = fileURLToPath(new URL('../caminhos.mjs', import.meta.url));
+
+/** Token falso montado na hora: o texto do teste não tem nada com cara de segredo. */
+const TOKEN_FALSO = `gh${'p'}_${'a'.repeat(30)}`;
 
 describe('caminhos: motivo quando a branch não chegou ao GitHub', () => {
   it('sem saída do Claude: diz que nem o envio automático funcionou', () => {
-    const m = motivoBranchAusente('feature/2-x', '');
-    assert.match(m, /feature\/2-x não chegou ao GitHub, nem pelo envio automático/);
-    assert.match(m, /aba Summary/);
+    assert.equal(motivoBranchAusente('esteira/2-x', ''),
+      'a branch esteira/2-x não chegou ao GitHub, nem pelo envio automático do fim da obra (veja o resumo da execução, na aba Summary)');
   });
   it('o Claude disse que não conseguiu: vale o resumo dele', () => {
     const saida = JSON.stringify({ status: 'nao_consegui', resumo: 'Os testes não rodam\nporque falta X.' });
-    assert.equal(motivoBranchAusente('feature/2-x', saida), 'o Claude não conseguiu implementar: Os testes não rodam porque falta X.');
+    assert.equal(motivoBranchAusente('esteira/2-x', saida), 'o Claude não conseguiu implementar: Os testes não rodam porque falta X.');
   });
   it('resumo com cara de segredo não vai para o comentário (mas o "não consegui" continua valendo)', () => {
-    const saida = JSON.stringify({ status: 'nao_consegui', resumo: 'token ghp_abcdefghijklmnopqrstuvwxyz0123' });
-    const m = motivoBranchAusente('feature/2-x', saida);
+    const saida = JSON.stringify({ status: 'nao_consegui', resumo: `token ${TOKEN_FALSO}` });
+    const m = motivoBranchAusente('esteira/2-x', saida);
     assert.equal(m, 'o Claude disse que não conseguiu implementar (veja o resumo da execução, na aba Summary)');
     assert.doesNotMatch(m, /ghp_/);
   });
@@ -48,8 +61,7 @@ describe('caminhos: decisão depois do diff', () => {
   });
   it('caminho protegido vence e o alerta nunca some, mesmo com "nao_consegui"', () => {
     const m = motivoDaConferencia({ branch: 'b', proibidos: ['.github/workflows/ci.yml'], saidaTexto: naoConseguiu });
-    assert.match(m, /^a branch b mexeu em caminho protegido: \.github\/workflows\/ci\.yml/);
-    assert.match(m, /não conseguiu implementar: faltou X/);
+    assert.equal(m, 'a branch b mexeu em caminho protegido: .github/workflows/ci.yml; o Claude não conseguiu implementar: faltou X');
   });
   it('lista longa resume e o texto cabe em 300', () => {
     const proibidos = Array.from({ length: 6 }, (_, i) => `.github/${'x'.repeat(80)}${i}.yml`);
@@ -57,23 +69,297 @@ describe('caminhos: decisão depois do diff', () => {
     assert.match(m, /mexeu em caminho protegido/);
     assert.ok(Array.from(m).length <= 300);
   });
+  it('mais de 3: mostra os 3 primeiros e conta o resto', () => {
+    const m = motivoDaConferencia({ branch: 'b', proibidos: ['.github/a', '.github/b', '.github/c', '.github/d', '.github/e'] });
+    assert.equal(m, 'a branch b mexeu em caminho protegido: .github/a, .github/b, .github/c (+2)');
+  });
+  it('o nome cru do git vai para o comentário por nomeSeguro: acento legível, nada de quebra, marcador ou menção', () => {
+    const m = motivoDaConferencia({
+      branch: 'esteira/2-x',
+      proibidos: ['.claude/é/x', 'docs/CLAUDE.md', '.github/a\nb <!-- x -->@dono.yml'],
+    });
+    assert.equal(m, 'a branch esteira/2-x mexeu em caminho protegido: ".claude/é/x", docs/CLAUDE.md, '
+      + '".github/a\\nb \\u003c\\u0021-- x --\\u003e\\u0040dono.yml"');
+    assert.ok(!m.includes('\n') && !m.includes('<') && !m.includes('>') && !m.includes('@'), m);
+  });
   it('sem caminho protegido, o "nao_consegui" do Claude vira o motivo', () => {
     assert.equal(motivoDaConferencia({ branch: 'b', proibidos: [], saidaTexto: naoConseguiu }), 'o Claude não conseguiu implementar: faltou X');
   });
 });
 
+describe('caminhos: uma base de merge só', () => {
+  const sha = (letra) => letra.repeat(40);
+  const MOTIVO_DUAS = 'a branch esteira/2-x tem 2 bases de merge com trunk; '
+    + 'a conferência de caminhos precisa de uma só (refaça a obra a partir da base)';
+
+  it('as bases vêm do git merge-base --all, com os mesmos refs do diff', () => {
+    assert.deepEqual(argumentosDasBases('trunk', 'esteira/2-x'), ['merge-base', '--all', 'origin/trunk', 'origin/esteira/2-x']);
+  });
+  it('exatamente um commit: segue', () => {
+    assert.equal(motivoDasBases({ base: 'trunk', branch: 'esteira/2-x', saida: `${sha('a')}\n` }), '');
+  });
+  it('duas ou mais bases, ou nenhuma: o motivo diz quantas e a conferência não segue', () => {
+    assert.equal(motivoDasBases({ base: 'trunk', branch: 'esteira/2-x', saida: `${sha('a')}\n${sha('b')}\n` }), MOTIVO_DUAS);
+    assert.match(motivoDasBases({ base: 'trunk', branch: 'b', saida: `${sha('a')}\n${sha('b')}\n${sha('c')}\n` }),
+      /^a branch b tem 3 bases de merge com trunk;/);
+    for (const saida of ['', '\n', undefined, null]) {
+      assert.match(motivoDasBases({ base: 'trunk', branch: 'b', saida }), /^a branch b tem 0 bases de merge com trunk;/);
+    }
+  });
+  it('os nomes vão para comentário público por nomeSeguro, e o texto cabe em 300', () => {
+    const m = motivoDasBases({ base: 'trunk', branch: 'www.exemplo.com', saida: '' });
+    assert.ok(m.startsWith('a branch "www') && !m.includes('www.'), m);
+    const longo = motivoDasBases({ base: `b/${'x'.repeat(198)}`, branch: `esteira/1-${'y'.repeat(190)}`, saida: '' });
+    assert.ok(Array.from(longo).length <= 300, longo);
+  });
+});
+
 describe('caminhos: leitura da lista do git e nomes de branch', () => {
-  it('lê a saída do git diff --name-only', () => {
-    assert.deepEqual(lerListaDeArquivos('src/a.js\r\n.github/x.yml\n\n'), ['src/a.js', '.github/x.yml']);
+  it('o diff pede nomes crus (-z, core.quotePath=false), sem juntar renomeação e com todo submódulo', () => {
+    assert.deepEqual(argumentosDoDiff('trunk', 'esteira/2-x'), [
+      '-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none',
+      'origin/trunk...origin/esteira/2-x', '--',
+    ]);
+  });
+  it('lê a saída separada por NUL, cada nome como está (acento, espaço, aspas, tabulação e quebra de linha)', () => {
+    assert.deepEqual(lerListaDeArquivos('src/a.js\0.github/x.yml\0'), ['src/a.js', '.github/x.yml']);
+    assert.deepEqual(lerListaDeArquivos('lib/ação.js\0 com espaço \0linha\nnova.js\0a"b\tc\0'),
+      ['lib/ação.js', ' com espaço ', 'linha\nnova.js', 'a"b\tc']);
+    assert.deepEqual(lerListaDeArquivos('a\0\0b\0'), ['a', 'b']);
+  });
+  it('saída vazia é lista vazia', () => {
     assert.deepEqual(lerListaDeArquivos(''), []);
+    assert.deepEqual(lerListaDeArquivos(undefined), []);
+    assert.deepEqual(lerListaDeArquivos(null), []);
+  });
+  it('saída sem NUL no fim não veio com -z: lança, em vez de virar um nome só', () => {
+    for (const texto of ['src/a.js\n.github/x.yml\n', 'src/a.js', 'a\0b']) {
+      assert.throws(() => lerListaDeArquivos(texto), /^Error: a lista do git diff não veio separada por NUL \(falta o -z\)$/, JSON.stringify(texto));
+    }
   });
   it('branch válida não vira opção do git nem faixa de commits', () => {
-    assert.match('main', REGEX_REF);
-    assert.match('feature/12-filtro-de-concluidas', REGEX_REF);
+    assert.match('trunk', REGEX_REF);
+    assert.match('esteira/12-filtro-de-concluidas', REGEX_REF);
     assert.doesNotMatch('--output=x', REGEX_REF);
-    assert.doesNotMatch('main..HEAD', REGEX_REF);
-    assert.doesNotMatch('feature/12 x', REGEX_REF);
+    assert.doesNotMatch('trunk..HEAD', REGEX_REF);
+    assert.doesNotMatch('esteira/12 x', REGEX_REF);
     assert.doesNotMatch('', REGEX_REF);
+  });
+});
+
+const IDENTIDADE = ['-c', 'user.name=Teste', '-c', 'user.email=teste@exemplo.invalid', '-c', 'commit.gpgsign=false'];
+
+/** Saídas gravadas por escreverSaida (nome<<DELIMITADOR ... DELIMITADOR). */
+function lerSaidas(texto) {
+  const saidas = {};
+  const linhas = texto.split('\n');
+  for (let i = 0; i < linhas.length; i++) {
+    const m = /^([A-Za-z_][A-Za-z0-9_-]*)<<(ESTEIRA_[0-9a-f-]+)$/.exec(linhas[i]);
+    if (!m) continue;
+    const valor = [];
+    for (i += 1; i < linhas.length && linhas[i] !== m[2]; i++) valor.push(linhas[i]);
+    saidas[m[1]] = valor.join('\n');
+  }
+  return saidas;
+}
+
+let execucoes = 0;
+
+/**
+ * Roda o caminhos.mjs como o workflow, a partir de cwd, com as saídas num GITHUB_OUTPUT novo dentro de pasta.
+ * config null = sem a variável ESTEIRA_CONFIG no ambiente.
+ */
+function rodarCaminhos(args, { cwd, pasta, config = JSON.stringify(CONFIG) }) {
+  execucoes += 1;
+  const arquivo = join(pasta, `saida-${execucoes}.txt`);
+  writeFileSync(arquivo, '');
+  const env = { ...process.env, GITHUB_OUTPUT: arquivo };
+  for (const nome of ['ESTEIRA_CONFIG', 'SAIDA', 'GITHUB_STEP_SUMMARY']) delete env[nome];
+  if (config !== null) env.ESTEIRA_CONFIG = config;
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, env, encoding: 'utf8' });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, saidas: lerSaidas(readFileSync(arquivo, 'utf8')) };
+}
+
+describe('caminhos pelo CLI de verdade (git real, remoto local)', () => {
+  // A base é a do fixture (trunk), não a de sempre. Cada branch sai da base com os arquivos dela.
+  const BRANCHES = {
+    'esteira/2-x': ['.claude/é/x', '.github/a\nb.yml', 'package.json', 'lib/package.json', 'src/ok.js', 'src/ação.js'],
+    'esteira/3-y': ['src/ação.js', 'src/a"b\tc.js', 'src/linha\nnova.js', 'docs/notas de uso.md'],
+  };
+  let raiz;
+  let repo;
+  let vazia;
+
+  before(() => {
+    raiz = mkdtempSync(join(tmpdir(), 'esteira-caminhos-'));
+    const remoto = join(raiz, 'remoto.git');
+    repo = join(raiz, 'repo');
+    vazia = join(raiz, 'vazia');
+    mkdirSync(vazia);
+    execFileSync('git', ['init', '--quiet', '--bare', remoto]);
+    execFileSync('git', ['init', '--quiet', '--initial-branch=trunk', repo]);
+    const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const commitar = (nomes) => {
+      for (const nome of nomes) {
+        mkdirSync(dirname(join(repo, nome)), { recursive: true });
+        writeFileSync(join(repo, nome), 'conteúdo\n');
+      }
+      git(['add', '-A']);
+      git([...IDENTIDADE, 'commit', '--quiet', '-m', 'muda']);
+    };
+    commitar(['README.md']);
+    git(['remote', 'add', 'origin', remoto]);
+    git(['push', '--quiet', 'origin', 'trunk']);
+    for (const [branch, nomes] of Object.entries(BRANCHES)) {
+      git(['checkout', '--quiet', '-b', branch, 'trunk']);
+      commitar(nomes);
+      git(['push', '--quiet', 'origin', branch]);
+    }
+    git(['checkout', '--quiet', 'trunk']);
+  });
+  after(() => { rmSync(raiz, { recursive: true, force: true }); });
+
+  /** config null = sem a variável ESTEIRA_CONFIG no ambiente. */
+  function rodar(args, { cwd = repo, config } = {}) {
+    return rodarCaminhos(args, { cwd, pasta: raiz, config });
+  }
+
+  it('nome acentuado em .claude/, quebra de linha em .github/ e o extra do config: sai 1, com os nomes por nomeSeguro', () => {
+    const r = rodar(['trunk', 'esteira/2-x']);
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.saidas.proibidos, '".claude/é/x",".github/a\\nb.yml",package.json');
+    const motivo = 'a branch esteira/2-x mexeu em caminho protegido: ".claude/é/x", ".github/a\\nb.yml", package.json';
+    assert.equal(r.saidas.motivo, motivo);
+    assert.ok(r.stderr.includes(`::error::${motivo}\n`), r.stderr);
+  });
+
+  it('nomes com acento, aspas, tabulação e quebra de linha fora dos protegidos: sai 0 e conta cada nome uma vez', () => {
+    const r = rodar(['trunk', 'esteira/3-y']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.saidas.proibidos, '');
+    assert.equal(r.saidas.motivo, undefined);
+    assert.ok(r.stdout.includes('4 arquivo(s) alterado(s) em esteira/3-y; nenhum caminho protegido'), r.stdout);
+  });
+
+  it('os extras vêm do ESTEIRA_CONFIG: "docs/**" protegido barra a mesma branch', () => {
+    const config = JSON.stringify({ ...CONFIG, caminhos: { editaveis: ['lib/**', 'README.md'], protegidos: ['docs/**'] } });
+    const r = rodar(['trunk', 'esteira/3-y'], { config });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.saidas.proibidos, '"docs/notas de uso.md"');
+    assert.equal(r.saidas.motivo, 'a branch esteira/3-y mexeu em caminho protegido: "docs/notas de uso.md"');
+  });
+
+  it('sem ESTEIRA_CONFIG: falha antes do git, sem motivo público', () => {
+    const r = rodar(['trunk', 'esteira/2-x'], { cwd: vazia, config: null });
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes('::error::ESTEIRA_CONFIG vazio: este passo precisa da saída config do decidir'), r.stderr);
+    assert.deepEqual(r.saidas, {});
+  });
+});
+
+describe('caminhos pelo CLI de verdade: uma base de merge só, e o submódulo que o .gitmodules manda ignorar', () => {
+  // A base (trunk) tem um submódulo em .claude com "ignore = all" no .gitmodules. Cada commit é um dia depois do
+  // anterior: com duas bases de merge, o diff de três pontos usa a mais nova (B0), que não vê o que o merge desfaz.
+  let raiz;
+  let repo;
+
+  before(() => {
+    raiz = mkdtempSync(join(tmpdir(), 'esteira-bases-'));
+    const remoto = join(raiz, 'remoto.git');
+    repo = join(raiz, 'repo');
+    execFileSync('git', ['init', '--quiet', '--bare', remoto]);
+    execFileSync('git', ['init', '--quiet', '--initial-branch=trunk', repo]);
+    let dia = 0;
+    const git = (args, env = {}) => execFileSync('git', [...IDENTIDADE, ...args], {
+      cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env },
+    });
+    /** Comando que grava um commit, um dia depois do anterior. */
+    const gravar = (args) => {
+      dia += 1;
+      const data = `2026-11-${String(dia).padStart(2, '0')}T12:00:00Z`;
+      git(args, { GIT_AUTHOR_DATE: data, GIT_COMMITTER_DATE: data });
+    };
+    const commitar = (nomes, mensagem) => {
+      for (const nome of nomes) {
+        mkdirSync(dirname(join(repo, nome)), { recursive: true });
+        writeFileSync(join(repo, nome), `${mensagem}\n`);
+      }
+      git(['add', '--', ...nomes]);
+      gravar(['commit', '--quiet', '-m', mensagem]);
+    };
+
+    writeFileSync(join(repo, '.gitmodules'),
+      '[submodule ".claude"]\n\tpath = .claude\n\turl = https://exemplo.invalid/skills.git\n\tignore = all\n');
+    git(['add', '.gitmodules']);
+    git(['update-index', '--add', '--cacheinfo', `160000,${'2'.repeat(40)},.claude`]);
+    commitar(['README.md'], 'inicial');
+    // O PR que instala CODEOWNERS e a guarda (F1) entra por merge commit; antes, a trunk recebeu B0, mais novo.
+    git(['checkout', '--quiet', '-b', 'pr-guarda']);
+    commitar(['CODEOWNERS', '.github/workflows/esteira-guarda.yml'], 'F1');
+    git(['checkout', '--quiet', 'trunk']);
+    commitar(['lib/b.js'], 'B0');
+    gravar(['merge', '--quiet', '--no-ff', '-m', 'Merge PR', 'pr-guarda']);
+    // A obra junta B0 e F1 com a árvore de B0 (-s ours) e soma um arquivo: são duas bases de merge, e o merge dela
+    // com a trunk apagaria CODEOWNERS e a guarda.
+    git(['checkout', '--quiet', '-b', 'esteira/8-z', 'trunk~1']);
+    git(['merge', '--quiet', '-s', 'ours', '--no-commit', 'pr-guarda']);
+    commitar(['lib/obra.js'], 'obra');
+    // Os controles têm uma base só: a base avança depois da branch (9-a), e a branch recebe a base por merge, como
+    // no "Update branch" do GitHub (10-b).
+    git(['checkout', '--quiet', '-b', 'esteira/9-a', 'trunk']);
+    commitar(['lib/a.js'], 'a');
+    git(['checkout', '--quiet', '-b', 'esteira/10-b', 'trunk']);
+    commitar(['lib/c.js'], 'c');
+    git(['checkout', '--quiet', 'trunk']);
+    commitar(['lib/d.js'], 'a base avança');
+    git(['checkout', '--quiet', 'esteira/10-b']);
+    gravar(['merge', '--quiet', '--no-ff', '-m', 'Update branch', 'trunk']);
+    // A obra troca o gitlink de .claude, que o .gitmodules da base manda ignorar.
+    git(['checkout', '--quiet', '-b', 'esteira/4-sub', 'trunk']);
+    git(['update-index', '--cacheinfo', `160000,${'1'.repeat(40)},.claude`]);
+    commitar(['b.txt'], 'troca o submódulo');
+    // Sem ancestral comum com a base.
+    git(['checkout', '--quiet', '--orphan', 'esteira/11-orfa']);
+    git(['rm', '-r', '--quiet', '--cached', '.']);
+    commitar(['z.txt'], 'órfã');
+    git(['checkout', '--quiet', '--force', 'trunk']);
+    git(['remote', 'add', 'origin', remoto]);
+    git(['push', '--quiet', 'origin', 'trunk', 'esteira/8-z', 'esteira/9-a', 'esteira/10-b', 'esteira/4-sub',
+      'esteira/11-orfa']);
+  });
+  after(() => { rmSync(raiz, { recursive: true, force: true }); });
+
+  const rodar = (branch) => rodarCaminhos(['trunk', branch], { cwd: repo, pasta: raiz });
+  const motivoDas = (branch, n) => `a branch ${branch} tem ${n} bases de merge com trunk; `
+    + 'a conferência de caminhos precisa de uma só (refaça a obra a partir da base)';
+
+  it('histórico cruzado, com duas bases de merge: falha fechado, sem gravar a lista de proibidos', () => {
+    const r = rodar('esteira/8-z');
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.saidas.motivo, motivoDas('esteira/8-z', 2));
+    assert.ok(r.stderr.includes(`::error::${motivoDas('esteira/8-z', 2)}\n`), r.stderr);
+    assert.equal(r.saidas.proibidos, undefined);
+    assert.doesNotMatch(r.stdout, /nenhum caminho protegido/);
+  });
+  it('sem ancestral comum com a base (zero bases): falha fechado do mesmo jeito', () => {
+    const r = rodar('esteira/11-orfa');
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.saidas.motivo, motivoDas('esteira/11-orfa', 0));
+    assert.equal(r.saidas.proibidos, undefined);
+  });
+  it('uma base só: a base que avançou depois da branch e a branch atualizada com a base seguem', () => {
+    for (const branch of ['esteira/9-a', 'esteira/10-b']) {
+      const r = rodar(branch);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.saidas.proibidos, '');
+      assert.ok(r.stdout.includes(`1 arquivo(s) alterado(s) em ${branch}; nenhum caminho protegido`), r.stdout);
+    }
+  });
+  it('submódulo com "ignore = all" no .gitmodules da base: a troca do gitlink em .claude aparece e barra a obra', () => {
+    const r = rodar('esteira/4-sub');
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.saidas.proibidos, '.claude');
+    assert.equal(r.saidas.motivo, 'a branch esteira/4-sub mexeu em caminho protegido: .claude');
   });
 });
 

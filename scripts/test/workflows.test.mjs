@@ -1,10 +1,15 @@
 // Invariantes dos workflows reutilizáveis do núcleo (esteira-*.yml): só workflow_call, segredos declarados, a
 // credencial do Claude só no job claude (e na expressão do decidir), nenhum id-token, fila só no chamador, todo job
-// começando pelo localizar, e as referências entre passos e jobs batendo.
+// começando pelo localizar, as referências entre passos e jobs batendo, o canal e os segredos de aviso, o Node de cada
+// job e o config (ESTEIRA_CONFIG) em todo passo que o lê.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import {
+  RAIZ,
   chaveDoJob,
+  chaveDoPasso,
   chaveDoTopo,
   corposRun,
   existe,
@@ -32,6 +37,56 @@ const idsDosPassos = (linhas) => passos(linhas).map((p) => valorNoPasso(p, 'id')
 
 /** Um passo de um job pelo id. */
 const passoPorId = (linhas, id) => passos(linhas).find((p) => valorNoPasso(p, 'id') === id);
+
+const AVISAR = '$/acoes/avisar';
+
+/** O passo usa a ação avisar. */
+const usaAvisar = (passo) => valorNoPasso(passo, 'uses') === AVISAR;
+
+/** As entradas (with:) de um passo, como Map nome → valor. */
+const entradasDoPasso = (passo) => paresDoBloco(chaveDoPasso(passo, 'with'));
+
+/** As entradas que a ação avisar declara, na ordem do action.yml. */
+const ENTRADAS_DO_AVISAR = [...paresDoBloco(chaveDoTopo(ler('acoes/avisar/action.yml'), 'inputs')).keys()];
+
+/** Os segredos de aviso: só a ação avisar os recebe, cada um na sua entrada. */
+const SEGREDOS_DE_AVISO = Object.freeze({
+  token: '${{ secrets.TELEGRAM_BOT_TOKEN }}',
+  chat: '${{ secrets.TELEGRAM_CHAT_ID }}',
+  url: '${{ secrets.ESTEIRA_WEBHOOK_URL }}',
+});
+
+/**
+ * Os scripts que leem o config pelo ESTEIRA_CONFIG (o lerConfig do config.mjs, que não lê o arquivo): sem a variável,
+ * eles falham. O teste "scripts que leem o config" confere esta lista contra o código.
+ */
+const LEEM_O_CONFIG = Object.freeze([
+  'abrir-pr.mjs',
+  'aplicar-triagem.mjs',
+  'caminhos.mjs',
+  'contexto.mjs',
+  'dependencias.mjs',
+  'preparar-claude.mjs',
+  'preparar-obra.mjs',
+]);
+
+/** Os scripts do núcleo que um passo roda (node "$NUCLEO/scripts/x.mjs"). */
+const scriptsDoPasso = (passo) => corposRun(passo.join('\n'))
+  .flatMap(({ corpo }) => [...corpo.matchAll(/\$NUCLEO\/scripts\/([a-z-]+\.mjs)/g)].map((m) => m[1]));
+
+/** De onde vem uma saída do decidir: do portão no próprio decidir, da saída do job nos outros. */
+const doDecidir = (job, saida) => (job === 'decidir'
+  ? `\${{ steps.portao.outputs.${saida} }}`
+  : `\${{ needs.decidir.outputs.${saida} }}`);
+
+/** O passo é um actions/setup-node. */
+const ehSetupNode = (passo) => /^actions\/setup-node@/.test(valorNoPasso(passo, 'uses') ?? '');
+
+/** O Node com que a CI do núcleo roda os testes: o mesmo dos jobs que só rodam scripts do núcleo. */
+const NODE_DO_NUCLEO = valorNoPasso(
+  passos(jobs(ler('.github/workflows/ci.yml')).get('testes')).find(ehSetupNode),
+  'node-version',
+);
 
 describe('workflows do núcleo', () => {
   it('existe ao menos o da triagem', () => {
@@ -152,10 +207,60 @@ describe('workflows do núcleo', () => {
         assert.deepEqual(needsDoJob(concluir).sort(), ['claude', 'decidir']);
       });
 
-      it('os avisos só pela ação avisar, com os segredos de aviso em with:', () => {
+      it('todo aviso pela ação avisar: canal vindo do decidir (nunca fixo) e todas as entradas, com os segredos', () => {
         for (const [nome, linhas] of lista) {
-          for (const l of linhas.filter((x) => /secrets\.TELEGRAM_/.test(x))) {
-            assert.match(l.trim(), /^(token: \$\{\{ secrets\.TELEGRAM_BOT_TOKEN \}\}|chat: \$\{\{ secrets\.TELEGRAM_CHAT_ID \}\})$/, nome);
+          for (const p of passos(linhas).filter(usaAvisar)) {
+            const onde = `${nome}: ${valorNoPasso(p, 'name')}`;
+            const entradas = entradasDoPasso(p);
+            assert.deepEqual([...entradas.keys()].sort(), [...ENTRADAS_DO_AVISAR].sort(), onde);
+            assert.equal(entradas.get('canal'), doDecidir(nome, 'canal'), `${onde}: o canal vem do config`);
+            for (const [entrada, valor] of Object.entries(SEGREDOS_DE_AVISO)) {
+              assert.equal(entradas.get(entrada), valor, `${onde}: ${entrada}`);
+            }
+          }
+        }
+      });
+
+      it('os segredos de aviso só nas entradas da ação avisar, e o job claude não avisa', () => {
+        for (const [nome, linhas] of lista) {
+          const avisos = passos(linhas).filter(usaAvisar).length;
+          const comSegredo = linhas.filter((l) => /secrets\.(TELEGRAM_|ESTEIRA_WEBHOOK_URL)/.test(l));
+          for (const l of comSegredo) {
+            const permitidas = Object.entries(SEGREDOS_DE_AVISO).map(([entrada, valor]) => `${entrada}: ${valor}`);
+            assert.ok(permitidas.includes(l.trim()), `${nome}: ${l.trim()}`);
+          }
+          assert.equal(comSegredo.length, avisos * Object.keys(SEGREDOS_DE_AVISO).length, `${nome}: segredo de aviso fora da ação avisar`);
+          if (nome === 'claude') assert.equal(avisos, 0, 'o job claude não avisa');
+        }
+      });
+
+      it('quem avisa recebe o canal do decidir, que o tira do portão (aviso.canal do config)', () => {
+        const avisa = [...lista.values()].some((linhas) => passos(linhas).some(usaAvisar));
+        if (!avisa) return;
+        const saidas = paresDoBloco(chaveDoJob(lista.get('decidir') ?? [], 'outputs'));
+        assert.equal(saidas.get('canal'), '${{ steps.portao.outputs.canal }}');
+      });
+
+      it('Node por job: o da CI do núcleo onde só rodam scripts do núcleo; o stack.node do config só no job claude', () => {
+        assert.match(NODE_DO_NUCLEO ?? '', /^"\d+"$/, 'a CI do núcleo fixa o Node num número entre aspas');
+        for (const [nome, linhas] of lista) {
+          for (const p of passos(linhas).filter(ehSetupNode)) {
+            const esperado = nome === 'claude' ? '${{ needs.decidir.outputs.node }}' : NODE_DO_NUCLEO;
+            assert.equal(valorNoPasso(p, 'node-version'), esperado, nome);
+          }
+        }
+      });
+
+      it('todo passo que roda um script que lê o config recebe ESTEIRA_CONFIG com a saída config do decidir', () => {
+        for (const [nome, linhas] of lista) {
+          for (const p of passos(linhas)) {
+            if (!scriptsDoPasso(p).some((s) => LEEM_O_CONFIG.includes(s))) continue;
+            const env = paresDoBloco(chaveDoPasso(p, 'env'));
+            assert.equal(env.get('ESTEIRA_CONFIG'), doDecidir(nome, 'config'), `${nome}: ${valorNoPasso(p, 'name')}`);
+          }
+          // E o config só chega por aí: nunca de outra fonte (vars, segredo, arquivo da branch).
+          for (const l of linhas.filter((x) => x.includes('ESTEIRA_CONFIG') && !x.trim().startsWith('#'))) {
+            assert.equal(l.trim(), `ESTEIRA_CONFIG: ${doDecidir(nome, 'config')}`, nome);
           }
         }
       });
@@ -216,5 +321,48 @@ describe('esteira-triagem.yml', () => {
     assert.match(corpo, /if: always\(\) && steps\.pausar\.outcome == 'failure'/);
     assert.ok(!passos(concluir).some((p) => /^actions\/checkout@/.test(valorNoPasso(p, 'uses') ?? '')),
       'o concluir da triagem não baixa código');
+  });
+
+  it('o canal sai do portão e chega aos 3 avisos do concluir: o normal, o da pausa e o de reserva', () => {
+    assert.equal(paresDoBloco(chaveDoJob(lista.get('decidir'), 'outputs')).get('canal'), '${{ steps.portao.outputs.canal }}');
+    const avisos = passos(lista.get('concluir')).filter(usaAvisar);
+    assert.deepEqual(avisos.map((p) => valorNoPasso(p, 'name')), ['Avisa', 'Avisa a pausa', 'Avisa que nem a pausa deu certo']);
+    for (const p of avisos) {
+      assert.equal(entradasDoPasso(p).get('canal'), '${{ needs.decidir.outputs.canal }}');
+      assert.equal(entradasDoPasso(p).get('url'), '${{ secrets.ESTEIRA_WEBHOOK_URL }}');
+    }
+    for (const nome of ['decidir', 'claude']) assert.ok(!passos(lista.get(nome)).some(usaAvisar), nome);
+  });
+
+  it('Node: o do núcleo no decidir e no concluir; o stack.node (saída node do decidir) no claude', () => {
+    const versoes = Object.fromEntries([...lista].map(([nome, linhas]) => [
+      nome, passos(linhas).filter(ehSetupNode).map((p) => valorNoPasso(p, 'node-version')),
+    ]));
+    assert.deepEqual(versoes, {
+      decidir: [NODE_DO_NUCLEO], claude: ['${{ needs.decidir.outputs.node }}'], concluir: [NODE_DO_NUCLEO],
+    });
+    assert.equal(NODE_DO_NUCLEO, '"22"');
+    assert.equal(paresDoBloco(chaveDoJob(lista.get('decidir'), 'outputs')).get('node'), '${{ steps.portao.outputs.node }}');
+  });
+
+  it('os passos que leem o config são o preparo do Claude e a aplicação da triagem, com a saída config', () => {
+    const leem = [...lista].flatMap(([nome, linhas]) => passos(linhas)
+      .filter((p) => scriptsDoPasso(p).some((s) => LEEM_O_CONFIG.includes(s)))
+      .map((p) => `${nome}/${valorNoPasso(p, 'id')}`));
+    assert.deepEqual(leem, ['claude/preparar', 'concluir/aplicar']);
+    for (const [nome, id] of [['claude', 'preparar'], ['concluir', 'aplicar']]) {
+      const env = paresDoBloco(chaveDoPasso(passoPorId(lista.get(nome), id), 'env'));
+      assert.equal(env.get('ESTEIRA_CONFIG'), '${{ needs.decidir.outputs.config }}', `${nome}/${id}`);
+    }
+  });
+});
+
+describe('scripts que leem o config', () => {
+  it('a lista do teste é a dos scripts que chamam o lerConfig (que só lê o ESTEIRA_CONFIG)', () => {
+    const doCodigo = readdirSync(join(RAIZ, 'scripts'))
+      .filter((nome) => nome.endsWith('.mjs') && nome !== 'config.mjs')
+      .filter((nome) => /\blerConfig\(/.test(ler(`scripts/${nome}`)))
+      .sort();
+    assert.deepEqual(doCodigo, [...LEEM_O_CONFIG].sort());
   });
 });

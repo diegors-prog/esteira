@@ -1,33 +1,52 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ESTADOS,
   LABELS,
+  PREFIXO_BRANCH,
+  PROTEGIDOS_EM_QUALQUER_PASTA,
+  PROTEGIDOS_RAIZ,
+  REGEX_BASE,
+  REGEX_BRANCH_ESTEIRA,
+  REGEX_CHAVE_ORIGEM,
+  REGEX_REPO,
+  REGRAS_EXIGIDAS_BASE,
   acharSegredos,
+  anexarResumo,
+  arquivosProibidos,
+  casaGlob,
   comandoAnotacao,
   contarMarcadores,
+  dobrar,
+  ehBranchDaEsteira,
   ehComando,
   ehComentarioDaEsteira,
+  ehProtegido,
   escreverSaida,
   estadoAtual,
   extrairCloses,
   extrairPartes,
   hashProposta,
   inteiroPositivo,
-  lerConfig,
-  lerConfigDoArquivo,
   lerMarcadorBot,
   linhaAviso,
+  linhaAvisoGuarda,
   linhaAvisoPR,
+  linhaDoPR,
   marcadorBot,
   neutralizarFechamentos,
+  nomeSeguro,
   normalizarComando,
+  numeroDaBranch,
+  origemDoComentario,
   planoTrocaEstado,
   pode,
-  regrasFaltandoNaMain,
+  regrasFaltandoNaBase,
+  repo,
+  rodarCli,
   separarProposta,
   slug,
   tamanhoAtual,
@@ -35,9 +54,10 @@ import {
   truncar,
   ultimaPausa,
   ultimoHashProposta,
-  validarConfig,
 } from '../lib.mjs';
-import { BOT_ACTIONS, CONFIG, DIEGO, ESTRANHO, comentario } from './fixtures.mjs';
+import * as lib from '../lib.mjs';
+import { REGEX_BASE as REGEX_BASE_DO_CONFIG } from '../config.mjs';
+import { BOT_ACTIONS, CONFIG, CONFIG_SO_RESPONDE, ESTRANHO, REPOSITORIO, TITULAR, comentario } from './fixtures.mjs';
 
 const APROVAR = CONFIG.comandos.aprovar;
 
@@ -47,7 +67,7 @@ describe('normalizarComando', () => {
     assert.equal(normalizarComando('"Pode   IMPLEMENTAR."'), 'pode implementar');
   });
   it('tira marcadores ocultos e linhas citadas', () => {
-    assert.equal(normalizarComando('aprovado\n<!-- esteira:origem=ladino -->'), 'aprovado');
+    assert.equal(normalizarComando('aprovado\n<!-- esteira:origem=chat -->'), 'aprovado');
     assert.equal(normalizarComando('> não aprovado\naprovado'), 'aprovado');
   });
   it('texto vazio vira string vazia', () => {
@@ -70,8 +90,8 @@ describe('ehComando', () => {
     assert.equal(ehComando('acho que está aprovado', APROVAR), false);
     assert.equal(ehComando('', APROVAR), false);
   });
-  it('comentário do Ladino com marcador conta', () => {
-    assert.equal(ehComando('aprovado\n\n<!-- esteira:origem=ladino -->', APROVAR), true);
+  it('comentário de adaptador com marcador conta', () => {
+    assert.equal(ehComando('aprovado\n\n<!-- esteira:origem=chat -->', APROVAR), true);
   });
 });
 
@@ -89,15 +109,72 @@ describe('slug', () => {
   });
 });
 
-describe('truncar e linhaAviso', () => {
+describe('truncar e 1ª linha dos avisos', () => {
+  // Pontos de código que algum leitor trata como quebra de linha (ou que são controle): nenhum fica no título.
+  const QUEBRAS = [0x0a, 0x0d, 0x09, 0x0b, 0x0c, 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029, 0x00, 0x7f];
+  const ERRO_REPOSITORIO = '1ª linha do aviso: repositório inválido (use o GITHUB_REPOSITORY, no formato <dono>/<repo>)';
+
   it('corta com reticências sem quebrar emoji', () => {
     assert.equal(truncar('abcdef', 4), 'abc…');
     assert.equal(truncar('abc', 4), 'abc');
     assert.equal(truncar('😀😀😀', 2), '😀…');
   });
-  it('primeira linha no formato do contrato', () => {
-    assert.equal(linhaAviso(12, 'Filtro\nde concluídas'), '🛠 Esteira · #12 Filtro de concluídas');
-    assert.equal(linhaAvisoPR(3, 'feat: x'), '🛠 Esteira · PR #3 feat: x');
+  it('issue, PR e guarda no formato do contrato, com o repositório', () => {
+    assert.equal(linhaAviso(REPOSITORIO, 12, 'Filtro de concluídas'), '🛠 Esteira · pessoa-a/app-exemplo #12 Filtro de concluídas');
+    assert.equal(linhaAvisoPR(REPOSITORIO, 3, 'feat: x'), '🛠 Esteira · pessoa-a/app-exemplo PR #3 feat: x');
+    assert.equal(linhaAvisoGuarda(REPOSITORIO, 'trunk'), '🛠 Esteira · pessoa-a/app-exemplo trunk');
+    assert.equal(linhaAvisoGuarda('org-x/app.web_2', 'release/1.0'), '🛠 Esteira · org-x/app.web_2 release/1.0');
+    assert.equal(linhaAviso(REPOSITORIO, '12', 'x'), '🛠 Esteira · pessoa-a/app-exemplo #12 x');
+  });
+  it('título vazio não deixa espaço no fim', () => {
+    for (const titulo of ['', '   ', undefined, null]) {
+      assert.equal(linhaAviso(REPOSITORIO, 12, titulo), '🛠 Esteira · pessoa-a/app-exemplo #12', String(titulo));
+      assert.equal(linhaAvisoPR(REPOSITORIO, 3, titulo), '🛠 Esteira · pessoa-a/app-exemplo PR #3', String(titulo));
+    }
+  });
+  it('o título fica numa linha só: espaços colapsam e todo caractere de controle vira espaço', () => {
+    assert.equal(linhaAviso(REPOSITORIO, 12, '  Filtro\n\nde   concluídas  '), '🛠 Esteira · pessoa-a/app-exemplo #12 Filtro de concluídas');
+    for (const ponto of QUEBRAS) {
+      const titulo = `a${String.fromCodePoint(ponto)}b`;
+      assert.equal(linhaAviso(REPOSITORIO, 12, titulo), '🛠 Esteira · pessoa-a/app-exemplo #12 a b', ponto.toString(16));
+      assert.equal(linhaAvisoPR(REPOSITORIO, 3, titulo), '🛠 Esteira · pessoa-a/app-exemplo PR #3 a b', ponto.toString(16));
+    }
+  });
+  it('um título que imita outra 1ª linha fica depois do número, na mesma linha', () => {
+    assert.equal(linhaAviso(REPOSITORIO, 12, 'x\n🛠 Esteira · outro/repo #1 y'),
+      '🛠 Esteira · pessoa-a/app-exemplo #12 x 🛠 Esteira · outro/repo #1 y');
+    assert.equal(linhaAvisoPR(REPOSITORIO, 3, '#99 outro'), '🛠 Esteira · pessoa-a/app-exemplo PR #3 #99 outro');
+  });
+  it('repositório fora de dono/repo lança, com erro fixo (não ecoa o valor)', () => {
+    for (const repositorio of [undefined, null, '', 'sem-barra', 'a/b/c', 'a/b c', 'a/b\n#9', 12, ' x/y', 'x/y ', '/x', 'x/']) {
+      assert.throws(() => linhaAviso(repositorio, 12, 'T'), { message: ERRO_REPOSITORIO }, String(repositorio));
+      assert.throws(() => linhaAvisoPR(repositorio, 3, 'T'), { message: ERRO_REPOSITORIO }, String(repositorio));
+      assert.throws(() => linhaAvisoGuarda(repositorio, 'trunk'), { message: ERRO_REPOSITORIO }, String(repositorio));
+    }
+  });
+  it('a chamada no formato antigo (o número primeiro) lança', () => {
+    assert.throws(() => linhaAviso(12, 'Filtro'), { message: ERRO_REPOSITORIO });
+    assert.throws(() => linhaAvisoPR(3, 'feat: x'), { message: ERRO_REPOSITORIO });
+  });
+  it('número fora de inteiro positivo lança', () => {
+    for (const numero of [0, -1, '12a', 1.5, '', null, undefined, '0012', 'x', 12345678901]) {
+      assert.throws(() => linhaAviso(REPOSITORIO, numero, 'T'), /número inválido/, String(numero));
+      assert.throws(() => linhaAvisoPR(REPOSITORIO, numero, 'T'), /número inválido/, String(numero));
+    }
+  });
+  it('a base do alerta da guarda segue a regra de branches.base', () => {
+    for (const base of ['', 'a b', 'x\ny', 'trunk\n', '-x', 'a..b', 'a#1', undefined, null, 7, 'x'.repeat(101)]) {
+      assert.throws(() => linhaAvisoGuarda(REPOSITORIO, base), /base inválida/, String(base));
+    }
+    assert.equal(linhaAvisoGuarda(REPOSITORIO, 'x'.repeat(100)), `🛠 Esteira · pessoa-a/app-exemplo ${'x'.repeat(100)}`);
+    assert.equal(REGEX_BASE_DO_CONFIG, REGEX_BASE);
+  });
+  it('a lib não exporta marcador de origem fixo nem 1ª linha pronta', () => {
+    for (const [nome, valor] of Object.entries(lib)) {
+      if (typeof valor !== 'string') continue;
+      assert.ok(!valor.includes('esteira:origem='), nome);
+      assert.ok(!valor.startsWith('🛠'), nome);
+    }
   });
 });
 
@@ -133,7 +210,7 @@ describe('marcadores', () => {
       comentario(BOT_ACTIONS, marcadorBot('perguntas')),
       comentario(BOT_ACTIONS, marcadorBot('ci', { acao: 'corrigi' })),
       comentario(BOT_ACTIONS, marcadorBot('ci', { acao: 'de-novo' })),
-      comentario(DIEGO, marcadorBot('perguntas')),
+      comentario(TITULAR, marcadorBot('perguntas')),
     ];
     assert.equal(contarMarcadores(comentarios, 'perguntas'), 1);
     assert.equal(contarMarcadores(comentarios, 'ci', { acao: 'corrigi' }), 1);
@@ -160,17 +237,14 @@ describe('labels', () => {
   });
 });
 
-describe('config e permissões', () => {
-  it('pode() não diferencia maiúsculas no login', () => {
-    assert.equal(pode(CONFIG, 'DiegoRS-Prog', 'aprovar'), true);
-    assert.equal(pode(CONFIG, 'so-responde', 'aprovar'), false);
+describe('permissões e números', () => {
+  it('pode() não diferencia maiúsculas no login e só dá o que a pessoa tem', () => {
+    assert.equal(pode(CONFIG, 'Pessoa-A', 'aprovar'), true);
+    assert.equal(pode(CONFIG_SO_RESPONDE, 'PESSOA-B', 'responder'), true);
+    assert.equal(pode(CONFIG_SO_RESPONDE, 'pessoa-b', 'aprovar'), false);
+    assert.equal(pode(CONFIG_SO_RESPONDE, 'pessoa-a', 'pedir'), false);
     assert.equal(pode(CONFIG, 'alguem-de-fora', 'pedir'), false);
     assert.equal(pode(CONFIG, undefined, 'pedir'), false);
-  });
-  it('validarConfig recusa config quebrada', () => {
-    assert.doesNotThrow(() => validarConfig(structuredClone(CONFIG)));
-    assert.throws(() => validarConfig({ versao: 2 }), /config inválida/);
-    assert.throws(() => validarConfig(null));
   });
   it('inteiroPositivo só aceita número de verdade', () => {
     assert.equal(inteiroPositivo('12'), 12);
@@ -190,6 +264,90 @@ describe('texto de PR e proposta', () => {
     const t = neutralizarFechamentos('isso fixes #3 e closes owner/repo#4');
     assert.equal(extrairCloses(t), null);
     assert.match(t, /#3/);
+    // Também com GH-n e com o endereço da issue ou do PR.
+    assert.equal(neutralizarFechamentos('Fixes GH-9 e resolves: https://github.com/d/r/issues/9 e closes https://github.com/d/r/pull/9'),
+      'Fixes → GH-9 e resolves → https://github.com/d/r/issues/9 e closes → https://github.com/d/r/pull/9');
+    // Também formas fora da documentação, que o GitHub talvez leia como fechamento (a conferir num repositório
+    // descartável no passo 7): sem espaço, com " :", invisível no meio, "#" como entidade do HTML (com zeros também),
+    // "ſ" no lugar do "s", endereço sem o https:// (com um ponto depois de uma letra ou número no servidor, também
+    // entre crases), com https:// (com ou sem ponto), dono, repositório e endereço no teto (100, 100 e 253 caracteres;
+    // sem o https://, com o único ponto depois de uma letra no fim do teto), a palavra depois de "_" e depois de "ſ" ou
+    // "K" (Kelvin), que o extrairCloses, só ASCII, leria como fechamento.
+    const dono = 'd'.repeat(100), repositorio = 'r'.repeat(100);
+    for (const [texto, esperado] of [
+      ['fixes#1', 'fixes → #1'], ['fixes :#1', 'fixes → #1'], ['Fixes : #1', 'Fixes → #1'], [`fix: ${cp(0x200B)}#1`, 'fix → #1'],
+      ['fixes &#35;1', 'fixes → &#35;1'], ['closes &#X23;2', 'closes → &#X23;2'], ['resolves &num;3', 'resolves → &num;3'],
+      ['fixes &#035;1', 'fixes → &#035;1'], ['closes &#x023;2', 'closes → &#x023;2'],
+      [`clo${cp(0x17F)}es #1`, `clo${cp(0x17F)}es → #1`], ['Fixes github.com/o/r/issues/1', 'Fixes → github.com/o/r/issues/1'],
+      ['fixes https://gitlab.example.com/o/r/issues/1', 'fixes → https://gitlab.example.com/o/r/issues/1'],
+      ['fixes acmecorp/backend#1', 'fixes → acmecorp/backend#1'],
+      ['fixes bitbucket.org/o/r/issues/1', 'fixes → bitbucket.org/o/r/issues/1'], ['fixes 192.0.2.10/o/r/issues/1', 'fixes → 192.0.2.10/o/r/issues/1'],
+      ['closes github-empresa.exemplo.com/o/r/pull/2', 'closes → github-empresa.exemplo.com/o/r/pull/2'],
+      ['fixes https://localhost/o/r/issues/1', 'fixes → https://localhost/o/r/issues/1'],
+      ['fixes `github.com/o/r/issues/1`', 'fixes → `github.com/o/r/issues/1`'],
+      ['fixes .github.com/o/r/issues/1', 'fixes → .github.com/o/r/issues/1'],
+      [`fixes ${dono}/${repositorio}#1`, `fixes → ${dono}/${repositorio}#1`],
+      [`fixes https://${'x'.repeat(249)}.com/${dono}/${repositorio}/issues/1`,
+        `fixes → https://${'x'.repeat(249)}.com/${dono}/${repositorio}/issues/1`],
+      [`fixes ${'x'.repeat(251)}a./o/r/issues/1`, `fixes → ${'x'.repeat(251)}a./o/r/issues/1`],
+      ['_fixes #1', '_fixes → #1'], ['closes\t#2', 'closes → #2'], [`closes${cp(0xA0)}#2`, 'closes → #2'],
+      [`${cp(0x17F)}fixes #9`, `${cp(0x17F)}fixes → #9`], [`${cp(0x212A)}closes: #9`, `${cp(0x212A)}closes → #9`],
+      [`x ${cp(0x17F)}resolved #9 y`, `x ${cp(0x17F)}resolved → #9 y`],
+    ]) {
+      assert.equal(neutralizarFechamentos(texto), esperado, texto);
+      assert.equal(extrairCloses(neutralizarFechamentos(texto)), null, texto);
+    }
+    // O que não é referência, ou não vem depois de uma palavra de fechamento inteira, fica como está: caminhos e links
+    // com palavras que só começam com fix, close ou resolve, a palavra seguida de "_" ou ".", a palavra grudada numa letra do
+    // ASCII antes ("HOTFIX #3") e o caminho que não é endereço, sem um ponto logo depois de uma letra ou número no nome
+    // do servidor: "./" e "../", também entre crases, aspas (retas, curvas ou « »), parênteses, <>, "_" ou "*" do
+    // Markdown, no destino de um link e colados no ":", e o ponto logo depois de um traço (nome de servidor não acaba em
+    // traço).
+    for (const texto of ['fixes the flaky test', 'closes the modal on esc', 'fix: corrige o login', 'veja https://github.com/d/r',
+      'prefixes #1', 'suffix #1', '1fixes #1', 'fixed in v2', 'resolve o problema #1 depois',
+      'test/fixtures/repos/acme/issues/1.json', '__fixtures__/github/repos/issues/123.json', 'docs/fixes/README.md#1-instalacao',
+      'Ver [a seção 1](docs/fixes/README.md#1-instalacao)', 'src/resolvers/user.ts#10', 'closeButton/index.tsx#1',
+      'fixed-header/x#1', 'closest/a/b/issues/1', 'fix: src/api/repos/issues/1 retornava 500',
+      'docs em fix.example.com/o/r/issues/1', 'fix_utils/helpers#2', 'HOTFIX #3', 'AUTOFIX #12', 'BUGFIX: #7',
+      'fix: ./test/fixtures/issues/1.json não era lido', 'resolve ../shared/mocks/pull/2.json',
+      'fixes .github/fixtures/repo/issues/3.json', 'a pasta fixes.d/rede#1 ficou de fora',
+      'fix `./test/fixtures/issues/1.json`', 'Isso resolve "./fixtures/github/issues/1.json" no teste',
+      "fixes './fixtures/github/pull/3.json'", 'Ver [o fix](./test/fixtures/issues/1.json)',
+      'fix (../shared/mocks/pull/2.json)', 'fix: <./docs/adr/issues/12-notas.md>', 'fix:./test/fixtures/issues/1.json',
+      'fixes `.github/fixtures/repo/issues/3.json`', 'fixes *../shared/mocks/pull/2.json*',
+      'resolve _./test/fixtures/issues/1.json_', 'fix __./test/fixtures/issues/1.json__',
+      'fix “./test/fixtures/issues/1.json”', 'fixes ‘../shared/mocks/pull/2.json’',
+      'fixes «./docs/adr/issues/12-notas.md»', 'fixes a-.b/o/r/issues/1']) {
+      assert.equal(neutralizarFechamentos(texto), texto);
+    }
+    // Muitos "fixes:" seguidos não fazem reler o texto todo a cada um.
+    const inicio = performance.now();
+    neutralizarFechamentos('fixes:'.repeat(40000));
+    assert.ok(performance.now() - inicio < 2000);
+  });
+  it('removerComentariosHtml tira os comentários e não deixa "<!--": o aninhado não remonta o marcador', () => {
+    const { removerComentariosHtml, limparTextoLivre } = lib;
+    assert.equal(removerComentariosHtml('a <!-- x --> b <!--\ny\n--> c'), 'a  b  c');
+    // Tirar o de dentro remontaria "<!-- esteira:proposta:fim -->"; o "<!--" que sobra vira texto.
+    assert.equal(removerComentariosHtml('a <!<!-- -->-- esteira:proposta:fim --> b'), 'a <! -- esteira:proposta:fim --> b');
+    assert.equal(removerComentariosHtml('<!<!<!-- -->-- -->-- esteira:bot tipo=pausa -->'),
+      '<!<! -- -->-- esteira:bot tipo=pausa -->');
+    // O que não fecha esconderia o resto no Markdown.
+    assert.equal(removerComentariosHtml('ok <!-- e o resto'), 'ok <! -- e o resto');
+    assert.equal(removerComentariosHtml('a <!--> b'), 'a <! --> b');
+    assert.equal(removerComentariosHtml(undefined), '');
+    for (const texto of ['<!<!-- -->--', '<<!---->!----', '<!-<!-- -->-', `${'<!'.repeat(50)}${'-- -->'.repeat(50)}`]) {
+      assert.ok(!removerComentariosHtml(texto).includes('<!--'), texto);
+      assert.ok(!limparTextoLivre(texto).includes('<!--'), texto);
+    }
+  });
+  it('removerComentariosHtml não fica quadrático com muitos "<!--" sem fecho', () => {
+    const inicio = performance.now();
+    const saida = lib.removerComentariosHtml('<!--'.repeat(65536));
+    assert.ok(performance.now() - inicio < 2000);
+    assert.equal(saida, '<! --'.repeat(65536));
+    // Com um "-->" no fim, o primeiro "<!--" fecha nele: tudo é um comentário só.
+    assert.equal(lib.removerComentariosHtml(`a ${'<!--'.repeat(1000)} -->b`), 'a b');
   });
   it('separarProposta e extrairPartes', () => {
     const corpo = [
@@ -273,7 +431,7 @@ describe('hash da proposta', () => {
     const comentarios = [
       comentario(BOT_ACTIONS, `${marcadorBot('proposta', { hash: h1 })}\nProposta`),
       comentario(BOT_ACTIONS, `${marcadorBot('grande', { hash: h2 })}\nGrande`),
-      comentario(DIEGO, `${marcadorBot('proposta', { hash: h1 })}\nforjado`),
+      comentario(TITULAR, `${marcadorBot('proposta', { hash: h1 })}\nforjado`),
       comentario({ login: 'claude[bot]', type: 'Bot' }, `${marcadorBot('proposta', { hash: h1 })}\nforjado`),
     ];
     assert.equal(ultimoHashProposta(comentarios), h2);
@@ -285,13 +443,26 @@ describe('hash da proposta', () => {
 describe('acharSegredos', () => {
   // Montados em tempo de execução: o arquivo de teste não carrega nada com cara de token de verdade.
   const repetir = (c, n) => c.repeat(n);
+  const cinco = repetir('-', 5);
   it('acha os formatos conhecidos e devolve só o nome', () => {
     const casos = [
-      ['chave da Anthropic', `sk-${'ant'}-oat01-${repetir('x', 30)}`],
+      ['chave da Anthropic', `sk-${'ant'}-oat01-${repetir('x', 95)}`],
       ['token do GitHub', `gh${'s'}_${repetir('A', 36)}`],
       ['token fino do GitHub', `github${'_pat'}_${repetir('B', 40)}`],
       ['JWT', `ey${'J'}${repetir('h', 20)}.ey${'J'}${repetir('p', 20)}.sig`],
       ['token de bot do Telegram', `123456789:${repetir('C', 34)}-`],
+      ['chave privada (PEM)', `${cinco}BEGIN RSA PRIVATE KEY${cinco}\\nMIIE`],
+      ['chave privada (PEM)', `${cinco}BEGIN PRIVATE KEY${cinco}`],
+      ['chave privada (PEM)', `${cinco}BEGIN OPENSSH PRIVATE KEY${cinco}`],
+      ['chave privada (PEM)', `${cinco}BEGIN PGP PRIVATE KEY BLOCK${cinco}`],
+      ['chave de acesso da AWS', `AK${'IA'}${repetir('Q7', 8)}`],
+      ['chave da OpenRouter', `sk-${'or'}-v1-${repetir('0f', 32)}`],
+      ['chave da OpenAI', `sk-${'proj'}-${repetir('Ab9_-', 8)}`],
+      ['chave da OpenAI', `OPENAI_API_KEY=sk-${'proj'}-${repetir('Ab9_-', 8)}`],
+      ['chave da Anthropic', `"sk-${'ant'}-api03-${repetir('y', 95)}"`],
+      ['URL de webhook do Slack', `https://hooks.${'slack'}.com/services/T${repetir('0', 8)}/B${repetir('1', 8)}/${repetir('x', 24)}`],
+      ['URL de webhook do Discord', `https://${'discord'}.com/api/webhooks/${repetir('1', 18)}/${repetir('t', 68)}`],
+      ['URL de webhook do Discord', `https://${'discord'}app.com/api/v10/webhooks/${repetir('2', 18)}/${repetir('T', 68)}`],
     ];
     for (const [nome, valor] of casos) {
       const achados = acharSegredos(`texto antes ${valor} texto depois`);
@@ -299,62 +470,778 @@ describe('acharSegredos', () => {
       assert.ok(!achados.join(' ').includes(valor));
     }
   });
-  it('texto comum passa', () => {
+  /** Um de cada formato, montado na hora. */
+  const UM_DE_CADA = () => [
+    ['chave da Anthropic', `sk-${'ant'}-api03-${repetir('aB3_', 24)}`],
+    ['chave da OpenRouter', `sk-${'or'}-v1-${repetir('0f', 32)}`],
+    ['chave da OpenAI', `sk-${'proj'}-${repetir('Ab9_-', 30)}`],
+    ['token do GitHub', `gh${'s'}_${repetir('A', 36)}`],
+    ['token fino do GitHub', `github${'_pat'}_${repetir('B', 40)}`],
+    ['JWT', `ey${'J'}${repetir('h', 20)}.ey${'J'}${repetir('p', 20)}.sig`],
+    ['token de bot do Telegram', `123456789:${repetir('C', 34)}-`],
+    ['chave privada (PEM)', `${cinco}BEGIN PRIVATE KEY${cinco}`],
+    ['chave de acesso da AWS', `AK${'IA'}${repetir('Q7', 8)}`],
+    ['URL de webhook do Slack', `hooks.${'slack'}.com/services/T${repetir('0', 8)}/B${repetir('1', 8)}/${repetir('x', 24)}`],
+    ['URL de webhook do Discord', `${'discord'}.com/api/webhooks/${repetir('1', 18)}/${repetir('t', 68)}`],
+  ];
+  it('no JSON cru (o SAIDA do Claude) e em URL codificada: começo de linha, tab, bloco de código, %3D e %20', () => {
+    // No JSON cru, a quebra de linha é "\n": o "n" fica grudado na chave do começo da linha.
+    for (const [nome, valor] of UM_DE_CADA()) {
+      const contextos = [
+        JSON.stringify({ resumo: `Linha 1.\n${valor}\nfim` }),
+        JSON.stringify({ como: `passo\t${valor}` }),
+        JSON.stringify({ riscos: ['```', valor, '```'].join('\n') }),
+        JSON.stringify({ como: `x\r\n${valor}` }),
+        `https://exemplo.invalid/?k=%3D${valor}`,
+        `https://exemplo.invalid/a%20${valor}`,
+        JSON.stringify({ como: `veja https://exemplo.invalid/?k=%3D${valor}` }),
+      ];
+      for (const texto of contextos) assert.deepEqual(acharSegredos(texto), [nome], `${nome} em ${texto.slice(0, 24)}`);
+    }
+  });
+  it('grudada numa letra ou depois de "_", a chave continua sendo achada', () => {
+    const casos = [
+      ['chave da Anthropic', `A${UM_DE_CADA()[0][1]}`],
+      ['chave da OpenRouter', `x${UM_DE_CADA()[1][1]}`],
+      ['chave da OpenAI', `task${UM_DE_CADA()[2][1].slice(2)}`],
+      ['token do GitHub', `TOKEN_${UM_DE_CADA()[3][1]}`],
+      ['chave de acesso da AWS', `AWS_${UM_DE_CADA()[8][1]}`],
+    ];
+    for (const [nome, texto] of casos) assert.deepEqual(acharSegredos(texto), [nome], nome);
+  });
+  it('partida no 10º caractere (Anthropic) ou no 20º (OpenAI), com fronteira antes, a chave continua sendo achada', () => {
+    // Uma quebra de linha ou um espaço no meio da chave: o pedaço do começo basta, se tem o mínimo depois do prefixo.
+    for (const [nome, chave, prefixo, minimo] of [['chave da Anthropic', UM_DE_CADA()[0][1], 7, 10], ['chave da OpenAI', UM_DE_CADA()[2][1], 8, 20]]) {
+      for (const separador of ['\n', ' ', '\t']) {
+        const partida = (corte) => `${chave.slice(0, corte)}${separador}${chave.slice(corte)}`;
+        assert.deepEqual(acharSegredos(`a chave é ${partida(prefixo + minimo)}`), [nome], `${nome} com ${JSON.stringify(separador)}`);
+        assert.deepEqual(acharSegredos(JSON.stringify({ como: `a chave:\n${partida(prefixo + minimo)}` })), [nome], `${nome} no JSON`);
+        // Com um a menos, o pedaço não tem cara de chave: é o custo de não barrar "sk-proj-nome" e afins.
+        assert.deepEqual(acharSegredos(`a chave é ${partida(prefixo + minimo - 1)}`), [], `${nome} antes do mínimo`);
+      }
+    }
+  });
+  it('grudada, a chave sk- precisa de uma maiúscula entre os 200 primeiros caracteres depois do prefixo', () => {
+    for (const [nome, prefixo] of [['chave da Anthropic', `sk-${'ant'}-`], ['chave da OpenAI', `sk-${'proj'}-`]]) {
+      const comMaiusculaNo = (posicao) => `x${prefixo}${repetir('a', posicao - 1)}A${repetir('b', 40)}`;
+      assert.deepEqual(acharSegredos(comMaiusculaNo(200)), [nome], `${nome}, maiúscula no 200º`);
+      assert.deepEqual(acharSegredos(comMaiusculaNo(201)), [], `${nome}, maiúscula no 201º`);
+    }
+  });
+  it('com os "_" escapados do Markdown ("\\_"), como o GitHub mostra, a chave continua sendo achada', () => {
+    const comSublinhado = UM_DE_CADA().filter(([, chave]) => chave.includes('_'));
+    assert.ok(comSublinhado.length >= 4);
+    for (const [nome, chave] of comSublinhado) {
+      const escapada = chave.replaceAll('_', '\\_');
+      assert.deepEqual(acharSegredos(`a chave é ${escapada}.`), [nome], nome);
+      assert.deepEqual(acharSegredos(JSON.stringify({ resumo: `a chave:\n${escapada}` })), [nome], `${nome} no JSON`);
+    }
+    // Também o "\-" e as outras pontuações que o Markdown escapa.
+    assert.deepEqual(acharSegredos(`a chave é ${UM_DE_CADA()[0][1].replaceAll('-', '\\-')}.`), ['chave da Anthropic']);
+  });
+  it('um comentário HTML, um invisível ou um <wbr> no meio não separa a chave: o GitHub mostra os pedaços juntos', () => {
+    for (const [nome, chave] of UM_DE_CADA()) {
+      // "<wbr />" e "<wbr\n/>": o espaço e a quebra de linha antes da barra (a forma do JSX).
+      for (const separador of ['<!-- -->', '<!--x-->', cp(0x200B), cp(0xAD), cp(0x2060), '<wbr>', '<WBR/>', '<wbr />', '<wbr\n/>']) {
+        // Depois do 3º caractere: nenhum pedaço sozinho tem cara de chave.
+        const partida = `${chave.slice(0, 3)}${separador}${chave.slice(3)}`;
+        assert.deepEqual(acharSegredos(`veja ${partida} aqui`), [nome], `${nome} com ${JSON.stringify(separador)}`);
+        assert.deepEqual(acharSegredos(JSON.stringify({ como: `veja:\n${partida}` })), [nome], `${nome} com ${JSON.stringify(separador)} no JSON`);
+      }
+      // Dois <wbr> na mesma chave: os dois saem.
+      const duasVezes = `${chave.slice(0, 3)}<wbr>${chave.slice(3, 7)}<wbr>${chave.slice(7)}`;
+      assert.deepEqual(acharSegredos(`veja ${duasVezes} aqui`), [nome], `${nome} com dois <wbr>`);
+    }
+  });
+  it('um "<wbr" que é só texto não leva junto o que vem até um ">" adiante', () => {
+    // O GitHub mostra "`<wbr`" e "<wbr para..." como texto. A chave partida depois dele continua sendo achada.
+    for (const [nome, chave] of UM_DE_CADA()) {
+      for (const separador of ['<!-- -->', cp(0x200B), '<wbr>', '<wbr />']) {
+        const partida = `${chave.slice(0, 3)}${separador}${chave.slice(3)}`;
+        for (const texto of [`O componente insere \`<wbr\` entre os segmentos. Chave: ${partida} . npm test => passa`,
+          `Usei <wbr para quebrar URLs longas: ${partida} (a -> b)`]) {
+          assert.deepEqual(acharSegredos(texto), [nome], `${nome} com ${JSON.stringify(separador)}: ${texto.slice(0, 20)}`);
+          assert.deepEqual(acharSegredos(JSON.stringify({ como: texto })), [nome], `${nome} com ${JSON.stringify(separador)} no JSON`);
+        }
+      }
+    }
+  });
+  it('JSON dentro de JSON e URL dentro de URL: a decodificação se repete', () => {
+    for (const [nome, valor] of UM_DE_CADA()) {
+      const contextos = [
+        JSON.stringify({ como: JSON.stringify({ log: `linha\n${valor}` }) }),
+        `https://exemplo.invalid/?volta=${encodeURIComponent(`https://exemplo.invalid/?k=%3D${valor}`)}`,
+        JSON.stringify({ como: `printf "x\\n${valor}"` }),
+      ];
+      for (const texto of contextos) assert.deepEqual(acharSegredos(texto), [nome], `${nome} em ${texto.slice(0, 30)}`);
+    }
+    // Três níveis (o "\n" só vira quebra de linha na 3ª passada), com um token que precisa da fronteira antes.
+    const log = JSON.stringify({ como: JSON.stringify({ log: JSON.stringify({ linha: `x\n${UM_DE_CADA()[8][1]}` }) }) });
+    assert.deepEqual(acharSegredos(log), ['chave de acesso da AWS']);
+  });
+  it('o token do Telegram grudado no "bot" da URL da API ou num "_" é achado', () => {
+    const token = UM_DE_CADA()[6][1];
+    assert.deepEqual(acharSegredos(`curl https://api.telegram.org/bot${token}/getMe`), ['token de bot do Telegram']);
+    assert.deepEqual(acharSegredos(JSON.stringify({ como: `curl https://api.telegram.org/bot${token}/sendMessage` })),
+      ['token de bot do Telegram']);
+    assert.deepEqual(acharSegredos(`token_${token}`), ['token de bot do Telegram']);
+    // A maiúscula pode estar em qualquer um dos 35 caracteres, até no último.
+    assert.deepEqual(acharSegredos(`token_123456789:${repetir('c', 34)}A`), ['token de bot do Telegram']);
+    // Grudado em outra letra, não (um número a mais na frente forma outro id, de 10 dígitos, que também vale), nem
+    // numa palavra que só termina em "bot", nem depois de "-bot".
+    assert.deepEqual(acharSegredos(`x${token}`), []);
+    assert.deepEqual(acharSegredos(`o robot${token}, o chatbot${token} e o x-bot${token}`), []);
+  });
+  it('não fica quadrático: 256 KB hostis levam menos de 2 s', () => {
+    for (const peca of ['_eyJ', '-eyJ', 'eyJ.', 'sk-ant-', 'sk-proj-a', '<!--', '%25', '\\u00', 'fixes:', '<wbr', '<WBR x']) {
+      const texto = `${peca.repeat(Math.ceil((256 * 1024) / peca.length))}.eyJ`;
+      const inicio = performance.now();
+      acharSegredos(texto);
+      const ms = performance.now() - inicio;
+      assert.ok(ms < 2000, `${JSON.stringify(peca)}: ${Math.round(ms)} ms`);
+    }
+  });
+  it('texto comum passa, também como JSON', () => {
     assert.deepEqual(acharSegredos('Adiciona filtro de concluídas em src/tarefas.js (#12). Testes: 42 ok.'), []);
     assert.deepEqual(acharSegredos(undefined), []);
+    const saida = { resumo: 'Filtro\nde concluídas.', como: 'Em src/tarefas.js:\n```js\nconst x = "a\\nb";\n```', url: 'https://exemplo.invalid/?q=a%20b%3D1' };
+    assert.deepEqual(acharSegredos(JSON.stringify(saida)), []);
+  });
+  it('o que só parece um formato novo passa: chave pública, prefixo curto e a URL sem o token', () => {
+    const textos = [
+      `A App assina com a chave privada; o certificado começa com ${cinco}BEGIN CERTIFICATE${cinco}.`,
+      `${cinco}BEGIN PUBLIC KEY${cinco} e BEGIN RSA PRIVATE KEY sem os traços`,
+      `AKIA${repetir('Q', 15)} e AKIA${repetir('q', 16)}`,
+      `sk-or-v1-${repetir('0f', 31)}, sk-or-v1-${repetir('AB', 32)}, sk-proj-${repetir('a', 19)} e o sk-proj-nome`,
+      'O webhook do Slack fica em hooks.slack.com/services/... (https://hooks.slack.com/services/ e api.slack.com/apps).',
+      'No Discord: discord.com/api/webhooks/{id}/{token}, discord.com/channels/123/456 e https://discord.com/api/webhooks/.',
+      // Palavra que termina em "sk" grudada no prefixo, com menos de 40 caracteres depois: o PO pode citar uma pasta assim.
+      `task-proj-${repetir('relatorio-mensal-', 2)}, flask-proj-${repetir('t', 25)} e kiosk-ant-${repetir('z', 12)}`,
+      'kiosk-ant-design-components-library-v2 e risk-or-v1-plano',
+      JSON.stringify({ como: 'pasta\ntask-proj-relatorio-mensal-exportacao' }),
+      // Nome longo em minúsculas grudado no prefixo também não é chave: a de verdade tem maiúsculas.
+      'src/task-proj-relatorio-mensal-de-vendas-por-regiao-e-produto.ts',
+      'components/kiosk-ant-design-tabela-de-pedidos-com-filtro-por-status-e-data.tsx',
+      JSON.stringify({ como: 'kubectl logs task-proj-relatorio-mensal-worker-deployment-7d9f8b6c5d-xk2lp' }),
+      `${cinco}BEGIN PGP PUBLIC KEY BLOCK${cinco}`,
+      // Data e nome de tarefa com a forma do token do Telegram, grudados num "_" ou num "bot", mas sem maiúscula.
+      'run_1765843200:processar_pedidos_do_dia_anterior_x',
+      JSON.stringify({ como: 'log do robot123456789:processar_pedidos_do_dia_anterior_x' }),
+      // JWT grudado numa letra antes.
+      `x${UM_DE_CADA()[5][1]}`,
+    ];
+    for (const texto of textos) assert.deepEqual(acharSegredos(texto), [], texto);
   });
 });
 
-describe('regrasFaltandoNaMain', () => {
-  // Resposta real de GET /rules/branches/main do esteira-ladino em 12/12/2026 (ruleset final).
+describe('regrasFaltandoNaBase', () => {
+  // A forma da resposta real de GET /rules/branches/<base> de um repositório de teste em 12/12/2026 (ruleset final),
+  // com os checks de ci.checks do config de exemplo no lugar dos daquele repositório.
+  const CHECKS = CONFIG.ci.checks;
+  const comChecks = (nomes) => ({ type: 'required_status_checks', parameters: { strict_required_status_checks_policy: false,
+    required_status_checks: nomes.map((context) => ({ context, integration_id: 15368 })) } });
   const COMPLETO = [
     { type: 'deletion' },
     { type: 'non_fast_forward' },
     { type: 'pull_request', parameters: { required_approving_review_count: 1, require_code_owner_review: true,
       dismiss_stale_reviews_on_push: true, require_last_push_approval: false } },
-    { type: 'required_status_checks', parameters: { strict_required_status_checks_policy: false,
-      required_status_checks: [{ context: 'actionlint', integration_id: 15368 }, { context: 'testes', integration_id: 15368 }] } },
+    comChecks(CHECKS),
   ];
   const trocar = (tipo, parametros) => COMPLETO.map((r) => (r.type === tipo ? { ...r, parameters: { ...r.parameters, ...parametros } } : r));
+  const soComChecks = (nomes) => COMPLETO.map((r) => (r.type === 'required_status_checks' ? comChecks(nomes) : r));
+  const FALTA_DOS_CHECKS = ['check obrigatório unidade', 'check obrigatório lint', 'check obrigatório esteira-pin'];
 
-  it('o ruleset final passa', () => {
-    assert.deepEqual(regrasFaltandoNaMain(COMPLETO), []);
+  it('o ruleset final, com os checks de ci.checks, passa', () => {
+    assert.deepEqual(CHECKS, ['unidade', 'lint', 'esteira-pin']);
+    assert.deepEqual(regrasFaltandoNaBase(COMPLETO, CHECKS), []);
   });
   it('sem PR obrigatório ou sem bloqueio de force push, não passa', () => {
-    assert.deepEqual(regrasFaltandoNaMain(COMPLETO.filter((r) => r.type !== 'non_fast_forward')), ['non_fast_forward']);
-    assert.ok(regrasFaltandoNaMain(COMPLETO.filter((r) => r.type !== 'pull_request')).includes('pull_request'));
+    assert.deepEqual(regrasFaltandoNaBase(COMPLETO.filter((r) => r.type !== 'non_fast_forward'), CHECKS), ['non_fast_forward']);
+    assert.deepEqual(regrasFaltandoNaBase(COMPLETO.filter((r) => r.type !== 'pull_request'), CHECKS), ['pull_request']);
   });
   it('0 aprovações, sem Code Owners ou sem descartar aprovação velha, não passa', () => {
-    assert.deepEqual(regrasFaltandoNaMain(trocar('pull_request', { required_approving_review_count: 0 })), ['pelo menos 1 aprovação no PR']);
-    assert.deepEqual(regrasFaltandoNaMain(trocar('pull_request', { require_code_owner_review: false })), ['revisão de Code Owners']);
-    assert.deepEqual(regrasFaltandoNaMain(trocar('pull_request', { dismiss_stale_reviews_on_push: false })), ['descartar aprovação velha a cada push']);
+    assert.deepEqual(regrasFaltandoNaBase(trocar('pull_request', { required_approving_review_count: 0 }), CHECKS), ['pelo menos 1 aprovação no PR']);
+    assert.deepEqual(regrasFaltandoNaBase(trocar('pull_request', { require_code_owner_review: false }), CHECKS), ['revisão de Code Owners']);
+    assert.deepEqual(regrasFaltandoNaBase(trocar('pull_request', { dismiss_stale_reviews_on_push: false }), CHECKS), ['descartar aprovação velha a cada push']);
   });
-  it('sem os checks testes e actionlint, não passa', () => {
-    assert.deepEqual(regrasFaltandoNaMain(COMPLETO.filter((r) => r.type !== 'required_status_checks')),
-      ['check obrigatório testes', 'check obrigatório actionlint']);
-    assert.deepEqual(regrasFaltandoNaMain(trocar('required_status_checks', { required_status_checks: [{ context: 'testes' }] })),
-      ['check obrigatório actionlint']);
+  it('os checks vêm do parâmetro: cada nome de ci.checks que o ruleset não exige é uma falta, na ordem do config', () => {
+    assert.deepEqual(regrasFaltandoNaBase(COMPLETO.filter((r) => r.type !== 'required_status_checks'), CHECKS), FALTA_DOS_CHECKS);
+    // Os checks de outro repositório (outros nomes) não servem para este config.
+    assert.deepEqual(regrasFaltandoNaBase(soComChecks(['testes', 'actionlint']), CHECKS), FALTA_DOS_CHECKS);
+    assert.deepEqual(regrasFaltandoNaBase(soComChecks(['unidade', 'lint']), CHECKS), ['check obrigatório esteira-pin']);
+    // Um check a mais no config também é exigido; um a mais no ruleset não atrapalha.
+    assert.deepEqual(regrasFaltandoNaBase(COMPLETO, [...CHECKS, 'e2e']), ['check obrigatório e2e']);
+    assert.deepEqual(regrasFaltandoNaBase(soComChecks([...CHECKS, 'outro']), CHECKS), []);
+    assert.deepEqual(regrasFaltandoNaBase(COMPLETO, ['e2e', 'e2e']), ['check obrigatório e2e']);
+  });
+  it('sem a lista ci.checks (com pelo menos um nome), lança: nenhum check fica fixo no código', () => {
+    for (const checks of [undefined, null, [], 'unidade', {}, [''], [null], [1], ['unidade', '']]) {
+      assert.throws(() => regrasFaltandoNaBase(COMPLETO, checks),
+        /^Error: regrasFaltandoNaBase: checks precisa ser a lista ci\.checks do config \(pelo menos um nome\)$/,
+        String(checks));
+    }
   });
   it('resposta vazia ou estranha falha fechado', () => {
-    assert.ok(regrasFaltandoNaMain(null).length >= 4);
-    assert.ok(regrasFaltandoNaMain([null, 'x', { type: 'pull_request' }]).includes('pelo menos 1 aprovação no PR'));
+    assert.deepEqual(regrasFaltandoNaBase(null, CHECKS), ['pull_request', 'non_fast_forward', ...FALTA_DOS_CHECKS]);
+    assert.ok(regrasFaltandoNaBase([null, 'x', { type: 'pull_request' }], CHECKS).includes('pelo menos 1 aprovação no PR'));
+  });
+  it('as regras exigidas são as de sempre, e a versão com os checks fixos saiu do lib', () => {
+    assert.deepEqual([...REGRAS_EXIGIDAS_BASE], ['pull_request', 'non_fast_forward']);
+    assert.ok(Object.isFrozen(REGRAS_EXIGIDAS_BASE));
+    for (const nome of ['CHECKS_EXIGIDOS_MAIN', 'REGRAS_EXIGIDAS_MAIN', 'regrasFaltandoNaMain']) {
+      assert.equal(Object.hasOwn(lib, nome), false, `lib.mjs ainda exporta ${nome}`);
+    }
   });
 });
 
-describe('lerConfig', () => {
-  it('lê o JSON validado de ESTEIRA_CONFIG (a saída config do decidir)', () => {
-    assert.deepEqual(lerConfig({ ESTEIRA_CONFIG: JSON.stringify(CONFIG) }), JSON.parse(JSON.stringify(CONFIG)));
+// Montados em tempo de execução: o arquivo de teste não carrega letra que se confunde com ASCII nem invisível.
+const cp = (...pontos) => String.fromCodePoint(...pontos);
+
+/** Os 11 pontos que o APFS do macOS dobra em ASCII, cada um com o par ASCII em que ele vira. */
+const DOBRAM_EM_ASCII = Object.freeze([
+  [0x017F, 's'], [0x00DF, 'ss'], [0x1E9E, 'ss'], [0x212A, 'k'], [0xFB00, 'ff'], [0xFB01, 'fi'], [0xFB02, 'fl'],
+  [0xFB03, 'ffi'], [0xFB04, 'ffl'], [0xFB05, 'st'], [0xFB06, 'st'],
+].map(([ponto, ascii]) => [cp(ponto), ascii]));
+
+/** Ignoráveis (\p{Default_Ignorable_Code_Point}): formatação, seletores de variante e letras ou marcas invisíveis. */
+const IGNORAVEIS = Object.freeze([0x00AD, 0x034F, 0x115F, 0x180B, 0x200B, 0x200C, 0x200D, 0x2060, 0x3164, 0xFE0F, 0xFEFF,
+  0xFFA0, 0xE0100].map((ponto) => cp(ponto)));
+
+/** O texto ASCII em letras de largura total (U+FF01 a U+FF5E). */
+const larguraTotal = (texto) => Array.from(texto, (c) => cp(c.codePointAt(0) + 0xFEE0)).join('');
+
+/** Cada troca de uma ocorrência do par ASCII (sem diferenciar maiúsculas) pelo ponto que o disco dobra nele. */
+function trocasPelaDobra(caminho) {
+  const minusculo = caminho.toLowerCase();
+  return DOBRAM_EM_ASCII.flatMap(([ponto, ascii]) => {
+    const trocas = [];
+    for (let i = minusculo.indexOf(ascii); i !== -1; i = minusculo.indexOf(ascii, i + 1)) {
+      trocas.push({ ponto, caminho: `${caminho.slice(0, i)}${ponto}${caminho.slice(i + ascii.length)}` });
+    }
+    return trocas;
+  });
+}
+
+describe('dobrar', () => {
+  it('os 11 pontos que o disco do macOS dobra viram o par ASCII', () => {
+    for (const [ponto, ascii] of DOBRAM_EM_ASCII) {
+      assert.equal(dobrar(ponto), ascii, `U+${ponto.codePointAt(0).toString(16)}`);
+      assert.equal(dobrar(`A${ponto}B`), `a${ascii}b`, `U+${ponto.codePointAt(0).toString(16)}`);
+    }
+  });
+  it('tira os ignoráveis, leva a largura total ao ASCII e deixa tudo em minúsculas', () => {
+    for (const c of IGNORAVEIS) assert.equal(dobrar(`CLAUDE${c}.md`), 'claude.md', `U+${c.codePointAt(0).toString(16)}`);
+    assert.equal(dobrar(`${larguraTotal('CLAUDE')}.md`), 'claude.md');
+    assert.equal(dobrar(`${cp(0xFF0E, 0xFF0E)}${cp(0xFF0F)}x`), '../x');
+    assert.equal(dobrar('src/Ação.js'), 'src/ação.js');
+    assert.equal(dobrar(`lib/Stra${cp(0xDF)}e.js`), 'lib/strasse.js');
+    assert.equal(dobrar('docs/日本語.md'), 'docs/日本語.md');
+  });
+  it('no ASCII, é só o toLowerCase', () => {
+    const ascii = Array.from({ length: 0x7F }, (_, i) => cp(i)).join('');
+    assert.equal(dobrar(ascii), ascii.toLowerCase());
+  });
+});
+
+describe('casaGlob', () => {
+  it('"*" não cruza "/" e casa ponto no começo', () => {
+    assert.equal(casaGlob('*', 'a.js'), true);
+    assert.equal(casaGlob('*', '.github'), true);
+    assert.equal(casaGlob('*', 'lib/a.js'), false);
+    assert.equal(casaGlob('*.json', '.mcp.json'), true);
+    assert.equal(casaGlob('.git*', '.gitignore'), true);
+    assert.equal(casaGlob('lib/*.js', 'lib/a.js'), true);
+    assert.equal(casaGlob('lib/*.js', 'lib/a/b.js'), false);
+    assert.equal(casaGlob('a*b*c', 'aXbYc'), true);
+    assert.equal(casaGlob('a*b*c', 'aXbY'), false);
+  });
+  it('"**" como pasta inteira: no começo e no meio, zero ou mais pastas; no fim, tudo o que está dentro', () => {
+    assert.equal(casaGlob('**/x.md', 'x.md'), true);
+    assert.equal(casaGlob('**/x.md', 'a/b/x.md'), true);
+    assert.equal(casaGlob('**/*.lock', 'x/y/a.lock'), true);
+    assert.equal(casaGlob('a/**/b', 'a/b'), true);
+    assert.equal(casaGlob('a/**/b', 'a/x/y/b'), true);
+    assert.equal(casaGlob('a/**/b', 'a/x/c'), false);
+    assert.equal(casaGlob('a/**/**/b', 'a/b'), true);
+    assert.equal(casaGlob('lib/**', 'lib/a.js'), true);
+    assert.equal(casaGlob('lib/**', 'lib/a/b.js'), true);
+    assert.equal(casaGlob('lib/**', 'lib'), false);
+    assert.equal(casaGlob('lib/**', 'libx/a.js'), false);
+    assert.equal(casaGlob('test/app/**', 'test/isolamento.test.mjs'), false);
+    assert.equal(casaGlob('**', 'a/b/c'), true);
+  });
+  it('terminado em "/": o mesmo que "/**" (a pasta em si fica com o ehProtegido)', () => {
+    assert.equal(casaGlob('docs/', 'docs/a.md'), true);
+    assert.equal(casaGlob('docs/', 'docs/a/b.md'), true);
+    assert.equal(casaGlob('docs/', 'docs'), false);
+    assert.equal(casaGlob('docs/', 'docsx/a.md'), false);
+  });
+  it('ancorado na raiz; fora o "*", tudo é literal', () => {
+    assert.equal(casaGlob('package.json', 'package.json'), true);
+    assert.equal(casaGlob('package.json', 'lib/package.json'), false);
+    assert.equal(casaGlob('a.b', 'axb'), false);
+    assert.equal(casaGlob('a?', 'ab'), false);
+    assert.equal(casaGlob('a?', 'a?'), true);
+    assert.equal(casaGlob('[ab]', 'a'), false);
+    assert.equal(casaGlob('[ab]', '[ab]'), true);
+  });
+  it('maiúsculas só contam com ignorarCaixa', () => {
+    assert.equal(casaGlob('CLAUDE.md', 'claude.md'), false);
+    assert.equal(casaGlob('CLAUDE.md', 'claude.md', { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('lib/**', 'LIB/a.js', { ignorarCaixa: true }), true);
+  });
+  it('ignorarCaixa compara pela dobra, no padrão e no caminho', () => {
+    const sLongo = cp(0x17F);
+    assert.equal(casaGlob('AGENTS.md', `AGENT${sLongo}.md`), false);
+    assert.equal(casaGlob('AGENTS.md', `AGENT${sLongo}.md`, { ignorarCaixa: true }), true);
+    assert.equal(casaGlob(`AGENT${sLongo}.md`, 'agents.md', { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('docs/', `doc${sLongo}/a.md`, { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('lib/*.js', `lib${cp(0xFF0F)}a.js`, { ignorarCaixa: true }), true);
+  });
+  it('ignorarCaixa casa também parte a parte: o "/" que a dobra cria não vira pasta', () => {
+    // No disco, U+FF0F e os U+2100, U+2101, U+2105 e U+2106 são um caractere só do nome; a dobra deles tem "/".
+    for (const ponto of [0xFF0F, 0x2100, 0x2101, 0x2105, 0x2106]) {
+      const c = cp(ponto);
+      const rotulo = `U+${ponto.toString(16)}`;
+      assert.equal(casaGlob('migrations/*.sql', `migrations/0042_x${c}y.sql`, { ignorarCaixa: true }), true, rotulo);
+      assert.equal(casaGlob('*.pem', `chave${c}.pem`, { ignorarCaixa: true }), true, rotulo);
+      assert.equal(casaGlob('*/deploy.sh', `x${c}/deploy.sh`, { ignorarCaixa: true }), true, rotulo);
+      assert.equal(casaGlob('migrations/*.sql', `migration${cp(0x17F)}/0042_x${c}y.sql`, { ignorarCaixa: true }), true,
+        `${rotulo} com o s longo na pasta`);
+    }
+    // Pela dobra inteira, a barra de largura total continua valendo como pasta (protege a mais).
+    assert.equal(casaGlob('lib/*.js', `lib${cp(0xFF0F)}a.js`, { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('*.pem', 'chave.pem.txt', { ignorarCaixa: true }), false);
+  });
+  it('ignorarCaixa casa também só em minúsculas: a NFKC junta letra e acento', () => {
+    // Na NFKC, "v" + U+0303 vira "ṽ" e "y" + U+0301 vira "ý": só pela dobra, estes nomes escapariam.
+    const til = cp(0x303);
+    const agudo = cp(0x301);
+    assert.equal(dobrar(`.env${til}.local`).startsWith('.env'), false);
+    assert.equal(casaGlob('.env*', `.env${til}.local`, { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('.ENV*', `.Env${til}.local`, { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('scripts/deploy*', `scripts/deploy${agudo}-prod.sh`, { ignorarCaixa: true }), true);
+    assert.equal(casaGlob('scripts/deploy*', `scripts/deploy${agudo}-prod.sh`), true);
+    assert.equal(casaGlob('.env*', `.en${til}v.local`, { ignorarCaixa: true }), false);
+    assert.equal(ehProtegido(`.env${til}.local`, ['.env*']), true);
+    assert.equal(ehProtegido(`config/segredo${agudo}s/a.json`, ['config/segredo*/**']), true);
+  });
+  it('padrão vazio ou entrada que não é texto não casa', () => {
+    assert.equal(casaGlob('', ''), false);
+    assert.equal(casaGlob(undefined, 'a'), false);
+    assert.equal(casaGlob('*', null), false);
+  });
+  it('muitos "**" seguidos não explodem', () => {
+    const padrao = `${Array.from({ length: 20 }, () => '**').join('/')}/z`;
+    const caminho = Array.from({ length: 200 }, () => 'a').join('/');
+    assert.equal(casaGlob(padrao, caminho), false);
+    assert.equal(casaGlob(padrao, `${caminho}/z`), true);
+  });
+});
+
+describe('ehProtegido', () => {
+  const rotulo = (caminho) => String(JSON.stringify(caminho));
+  const sim = (caminhos, extras = []) => {
+    for (const caminho of caminhos) assert.equal(ehProtegido(caminho, extras), true, rotulo(caminho));
+  };
+  const nao = (caminhos, extras = []) => {
+    for (const caminho of caminhos) assert.equal(ehProtegido(caminho, extras), false, rotulo(caminho));
+  };
+
+  it('as listas fixas', () => {
+    assert.deepEqual([...PROTEGIDOS_RAIZ], [
+      '.github/', '.esteira/', '.husky/', '.gitignore', '.gitattributes', '.gitmodules', '.mcp.json', '.claude.json',
+      '.ripgreprc', 'CODEOWNERS', 'docs/CODEOWNERS',
+    ]);
+    assert.deepEqual([...PROTEGIDOS_EM_QUALQUER_PASTA], ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.claude/']);
+    assert.ok(Object.isFrozen(PROTEGIDOS_RAIZ) && Object.isFrozen(PROTEGIDOS_EM_QUALQUER_PASTA));
+  });
+  it('fixos da raiz, sem diferenciar maiúsculas', () => {
+    sim(['.github/x', '.GitHub/x', '.github/workflows/ci.yml', '.esteira/config.json', '.husky/pre-commit',
+      '.gitignore', '.gitattributes', '.gitmodules', '.mcp.json', '.claude.json', '.ripgreprc', 'CODEOWNERS',
+      'docs/CODEOWNERS', 'Codeowners', 'Docs/codeowners', '.MCP.json']);
+  });
+  it('a pasta protegida vale também como arquivo ou link com o nome dela', () => {
+    sim(['.github', '.GITHUB', '.esteira', '.husky', '.claude', 'src/.claude']);
+  });
+  it('em qualquer pasta', () => {
+    sim(['CLAUDE.md', 'Claude.md', 'src/CLAUDE.md', 'docs/CLAUDE.md', 'a/b/claude.local.md', 'x/AGENTS.md',
+      '.claude/settings.json', 'src/.claude/skills/x/SKILL.md', 'a/b/.Claude/agents/x.md']);
+  });
+  it('não protegidos', () => {
+    nao(['src/x.js', 'docs/README.md', 'src/package.json', 'package.json', '.githubx/y', 'xCLAUDE.md', 'CLAUDE.md.bak',
+      '.claudex/y', 'src/CODEOWNERS', 'docs/x/CODEOWNERS', 'src/.husky/x', 'src/.gitignore', 'app/[...slug]/page.tsx',
+      'a..b/c']);
+  });
+  it('extras do config: ancorados na raiz, com "*" e "**", e a pasta terminada em "/"', () => {
+    sim(['package.json', 'Package.JSON'], ['package.json']);
+    nao(['src/package.json'], ['package.json']);
+    sim(['package.json', 'src/package.json', 'a/b/package.json'], ['**/package.json']);
+    sim(['docs/a.md', 'docs/x/y.md', 'docs'], ['docs/']);
+    nao(['docsx/a.md', 'src/docs/a.md'], ['docs/']);
+    sim(['a.lock'], ['*.lock']);
+    nao(['x/a.lock'], ['*.lock']);
+    sim(['test/isolamento.test.mjs'], ['package.json', 'test/isolamento.test.mjs']);
+  });
+  it('fecha na dúvida: vazio, absoluto, entre aspas, com NUL ou com parte vazia, "." ou ".."', () => {
+    sim(['', '/abs', '/etc/passwd', 'a/../b', '../x', 'a/..', 'a//b', 'a/./b', '.', 'a/', '"x"', '"src/\\303\\251.js"',
+      'a\0b', '././x', './']);
+    sim([null, undefined, 42, ['x']]);
+  });
+  it('"./" na frente é tirado antes de conferir', () => {
+    nao(['./src/x.js']);
+    sim(['./.github/x.yml', './CLAUDE.md']);
+  });
+  it('a dobra do disco: nenhum dos 11 pontos no lugar do par ASCII tira o caminho da lista', () => {
+    // Um caminho de cada protegido fixo (neles há s, st e k, mas não ss nem f) e extras com ss, ff, fi, fl, ffi e ffl.
+    const extras = ['package.json', 'office/access.yml', 'shuffle.lock'];
+    const amostras = ['CLAUDE.md', 'docs/CLAUDE.local.md', 'AGENTS.md', 'src/AGENTS.md', '.husky/pre-commit', '.mcp.json',
+      '.gitmodules', '.gitattributes', 'CODEOWNERS', 'docs/CODEOWNERS', '.esteira/config.json', '.claude.json',
+      '.claude/settings.json', ...extras];
+    const usados = new Set();
+    for (const amostra of amostras) {
+      for (const { ponto, caminho } of trocasPelaDobra(amostra)) {
+        usados.add(ponto);
+        assert.equal(ehProtegido(caminho, extras), true, rotulo(caminho));
+      }
+    }
+    assert.equal(usados.size, DOBRAM_EM_ASCII.length, 'algum dos 11 pontos ficou sem caso');
+    const sLongo = cp(0x17F);
+    sim([`AGENT${sLongo}.md`, `.hu${sLongo}ky/pre-commit`, `.mcp.j${sLongo}on`, `CODEOWNER${sLongo}`, `docs/CODEOWNER${sLongo}`,
+      `.gitmodule${sLongo}`, `.gitattribute${sLongo}`, `.e${cp(0xFB06)}eira/config.json`, `.hus${cp(0x212A)}y/x`]);
+    sim([`package.j${sLongo}on`], ['package.json']);
+    nao([`package.j${sLongo}on`]);
+  });
+  it('ignoráveis no meio, no começo ou no fim do nome não tiram o caminho da lista', () => {
+    for (const c of IGNORAVEIS) {
+      sim([`CLAUDE${c}.md`, `${c}AGENTS.md`, `AGENTS.md${c}`, `.git${c}hub/x.yml`, `src/.cla${c}ude/x`, `CODE${c}OWNERS`]);
+      sim([`package${c}.json`], ['package.json']);
+    }
+  });
+  it('fecha na dúvida também depois da dobra: os pontos e a barra de largura total viram "." e "/"', () => {
+    const ponto = cp(0xFF0E);
+    const barra = cp(0xFF0F);
+    sim([`${ponto}${ponto}/x`, `a/${ponto}${ponto}/b`, `${ponto}/x`, `${barra}etc/passwd`, `a${barra}${barra}b`, `x${barra}`,
+      `.github${barra}x.yml`, `src${barra}CLAUDE.md`, cp(0x200B), `a/${cp(0x200B)}/b`]);
+  });
+  it('protege a mais, nunca a menos: largura total vira ASCII, e os nomes comuns continuam livres', () => {
+    sim([`${larguraTotal('CLAUDE')}.md`, `${larguraTotal('.github')}/x`]);
+    nao(['src/ação.js', 'app/[...slug]/page.tsx', 'docs/日本語.md', `lib/Stra${cp(0xDF)}e.js`, `src/emoji-${cp(0x2764)}.png`,
+      `src/emoji-${cp(0x2764, 0xFE0F)}.png`]);
+  });
+  it('extras é obrigatório: a lista caminhos.protegidos do config, mesmo vazia', () => {
+    assert.throws(() => ehProtegido('src/x.js'), /extras precisa ser a lista/);
+    assert.throws(() => ehProtegido('src/x.js', 'package.json'), /extras precisa ser a lista/);
+    assert.throws(() => ehProtegido('src/x.js', [null]), /extras precisa ser a lista/);
+  });
+});
+
+describe('arquivosProibidos', () => {
+  it('filtra pela regra do ehProtegido, na ordem e com cada nome como veio', () => {
+    const nomes = ['lib/a.js', './.github/x.yml', 'package.json', 'src/package.json', 'docs/CLAUDE.md', 'Codeowners',
+      'README.md'];
+    assert.deepEqual(arquivosProibidos(nomes, []), ['./.github/x.yml', 'docs/CLAUDE.md', 'Codeowners']);
+    assert.deepEqual(arquivosProibidos(nomes, ['package.json']),
+      ['./.github/x.yml', 'package.json', 'docs/CLAUDE.md', 'Codeowners']);
+  });
+  it('sem lista não há o que conferir; nome estranho ou que não é texto conta como protegido', () => {
+    assert.deepEqual(arquivosProibidos(undefined, []), []);
+    assert.deepEqual(arquivosProibidos(null, []), []);
+    assert.deepEqual(arquivosProibidos([], []), []);
+    assert.deepEqual(arquivosProibidos(['"lib/\\303\\251.js"', null, '', 'lib/ok.js', 'a//b', 42], []),
+      ['"lib/\\303\\251.js"', null, '', 'a//b', 42]);
+  });
+  it('extras é obrigatório, mesmo com a lista vazia: lança antes de olhar os arquivos', () => {
+    for (const extras of [undefined, null, 'package.json', [1], {}, [null]]) {
+      assert.throws(() => arquivosProibidos([], extras),
+        /^Error: arquivosProibidos: extras precisa ser a lista caminhos\.protegidos do config \(vazia, se não houver\)$/,
+        String(extras));
+    }
+  });
+  it('arquivos que não vêm em lista lançam (um texto nunca é conferido letra por letra)', () => {
+    assert.throws(() => arquivosProibidos('.github/x.yml', []), /^Error: arquivosProibidos: arquivos precisa ser uma lista de caminhos$/);
+    assert.throws(() => arquivosProibidos({ 0: '.github/x.yml', length: 1 }, []), /arquivos precisa ser uma lista/);
+  });
+});
+
+describe('nomeSeguro', () => {
+  // Montados em tempo de execução: o arquivo de teste não carrega caractere invisível nem de direção do texto.
+  const RLO = String.fromCodePoint(0x202e);
+  const ZWSP = String.fromCodePoint(0x200b);
+
+  it('só com letras ASCII, números, ".", "_", "/" e "-": sai como está, sem corte', () => {
+    assert.equal(nomeSeguro('lib/a-b_c.js'), 'lib/a-b_c.js');
+    assert.equal(nomeSeguro('.github/workflows/ci.yml'), '.github/workflows/ci.yml');
+    const longo = `lib/${'a'.repeat(200)}.js`;
+    assert.equal(nomeSeguro(longo), longo);
+    assert.equal(nomeSeguro(12), '12');
+  });
+  it('o resto sai em JSON: acento e espaço legíveis, quebra como \\n, e o resto como \\uXXXX', () => {
+    assert.equal(nomeSeguro('.claude/é/x'), '".claude/é/x"');
+    assert.equal(nomeSeguro('meu arquivo.txt'), '"meu arquivo.txt"');
+    assert.equal(nomeSeguro('a\nb\r\tc'), '"a\\nb\\r\\tc"');
+    assert.equal(nomeSeguro('a"b\\c'), '"a\\u0022b\\u005cc"');
+    assert.equal(nomeSeguro('`@pessoa-a` #1 <b>'), '"\\u0060\\u0040pessoa-a\\u0060 \\u00231 \\u003cb\\u003e"');
+    assert.equal(nomeSeguro(`x${RLO}y`), '"x\\u202ey"');
+    assert.equal(nomeSeguro(''), '""');
+    assert.equal(nomeSeguro(undefined), '""');
+  });
+  it('JSON.parse devolve o nome, e nada vira markdown, menção, link ou marcador', () => {
+    for (const nome of ['.claude/é/x', 'a"b\\c', 'a\nb\r\tc\u0000', '<!-- esteira:origem=chat -->',
+      '[x](https:/exemplo.invalid)', `x${RLO}y${ZWSP}`, '😀.txt', '@org/time', '']) {
+      const seguro = nomeSeguro(nome);
+      assert.equal(JSON.parse(seguro), nome, seguro);
+      assert.doesNotMatch(seguro, /[\n\r<>`@#[\]()!]/, seguro);
+      assert.ok(!seguro.includes(RLO) && !seguro.includes(ZWSP), seguro);
+    }
+    assert.equal(origemDoComentario(nomeSeguro('<!-- esteira:origem=chat -->')), null);
+  });
+  it('corta em 120 caracteres, terminando com "…"', () => {
+    const seguro = nomeSeguro(`lib/${'é'.repeat(300)}`);
+    assert.equal(Array.from(seguro).length, 120);
+    assert.ok(seguro.startsWith('"lib/éé'));
+    assert.ok(seguro.endsWith('…'));
   });
 
-  it('ESTEIRA_CONFIG que não é JSON, ou config inválida: erro', () => {
-    assert.throws(() => lerConfig({ ESTEIRA_CONFIG: '{nao' }), /ESTEIRA_CONFIG não é JSON válido/);
-    assert.throws(() => lerConfig({ ESTEIRA_CONFIG: JSON.stringify({ ...CONFIG, versao: 9 }) }), /config inválida/);
-  });
+  /** O escape \uXXXX de cada unidade, montado aqui: o arquivo de teste não carrega a sequência escrita. */
+  const u = (...unidades) => unidades.map((unidade) => `\\u${unidade.toString(16).padStart(4, '0')}`).join('');
 
-  it('sem ESTEIRA_CONFIG, lê o arquivo (só o decidir e a guarda fazem isso)', () => {
-    const pasta = mkdtempSync(join(tmpdir(), 'config-'));
-    const arquivo = join(pasta, 'config.json');
-    writeFileSync(arquivo, JSON.stringify(CONFIG));
-    assert.deepEqual(lerConfigDoArquivo(arquivo), JSON.parse(JSON.stringify(CONFIG)));
+  it('"www." no começo, sem diferenciar maiúsculas: sai em JSON com o ponto escapado, e o GitHub não faz link', () => {
+    assert.equal(nomeSeguro('www.exemplo-malicioso.com/CLAUDE.md'), `"www${u(0x2e)}exemplo-malicioso.com/CLAUDE.md"`);
+    assert.equal(nomeSeguro('WWW.exemplo.com'), `"WWW${u(0x2e)}exemplo.com"`);
+    assert.equal(nomeSeguro('Www.x'), `"Www${u(0x2e)}x"`);
+    // No JSON o espaço fica legível, e "www." depois de espaço também viraria link.
+    assert.equal(nomeSeguro('docs/x www.exemplo.com/CLAUDE.md'), `"docs/x www${u(0x2e)}exemplo.com/CLAUDE.md"`);
+    for (const nome of ['www.exemplo-malicioso.com/CLAUDE.md', 'WWW.exemplo.com', 'docs/x www.exemplo.com/CLAUDE.md']) {
+      const seguro = nomeSeguro(nome);
+      assert.equal(JSON.parse(seguro), nome, seguro);
+      assert.doesNotMatch(seguro, /www\./i, seguro);
+    }
+  });
+  it('"www." depois de "_" e "GH-<n>" também saem em JSON, com o ponto e o traço escapados', () => {
+    // O autolink do GFM também vale depois de "_"; "GH-5" liga a issue 5 e deixa uma referência na linha do tempo dela.
+    assert.equal(nomeSeguro('docs/_www.exemplo-malicioso.com/CLAUDE.md'),
+      `"docs/_www${u(0x2e)}exemplo-malicioso.com/CLAUDE.md"`);
+    assert.equal(nomeSeguro('_WWW.exemplo.com'), `"_WWW${u(0x2e)}exemplo.com"`);
+    assert.equal(nomeSeguro('docs/GH-5.md'), `"docs/GH${u(0x2d)}5.md"`);
+    assert.equal(nomeSeguro('notas/gh-12/x.md'), `"notas/gh${u(0x2d)}12/x.md"`);
+    for (const nome of ['docs/_www.exemplo-malicioso.com/CLAUDE.md', 'docs/GH-5.md', `GH-7/${cp(0x200B)}.md`]) {
+      const seguro = nomeSeguro(nome);
+      assert.equal(JSON.parse(seguro), nome, seguro);
+      assert.doesNotMatch(seguro, /www\.|gh-\d/i, seguro);
+    }
+  });
+  it('só com [A-Za-z0-9._/-] e sem "www." no começo ou depois de "_" nem "GH-<n>": continua saindo cru', () => {
+    for (const nome of ['lib/www.js', 'a/www.exemplo.com', 'wwwx.js', 'www', '.www.x', 'lib/a-b_c.js', 'CLAUDE.md',
+      'docs/a_wwwx.md', 'gh-pages/index.html', 'a/gh-x.md', 'scripts/ugh-1.md', 'notas/high-5.md']) {
+      assert.equal(nomeSeguro(nome), nome);
+    }
+    // Com letra ou número grudado antes, "gh-<n>" não é referência: o traço fica como está, também no JSON.
+    assert.equal(nomeSeguro('notas de reunião/high-5.md'), '"notas de reunião/high-5.md"');
+    assert.equal(nomeSeguro('a b/2gh-1.md'), '"a b/2gh-1.md"');
+  });
+  it('os ignoráveis saem como \\uXXXX, também os que são letra ou marca', () => {
+    for (const ponto of [0x034F, 0xFE0F, 0x3164, 0x115F, 0xFFA0, 0x1160, 0x180B, 0x17B4, 0x00AD, 0x200B]) {
+      const seguro = nomeSeguro(`CLAUDE${cp(ponto)}.md`);
+      assert.equal(seguro, `"CLAUDE${u(ponto)}.md"`, `U+${ponto.toString(16)}`);
+      assert.equal(JSON.parse(seguro), `CLAUDE${cp(ponto)}.md`);
+    }
+    assert.equal(nomeSeguro(`a${cp(0xE0100)}b`), `"a${u(0xDB40, 0xDD00)}b"`);
+    assert.equal(nomeSeguro('.claude/é/x'), '".claude/é/x"');
+  });
+});
+
+describe('branches da esteira', () => {
+  it('o prefixo é fixo', () => {
+    assert.equal(PREFIXO_BRANCH, 'esteira/');
+  });
+  it('aceita esteira/<n>-<slug>, também com o -tN do escolherBranch', () => {
+    const casos = [['esteira/12-x', 12], ['esteira/12-x-t2', 12], ['esteira/12-filtro-de-concluidas', 12],
+      ['esteira/7-issue', 7], ['esteira/9999999999-a1-b2', 9999999999]];
+    for (const [branch, numero] of casos) {
+      assert.match(branch, REGEX_BRANCH_ESTEIRA);
+      assert.ok(branch.startsWith(PREFIXO_BRANCH), branch);
+      assert.equal(numeroDaBranch(branch), numero, branch);
+      assert.equal(ehBranchDaEsteira(branch), true, branch);
+    }
+  });
+  it('recusa o que não é esteira/<n>-<slug>', () => {
+    for (const branch of ['feature/12-x', 'fix/12-x', 'esteira/0-x', 'esteira/012-x', 'esteira/12', 'esteira/12-',
+      'esteira/12--x', 'esteira/12-x-', 'esteira/12-X', 'esteira/x', 'esteira-12-x', 'Esteira/12-x', 'esteira/12-x/y',
+      'esteira/12-x; rm', 'esteira/12345678901-x', ' esteira/12-x', 'esteira/12-x\n', 'esteira/12-é', 'trunk', '',
+      null, undefined, 12]) {
+      assert.equal(numeroDaBranch(branch), null, String(branch));
+      assert.equal(ehBranchDaEsteira(branch), false, String(branch));
+    }
+  });
+  it('o slug de qualquer título forma uma branch válida, com ou sem -tN', () => {
+    for (const titulo of ['Filtro de concluídas', '[Ideia] Ação & reação: modo escuro!', '🚀🚀',
+      'um título muito muito comprido que passa de quarenta caracteres com folga']) {
+      assert.equal(numeroDaBranch(`${PREFIXO_BRANCH}12-${slug(titulo)}`), 12, titulo);
+      assert.equal(numeroDaBranch(`${PREFIXO_BRANCH}12-${slug(titulo)}-t3`), 12, titulo);
+    }
+  });
+});
+
+describe('origemDoComentario', () => {
+  it('marcador exato no começo, no meio e no fim do corpo', () => {
+    assert.equal(origemDoComentario('<!-- esteira:origem=chat -->\naprovado'), 'chat');
+    assert.equal(origemDoComentario('sim\n<!-- esteira:origem=chat -->\nmais'), 'chat');
+    const aprovacao = 'aprovado\n\n<!-- esteira:aprovacao=abc123 -->\n<!-- esteira:origem=chat -->';
+    assert.equal(origemDoComentario(aprovacao), 'chat');
+    assert.equal(origemDoComentario('texto <!-- esteira:origem=web-2 -->'), 'web-2');
+  });
+  it('com dois marcadores, vale o primeiro', () => {
+    assert.equal(origemDoComentario('<!-- esteira:origem=chat -->\n<!-- esteira:origem=email -->'), 'chat');
+  });
+  it('chave fora da regra, espaço a mais, maiúscula ou outro marcador não contam', () => {
+    for (const corpo of ['<!-- esteira:origem=Chat -->', '<!-- esteira:origem=a_b -->', '<!-- esteira:origem= -->',
+      `<!-- esteira:origem=${'a'.repeat(31)} -->`, '<!--  esteira:origem=chat -->', '<!-- esteira:origem=chat  -->',
+      '<!--esteira:origem=chat-->', '<!-- Esteira:origem=chat -->', '<!-- esteira:bot tipo=pausa -->',
+      '<!-- esteira:aprovacao=abc123 -->', 'esteira:origem=chat', 'aprovado', '', null, undefined]) {
+      assert.equal(origemDoComentario(corpo), null, String(corpo));
+    }
+  });
+  it('a chave que o marcador aceita é a de REGEX_CHAVE_ORIGEM', () => {
+    for (const chave of ['chat', 'a', 'web-2', '0', 'constructor', 'a'.repeat(30)]) {
+      assert.match(chave, REGEX_CHAVE_ORIGEM);
+      assert.equal(origemDoComentario(`<!-- esteira:origem=${chave} -->`), chave);
+    }
+    for (const chave of ['Chat', 'a_b', '', 'a'.repeat(31), 'a b', 'é']) {
+      assert.doesNotMatch(chave, REGEX_CHAVE_ORIGEM);
+      assert.equal(origemDoComentario(`<!-- esteira:origem=${chave} -->`), null, chave);
+    }
+  });
+});
+
+describe('REGEX_REPO e repo()', () => {
+  it('dono/repo', () => {
+    for (const nome of ['pessoa-a/app-exemplo', 'a.b/c_d', 'A/B']) assert.match(nome, REGEX_REPO);
+    for (const nome of ['sem-barra', 'a/b/c', 'a b/c', '/x', 'x/', '', 'a/b\n']) assert.doesNotMatch(nome, REGEX_REPO);
+  });
+  it('repo() aceita e recusa o mesmo que REGEX_REPO', () => {
+    const anterior = process.env.GITHUB_REPOSITORY;
+    try {
+      for (const nome of ['pessoa-a/app-exemplo', 'a.b/c_d', 'sem-barra', 'a/b/c', 'a b/c', 'a/b\n']) {
+        process.env.GITHUB_REPOSITORY = nome;
+        if (REGEX_REPO.test(nome)) assert.equal(repo(), nome);
+        else assert.throws(() => repo(), /GITHUB_REPOSITORY ausente ou inválido/, nome);
+      }
+      delete process.env.GITHUB_REPOSITORY;
+      assert.throws(() => repo(), /GITHUB_REPOSITORY ausente ou inválido/);
+    } finally {
+      if (anterior === undefined) delete process.env.GITHUB_REPOSITORY;
+      else process.env.GITHUB_REPOSITORY = anterior;
+    }
+  });
+  it('a 1ª linha dos avisos aceita e recusa o mesmo que REGEX_REPO', () => {
+    for (const nome of ['pessoa-a/app-exemplo', 'a.b/c_d', 'A/B', 'sem-barra', 'a/b/c', 'a b/c', '/x', 'x/', '', 'a/b\n']) {
+      if (REGEX_REPO.test(nome)) assert.equal(linhaAviso(nome, 1, 'T'), `\u{1F6E0} Esteira · ${nome} #1 T`);
+      else assert.throws(() => linhaAviso(nome, 1, 'T'), /repositório inválido/, nome);
+    }
+  });
+});
+
+describe('linhaDoPR', () => {
+  // A API de mentira responde pelo fim da URL (o começo depende do GITHUB_API_URL); o resto é 404.
+  function apiFalsa(respostas, chamadas = []) {
+    return async (url) => {
+      chamadas.push(url);
+      const fim = Object.keys(respostas).find((caminho) => url.endsWith(caminho));
+      if (fim === undefined) return { ok: false, status: 404, text: async () => '{"message":"Not Found"}' };
+      return { ok: true, status: 200, text: async () => JSON.stringify(respostas[fim]) };
+    };
+  }
+  async function comRepositorio(nome, fazer) {
+    const anterior = process.env.GITHUB_REPOSITORY;
+    try {
+      if (nome === undefined) delete process.env.GITHUB_REPOSITORY;
+      else process.env.GITHUB_REPOSITORY = nome;
+      return await fazer();
+    } finally {
+      if (anterior === undefined) delete process.env.GITHUB_REPOSITORY;
+      else process.env.GITHUB_REPOSITORY = anterior;
+    }
+  }
+  const PR = '/repos/pessoa-a/app-exemplo/pulls/13';
+  const ISSUE = '/repos/pessoa-a/app-exemplo/issues/12';
+
+  it('PR com "Closes #n": a linha da issue, com o repositório do GITHUB_REPOSITORY', async () => {
+    const fetch = apiFalsa({
+      [PR]: { number: 13, title: 'feat: filtro (#12)', body: 'Texto.\n\nCloses #12\n' },
+      [ISSUE]: { number: 12, title: 'Filtro de concluídas' },
+    });
+    const r = await comRepositorio(REPOSITORIO, () => linhaDoPR(13, { fetch, token: 'teste' }));
+    assert.equal(r.linha, '🛠 Esteira · pessoa-a/app-exemplo #12 Filtro de concluídas');
+    assert.equal(r.issue, 12);
+    assert.equal(r.pr.number, 13);
+  });
+  it('sem "Closes", ou com a issue sumida (404): a linha do PR, com o repositório', async () => {
+    const semCloses = apiFalsa({ [PR]: { number: 13, title: 'feat: filtro', body: 'Texto.' } });
+    const sumida = apiFalsa({ [PR]: { number: 13, title: 'feat: filtro', body: 'Closes #12' } });
+    for (const fetch of [semCloses, sumida]) {
+      const r = await comRepositorio(REPOSITORIO, () => linhaDoPR(13, { fetch, token: 'teste' }));
+      assert.equal(r.linha, '🛠 Esteira · pessoa-a/app-exemplo PR #13 feat: filtro');
+      assert.equal(r.issue, null);
+    }
+  });
+  it('sem GITHUB_REPOSITORY, lança antes de chamar a API', async () => {
+    const chamadas = [];
+    const fetch = apiFalsa({}, chamadas);
+    await comRepositorio(undefined, () => assert.rejects(linhaDoPR(13, { fetch, token: 'teste' }), /GITHUB_REPOSITORY ausente ou inválido/));
+    assert.deepEqual(chamadas, []);
+  });
+});
+
+describe('anexarResumo', () => {
+  it('acrescenta ao GITHUB_STEP_SUMMARY e garante a quebra de linha no fim', () => {
+    const arquivo = join(mkdtempSync(join(tmpdir(), 'esteira-')), 'resumo.md');
+    writeFileSync(arquivo, 'antes\n');
+    const env = { GITHUB_STEP_SUMMARY: arquivo };
+    assert.equal(anexarResumo('### Título\n\n- item', env), true);
+    assert.equal(anexarResumo('fim\n', env), true);
+    assert.equal(readFileSync(arquivo, 'utf8'), 'antes\n### Título\n\n- item\nfim\n');
+  });
+  it('sem GITHUB_STEP_SUMMARY ou sem texto, não grava', () => {
+    const arquivo = join(mkdtempSync(join(tmpdir(), 'esteira-')), 'resumo.md');
+    assert.equal(anexarResumo('x', {}), false);
+    assert.equal(anexarResumo('', { GITHUB_STEP_SUMMARY: arquivo }), false);
+    assert.equal(anexarResumo(undefined, { GITHUB_STEP_SUMMARY: arquivo }), false);
+    assert.equal(existsSync(arquivo), false);
+  });
+});
+
+describe('rodarCli', () => {
+  // Troca o console.error e devolve o código de saída do jeito que estava: o processo do teste não pode sair com 1.
+  async function rodar(principal) {
+    const anterior = process.exitCode;
+    const original = console.error;
+    const linhas = [];
+    console.error = (...partes) => linhas.push(partes.join(' '));
+    try {
+      await rodarCli(principal);
+      return { linhas, codigo: process.exitCode };
+    } finally {
+      console.error = original;
+      process.exitCode = anterior;
+    }
+  }
+
+  it('erro vira ::error:: escapado (%, CR e LF) e código de saída 1', async () => {
+    const r = await rodar(async () => {
+      throw new Error('100% falhou\r\n::warning::x');
+    });
+    assert.deepEqual(r.linhas, ['::error::100%25 falhou%0D%0A::warning::x']);
+    assert.equal(r.codigo, 1);
+  });
+  it('rejeição que não é Error também vira anotação', async () => {
+    const r = await rodar(() => Promise.reject('50%'));
+    assert.deepEqual(r.linhas, ['::error::50%25']);
+    assert.equal(r.codigo, 1);
+  });
+  it('sem erro, não anota nada nem muda o código de saída', async () => {
+    const r = await rodar(async () => {});
+    assert.deepEqual(r.linhas, []);
+    assert.equal(r.codigo, process.exitCode);
   });
 });

@@ -1,22 +1,57 @@
 // Dados de teste compartilhados (não é arquivo de teste: não termina em .test.mjs).
+// Nomes neutros: a base não é a de sempre e as pessoas e o repositório não são os da demo, para provar que nada vem
+// fixo do código.
 
-export const CONFIG = Object.freeze({
-  versao: 1,
-  pessoas: {
-    'diegors-prog': { pode: ['pedir', 'responder', 'aprovar'] },
-    'so-responde': { pode: ['responder'] },
-  },
+/** Congela em profundidade: quem recebe o config (a validação, os scripts) nunca pode mexer nele. */
+function congelar(valor) {
+  if (valor !== null && typeof valor === 'object') {
+    for (const filho of Object.values(valor)) congelar(filho);
+    Object.freeze(valor);
+  }
+  return valor;
+}
+
+/** O repositório alvo dos testes, como no GITHUB_REPOSITORY. */
+export const REPOSITORIO = 'pessoa-a/app-exemplo';
+
+/**
+ * Config v2 já na forma normalizada: validarConfig devolve o mesmo objeto, na mesma ordem. Com a credencial
+ * "assinatura", só o titular entra em pessoas.
+ */
+export const CONFIG = congelar({
+  versao: 2,
+  pessoas: { 'pessoa-a': { pode: ['pedir', 'responder', 'aprovar'] } },
+  auth: { credencial: 'assinatura', titular: 'pessoa-a' },
+  branches: { base: 'trunk' },
+  stack: { node: '22' },
+  verificacao: { teste: 'make check', comandos: ['make check'] },
+  caminhos: { editaveis: ['lib/**', 'README.md'], protegidos: ['package.json'] },
+  ci: { workflow: 'Checagem', checks: ['unidade', 'lint', 'esteira-pin'] },
+  modelos: { triagem: 'sonnet', obra: 'opus' },
+  rodadas_perguntas: 2,
   implementar_tamanhos: ['P', 'M'],
-  max_rodadas_perguntas: 2,
   especialistas: ['ux', 'front-web', 'back-end', 'seguranca', 'arquiteto'],
-  branch_base: 'main',
   comandos: {
     aprovar: ['aprovado', 'aprovada', 'aprovo', 'pode implementar'],
     tentar_de_novo: ['tentar de novo', 'tenta de novo'],
   },
+  aviso: { canal: 'nenhum', origens: { chat: 'pelo chat' } },
 });
 
-export const DIEGO = { login: 'diegors-prog', type: 'User' };
+/**
+ * O mesmo config com uma pessoa que só responde. Na assinatura há uma pessoa só, então ela é também a titular; as
+ * chaves ficam na ordem normalizada (o spread mantém a posição de pessoas e auth).
+ */
+export const CONFIG_SO_RESPONDE = congelar({
+  ...structuredClone(CONFIG),
+  pessoas: { 'pessoa-b': { pode: ['responder'] } },
+  auth: { credencial: 'assinatura', titular: 'pessoa-b' },
+});
+
+/** A titular do CONFIG, com todas as permissões. */
+export const TITULAR = { login: 'pessoa-a', type: 'User' };
+/** A pessoa do CONFIG_SO_RESPONDE; para o CONFIG, é alguém de fora. */
+export const PESSOA_B = { login: 'pessoa-b', type: 'User' };
 export const ESTRANHO = { login: 'alguem-de-fora', type: 'User' };
 export const BOT_ACTIONS = { login: 'github-actions[bot]', type: 'Bot' };
 
@@ -27,7 +62,7 @@ export function comentario(user, body, extra = {}) {
   return { id: proximoId, user, body, created_at: '2026-12-12T10:00:00Z', ...extra };
 }
 
-export function eventoComentario(body, { user = DIEGO, numero = 7, pr = false } = {}) {
+export function eventoComentario(body, { user = TITULAR, numero = 7, pr = false } = {}) {
   return {
     nome: 'issue_comment',
     payload: {
@@ -39,14 +74,14 @@ export function eventoComentario(body, { user = DIEGO, numero = 7, pr = false } 
   };
 }
 
-export function eventoLabel(label, { sender = DIEGO, numero = 7 } = {}) {
+export function eventoLabel(label, { sender = TITULAR, numero = 7 } = {}) {
   return {
     nome: 'issues',
     payload: { action: 'labeled', label: { name: label }, issue: { number: numero }, sender },
   };
 }
 
-export function eventoDispatch(issue, sender = DIEGO) {
+export function eventoDispatch(issue, sender = TITULAR) {
   return { nome: 'workflow_dispatch', payload: { inputs: { issue: String(issue) }, sender } };
 }
 
@@ -63,14 +98,14 @@ export function saidaTriagemProposta(extra = {}) {
       objetivo: 'Ver só o que falta.',
       o_que_muda: 'Um botão na lista.',
       como: 'Estado no front.',
-      arquitetura_padroes: [{ padrao: 'Strategy', onde: 'src/tarefas.js', porque: 'troca de filtro' }],
+      arquitetura_padroes: [{ padrao: 'Strategy', onde: 'lib/tarefas.js', porque: 'troca de filtro' }],
       fora_do_escopo: 'Persistir o filtro.',
       riscos: 'Baixo.',
       como_testar: 'Clicar no botão.',
       criterios_aceite: ['Botão esconde concluídas'],
     },
     pareceres: [{ especialista: 'ux', veredito: 'ok', resumo: 'Simples.' }],
-    mensagem_telegram: 'Proposta: botão para esconder concluídas.',
+    mensagem_aviso: 'Proposta: botão para esconder concluídas.',
     ...extra,
   };
 }
@@ -81,12 +116,12 @@ export function saidaImplementacao(extra = {}) {
     titulo_pr: 'feat: filtro de concluídas',
     resumo: 'Adiciona o filtro.',
     como: 'Função pura + botão.',
-    arquitetura_padroes: [{ padrao: 'Strategy', onde: 'src/tarefas.js', porque: 'filtros trocáveis' }],
-    arquivos: [{ caminho: 'src/tarefas.js', mudanca: 'nova função filtrar' }],
-    testes: { comando: 'npm test', passou: true, detalhes: '12 testes ok' },
+    arquitetura_padroes: [{ padrao: 'Strategy', onde: 'lib/tarefas.js', porque: 'filtros trocáveis' }],
+    arquivos: [{ caminho: 'lib/tarefas.js', mudanca: 'nova função filtrar' }],
+    testes: { comando: 'make check', passou: true, detalhes: '12 testes ok' },
     como_testar: 'Abra o app e clique em "Esconder concluídas".',
     riscos: 'Baixo.',
-    mensagem_telegram: 'PR com o filtro de concluídas.',
+    mensagem_aviso: 'PR com o filtro de concluídas.',
     ...extra,
   };
 }

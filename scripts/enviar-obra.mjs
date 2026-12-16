@@ -15,15 +15,16 @@
 // repositório público esconde a saída do Claude; a pausa da issue aponta para esse resumo. Nunca a saída do git.
 //
 // Segurança, sem promessa falsa: ganchos rodam FORA do isolamento dos comandos do Claude (o bubblewrap vale só
-// para o Bash dele). Esta cópia em $RUNNER_TEMP fica escondida desses comandos pelo Read(//home/runner/work/_temp/**)
-// do .claude/settings.json (negação do settings.json vira regra do sistema dentro do isolamento). Já o .git que este
-// gancho lê é gravável pelo código dos testes que o Claude roda no implementar e no corrigir-ci (é o que deixa o
-// Claude commitar): por isso todo git daqui é blindado (gitBlindado: pasta do repositório fixa, sem fsmonitor, sem
-// hooks, sem descer em submódulo). A defesa contra uma obra maliciosa é a conferência de caminhos no job sem
-// Claude, o CODEOWNERS e a sua revisão (README, Segurança).
+// para o Bash dele). Esta cópia em $RUNNER_TEMP fica escondida desses comandos pela negação de leitura do
+// $RUNNER_TEMP no JSON do --settings (negacoesDeDisco, em montar-args.mjs: negação do settings vira regra do sistema
+// dentro do isolamento). Já o .git que este gancho lê é gravável pelo código dos testes que o Claude roda no
+// implementar e no corrigir-ci (é o que deixa o Claude commitar): por isso todo git daqui é blindado (gitBlindado:
+// pasta do repositório fixa, sem fsmonitor, sem hooks, sem descer em submódulo). A defesa contra uma obra maliciosa é
+// a conferência de caminhos no job sem Claude (caminhos.mjs), o CODEOWNERS e a revisão de quem aprova o PR.
 //
-// Ambiente: ESTEIRA_OBRA_BRANCH (branch da obra; sem ela não faz nada), ESTEIRA_OBRA_BASE (padrão main),
-// CLAUDE_PROJECT_DIR ou GITHUB_WORKSPACE (raiz do repositório), GITHUB_STEP_SUMMARY. Sai sempre com 0.
+// Ambiente: ESTEIRA_OBRA_BRANCH (branch da obra; sem ela não faz nada), ESTEIRA_OBRA_BASE (a base do config,
+// obrigatória nas obras: sem ela, nada é enviado), CLAUDE_PROJECT_DIR ou GITHUB_WORKSPACE (raiz do repositório),
+// GITHUB_STEP_SUMMARY. Sai sempre com 0.
 
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
@@ -32,6 +33,10 @@ import { pathToFileURL } from 'node:url';
 
 /** Igual ao REGEX_REF de caminhos.mjs (o teste confere): sem espaço, sem "..", sem começar com "-". */
 export const REGEX_REF = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/;
+
+/** Iguais ao PREFIXO_BRANCH e ao REGEX_BRANCH_ESTEIRA de lib.mjs (o teste confere): só se envia esteira/<n>-<slug>. */
+export const PREFIXO_BRANCH = 'esteira/';
+export const REGEX_BRANCH_ESTEIRA = /^esteira\/([1-9][0-9]{0,9})-[a-z0-9]+(-[a-z0-9]+)*$/;
 
 /** Tipos de erro que o Claude Code informa no StopFailure (e no campo error das mensagens do SDK). */
 export const ERROS_DA_API = Object.freeze({
@@ -111,7 +116,8 @@ export const ENVIOS = Object.freeze({
   falhou_credencial: 'o GitHub recusou a credencial de envio',
   falhou_rede: 'o runner ficou sem conexão com o GitHub',
   falhou: 'o envio da branch falhou',
-  recusado_branch: 'a branch da obra não é válida (nem pode ser a base)',
+  recusado_base: 'a base da obra não veio ou não é válida',
+  recusado_branch: 'a branch da obra não é uma branch da esteira (no formato esteira/12-titulo)',
   recusado_git: 'o .git da obra não é uma pasta do repositório',
   recusado_segredo: 'o que a obra ia enviar tem cara de segredo; nada foi enviado',
   saiu_da_branch: 'o Claude saiu da branch da obra',
@@ -135,14 +141,28 @@ export function classificarErroPush(stderr) {
 }
 
 /**
- * Envia HEAD para refs/heads/<branch>, só se ainda estiver na branch da obra e ela não for a base.
- * gitFn é trocável nos testes; envPush entra só no ambiente do `git push` (o token de envio da App).
+ * A base da obra serve: um nome de branch válido que não é da esteira (nem "esteira", nem esteira/..., sem
+ * diferenciar maiúsculas, a mesma regra do config). Vazia ou ausente não serve: nunca vira um nome fixo em silêncio.
+ */
+export function baseValida(base) {
+  if (typeof base !== 'string' || !REGEX_REF.test(base)) return false;
+  const minusculas = base.toLowerCase();
+  return minusculas !== PREFIXO_BRANCH.slice(0, -1) && !minusculas.startsWith(PREFIXO_BRANCH);
+}
+
+/**
+ * Envia HEAD para refs/heads/<branch>, só com a base válida, a branch da esteira (esteira/<n>-<slug>, que nunca é a
+ * base) e o HEAD ainda nela. gitFn é trocável nos testes; envPush entra só no ambiente do `git push` (o token de
+ * envio da App).
  * Devolve { status: nao_se_aplica | recusado | enviado | falhou, codigo, motivo? }.
  */
-export function enviarObra({ branch, base = 'main', gitFn = gitBlindado(process.cwd()), envPush = {} } = {}) {
+export function enviarObra({ branch, base, gitFn = gitBlindado(process.cwd()), envPush = {} } = {}) {
   const alvo = String(branch ?? '').trim();
   if (!alvo) return { status: 'nao_se_aplica', codigo: '' };
-  if (!REGEX_REF.test(alvo) || alvo === base || alvo === 'main' || alvo === 'master') {
+  if (!baseValida(base)) return { status: 'recusado', codigo: 'recusado_base', motivo: ENVIOS.recusado_base };
+  // A regex da esteira já recusa a base e os nomes de sempre; a lista fica como cinto.
+  const daEsteira = REGEX_REF.test(alvo) && REGEX_BRANCH_ESTEIRA.test(alvo);
+  if (!daEsteira || alvo === base || alvo === 'main' || alvo === 'master') {
     return { status: 'recusado', codigo: 'recusado_branch', motivo: ENVIOS.recusado_branch };
   }
   let atual;
@@ -248,7 +268,8 @@ function main() {
   if (!branch) return;
   const raiz = process.env.CLAUDE_PROJECT_DIR || process.env.GITHUB_WORKSPACE || process.cwd();
   process.chdir(raiz);
-  const base = (process.env.ESTEIRA_OBRA_BASE ?? '').trim() || 'main';
+  // Sem padrão: a base ausente vira recusado_base no enviarObra, nunca um nome fixo.
+  const base = (process.env.ESTEIRA_OBRA_BASE ?? '').trim();
   // O checkout do Actions cria o .git como pasta; outra coisa ali (arquivo ou link apontando para fora) não é desta obra.
   if (!ehPasta(join(raiz, '.git'))) {
     registrarCodigo('envio', 'recusado_git');

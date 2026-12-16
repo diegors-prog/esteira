@@ -14,7 +14,7 @@ export const ESPECIALISTAS = Object.freeze(['ux', 'front-web', 'back-end', 'segu
 
 export const TRIAGEM_SCHEMA = Object.freeze({
   type: 'object',
-  required: ['acao', 'tamanho', 'tipo', 'titulo_curto', 'resumo', 'mensagem_telegram'],
+  required: ['acao', 'tamanho', 'tipo', 'titulo_curto', 'resumo', 'mensagem_aviso'],
   properties: {
     acao: { enum: ['perguntar', 'propor', 'recusar'] },
     tamanho: { enum: ['P', 'M', 'G'] },
@@ -60,13 +60,13 @@ export const TRIAGEM_SCHEMA = Object.freeze({
     },
     depende_de: { type: 'array', items: { type: 'integer' } },
     motivo_recusa: { type: 'string' },
-    mensagem_telegram: { type: 'string', maxLength: 1200 },
+    mensagem_aviso: { type: 'string', maxLength: 1200 },
   },
 });
 
 export const IMPLEMENTACAO_SCHEMA = Object.freeze({
   type: 'object',
-  required: ['status', 'titulo_pr', 'resumo', 'como', 'arquitetura_padroes', 'arquivos', 'testes', 'como_testar', 'riscos', 'mensagem_telegram'],
+  required: ['status', 'titulo_pr', 'resumo', 'como', 'arquitetura_padroes', 'arquivos', 'testes', 'como_testar', 'riscos', 'mensagem_aviso'],
   properties: {
     status: { enum: ['pronto', 'parcial', 'nao_consegui'] },
     titulo_pr: { type: 'string', maxLength: 72 },
@@ -89,7 +89,7 @@ export const IMPLEMENTACAO_SCHEMA = Object.freeze({
     como_testar: { type: 'string' },
     riscos: { type: 'string' },
     pendencias: { type: 'string' },
-    mensagem_telegram: { type: 'string', maxLength: 1500 },
+    mensagem_aviso: { type: 'string', maxLength: 1500 },
   },
 });
 

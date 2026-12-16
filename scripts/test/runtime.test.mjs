@@ -1,10 +1,13 @@
 // O plugin do CI (runtime/): versão igual à do núcleo, a skill de cada fluxo que o montar-args chama, os
-// especialistas que o config pode ligar, só leitura, sem frontmatter perigoso e sem nada da demo.
+// especialistas que o config pode ligar, só leitura, sem frontmatter perigoso, sem nada da demo, com a lista do que
+// está fora do alcance igual à do lib e com a tabela da saída da triagem igual ao schema.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { PROTEGIDOS_EM_QUALQUER_PASTA, PROTEGIDOS_RAIZ } from '../lib.mjs';
 import { FLUXOS } from '../montar-args.mjs';
+import { TRIAGEM_SCHEMA } from '../schemas.mjs';
 import { CONFIG } from './fixtures.mjs';
 import { RAIZ, existe, ler } from './yaml-texto.mjs';
 
@@ -21,6 +24,15 @@ function frontmatter(texto) {
     if (c) mapa.set(c[1], c[2]);
   }
   return mapa;
+}
+
+/** Arquivos de uma pasta e das subpastas, como caminhos relativos à raiz. */
+function arquivosEm(pasta) {
+  return readdirSync(join(RAIZ, pasta), { withFileTypes: true }).flatMap((item) => {
+    const caminho = `${pasta}/${item.name}`;
+    if (item.isDirectory()) return arquivosEm(caminho);
+    return item.isFile() ? [caminho] : [];
+  });
 }
 
 describe('runtime', () => {
@@ -67,6 +79,42 @@ describe('runtime', () => {
   it('a skill da triagem cita os especialistas pelo nome do plugin', () => {
     const skill = ler('runtime/skills/triar/SKILL.md');
     for (const e of ESPECIALISTAS) assert.ok(skill.includes(`\`esteira-ci:${e}\``), e);
+  });
+
+  it('"Fora do alcance" na skill da triagem: exatamente os protegidos fixos do lib (na raiz e em qualquer pasta)', () => {
+    const linhas = ler('runtime/skills/triar/SKILL.md').split('\n');
+    const inicio = linhas.findIndex((l) => l.startsWith('- **Fora do alcance da esteira**'));
+    assert.ok(inicio >= 0, 'sem o item "Fora do alcance da esteira"');
+    let fim = inicio + 1;
+    while (fim < linhas.length && linhas[fim].startsWith('  ')) fim += 1;
+    const item = linhas.slice(inicio, fim).map((l) => l.trim()).join(' ');
+    const m = /na raiz, (.+?); em qualquer pasta, (.+?`)\. /.exec(item);
+    assert.ok(m, item);
+    const citados = (trecho) => [...trecho.matchAll(/`([^`]+)`/g)].map((c) => c[1]).sort();
+    assert.deepEqual(citados(m[1]), [...PROTEGIDOS_RAIZ].sort());
+    assert.deepEqual(citados(m[2]), [...PROTEGIDOS_EM_QUALQUER_PASTA].sort());
+  });
+
+  it('a tabela da saída na skill da triagem é o TRIAGEM_SCHEMA: os mesmos campos, e "sempre" são os obrigatórios', () => {
+    const skill = ler('runtime/skills/triar/SKILL.md');
+    const inicio = skill.indexOf('\n## Saída estruturada');
+    assert.ok(inicio >= 0, 'sem a seção "Saída estruturada"');
+    const fim = skill.indexOf('\n## ', inicio + 1);
+    const secao = skill.slice(inicio, fim === -1 ? undefined : fim);
+    const linhas = [...secao.matchAll(/^\| `([a-z_]+)` \| ([^|]+) \|/gm)].map((m) => ({ campo: m[1], quando: m[2].trim() }));
+    assert.deepEqual(linhas.map((l) => l.campo).sort(), Object.keys(TRIAGEM_SCHEMA.properties).sort());
+    assert.deepEqual(linhas.filter((l) => l.quando === 'sempre').map((l) => l.campo).sort(), [...TRIAGEM_SCHEMA.required].sort());
+    assert.ok(linhas.some((l) => l.campo === 'mensagem_aviso'));
+  });
+
+  it('a skill da triagem fala da mensagem_aviso pelo nome novo, sem repetir a 1ª linha do aviso', () => {
+    const skill = ler('runtime/skills/triar/SKILL.md');
+    assert.ok(skill.replace(/\s+/g, ' ').includes('Não repita o repositório, o número nem o título'));
+    // O nome antigo do campo, montado aqui para não ficar escrito, não aparece em nenhum arquivo de runtime/.
+    const nomeVelho = ['mensagem', 'telegram'].join('_');
+    const arquivos = arquivosEm('runtime');
+    assert.ok(arquivos.includes('runtime/skills/triar/SKILL.md'), arquivos.join(', '));
+    for (const arquivo of arquivos) assert.ok(!ler(arquivo).includes(nomeVelho), arquivo);
   });
 
   it('o contrato existe e o preparar-claude o copia', () => {

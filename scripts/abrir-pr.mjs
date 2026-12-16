@@ -2,24 +2,27 @@
 // abre o PR (§10), põe labels e leva a issue a esteira:pr-aberto.
 //
 // Envio da branch: quem envia é o gancho Stop (enviar-obra.mjs), com o token do app do Claude, ainda dentro do
-// passo do action (o action revoga o token no fim do passo). Esse push dispara a CI (push em feature/** e fix/**).
-// Este script NÃO faz push: só confere pela API e abre o PR com o GITHUB_TOKEN. Até 12/12/2026 o envio era do
-// próprio Claude, e duas obras terminaram "com sucesso" sem a branch no GitHub.
+// passo do action (o action revoga o token no fim do passo). Esse push dispara a CI do repositório (push em
+// esteira/**). Este script NÃO faz push: só confere pela API e abre o PR com o GITHUB_TOKEN. Até 12/12/2026 o envio
+// era do próprio Claude, e duas obras terminaram "com sucesso" sem a branch no GitHub.
 //
-// Roda num job SEM Claude, a partir da main (cópia confiável): a checagem de caminhos daqui não pode ter sido
+// Roda num job SEM Claude, a partir da base (cópia confiável): a checagem de caminhos daqui não pode ter sido
 // trocada por um commit da obra.
 //
-// CLI (env): SAIDA, ISSUE, BRANCH  → saídas: aviso, pr (sucesso) | motivo (falha)
+// CLI (env): ESTEIRA_CONFIG, SAIDA, ISSUE, BRANCH  → saídas: aviso, pr (sucesso) | motivo (falha)
 
+import { lerConfig } from './config.mjs';
 import {
+  REGEX_BRANCH_ESTEIRA,
   acharSegredos,
   arquivosProibidos,
   caminhoRepo,
+  ehBranchDaEsteira,
   ehExecucaoDireta,
   escreverSaida,
   gh,
   inteiroPositivo,
-  lerConfig,
+  nomeSeguro,
   nomesLabels,
   repo,
   rodarCli,
@@ -32,28 +35,32 @@ import {
 import { avisoPR, comentarioPR, montarCorpoPR, montarTituloPR } from './mensagens.mjs';
 import { IMPLEMENTACAO_SCHEMA, lerSaidaEstruturada, validarSchema } from './schemas.mjs';
 
-export const REGEX_BRANCH = /^(feature|fix)\/\d+-[a-z0-9-]+$/;
-
-// Lista única em lib.mjs (CAMINHOS_PROTEGIDOS); reexportada aqui para quem já importava deste arquivo.
-export { arquivosProibidos };
+/** A branch da obra (esteira/<n>-<slug>): a regra única do lib, com o nome que este arquivo sempre exportou. */
+export { REGEX_BRANCH_ESTEIRA as REGEX_BRANCH };
 
 /**
  * A CI de push do topo da branch já terminou com falha? (corrida: o workflow_run pode ter chegado antes do PR
- * existir, e aí o corrigir-ci não achou PR e não fez nada). runs = workflow_runs da API.
+ * existir, e aí o corrigir-ci não achou PR e não fez nada). runs = workflow_runs da API; nomeWorkflow = o name: da CI
+ * do repositório (ci.workflow do config), obrigatório: sem ele, lança.
  */
-export function ciDoPushJaFalhou(runs, nomeWorkflow = 'CI') {
+export function ciDoPushJaFalhou(runs, nomeWorkflow) {
+  if (typeof nomeWorkflow !== 'string' || !nomeWorkflow) {
+    throw new Error('ciDoPushJaFalhou: falta o nome da CI (ci.workflow do config)');
+  }
   return (runs ?? []).some((r) => r?.name === nomeWorkflow && r?.event === 'push'
     && r?.status === 'completed' && r?.conclusion === 'failure');
 }
 
-async function conferirCiDoPush(sha) {
+/** Falha da API vira aviso (o PR já abriu); a conferência em si fica fora do try, para nunca ser engolida. */
+async function conferirCiDoPush(sha, nomeWorkflow) {
+  let resposta;
   try {
-    const resposta = await gh('GET', `${caminhoRepo()}/actions/runs?head_sha=${encodeURIComponent(sha)}&event=push&per_page=20`);
-    return ciDoPushJaFalhou(resposta?.workflow_runs);
+    resposta = await gh('GET', `${caminhoRepo()}/actions/runs?head_sha=${encodeURIComponent(sha)}&event=push&per_page=20`);
   } catch (erro) {
     console.log(`::warning::não consegui consultar a CI do push (${erro.status ?? erro.message})`);
     return false;
   }
+  return ciDoPushJaFalhou(resposta?.workflow_runs, nomeWorkflow);
 }
 
 export function validarImplementacao(saida) {
@@ -64,9 +71,19 @@ export function validarImplementacao(saida) {
   if (erros.length) return { ok: false, erros };
   if (!valor.titulo_pr.trim()) erros.push('titulo_pr vazio');
   if (!valor.resumo.trim()) erros.push('resumo vazio');
-  if (!valor.mensagem_telegram.trim()) erros.push('mensagem_telegram vazia');
+  if (!valor.mensagem_aviso.trim()) erros.push('mensagem_aviso vazia');
   if (valor.status !== 'nao_consegui' && valor.arquivos.length === 0) erros.push('status pronto/parcial exige arquivos');
   return erros.length ? { ok: false, erros } : { ok: true, valor };
+}
+
+/**
+ * Nomes que a API de compare lista para a obra (files): o de cada arquivo e, numa renomeação, também o de antes (tirar
+ * um protegido do lugar também é mexer nele). Entrada sem nome entra como está e a conferência a conta como protegida.
+ */
+export function nomesDaComparacao(arquivos) {
+  return (arquivos ?? []).flatMap((f) => (f?.previous_filename == null
+    ? [f?.filename]
+    : [f?.filename, f.previous_filename]));
 }
 
 function caminhoComparacao(base, branch) {
@@ -83,8 +100,10 @@ async function main() {
   const config = lerConfig();
   const numero = inteiroPositivo(process.env.ISSUE, 'ISSUE');
   const branch = String(process.env.BRANCH ?? '');
-  if (!REGEX_BRANCH.test(branch)) falhar(`branch inválida: ${branch.slice(0, 80)}`);
-  const base = config.branch_base;
+  if (!ehBranchDaEsteira(branch)) {
+    falhar(`branch inválida (não é uma branch da esteira): ${nomeSeguro(branch.slice(0, 80))}`);
+  }
+  const base = config.branches.base;
 
   // Texto do Claude vira PR público, comentário e aviso: segredo achado = não publica (fail-closed).
   const segredos = acharSegredos(process.env.SAIDA);
@@ -103,11 +122,12 @@ async function main() {
     throw erro;
   }
   if (!comparacao.ahead_by) falhar(`a branch ${branch} não tem commits além da ${base}`);
-  // Segunda linha de defesa (a primeira é o `git diff --name-only` do passo anterior, que não tem o teto de
+  // Segunda linha de defesa (a primeira é o git diff do caminhos.mjs no passo anterior, que não tem o teto de
   // 300 arquivos da API de compare). Com 300 ou mais arquivos a lista da API vem cortada: falha fechada.
   if ((comparacao.files ?? []).length >= 300) falhar(`a obra mexeu em 300 arquivos ou mais; confira à mão a branch ${branch}`);
-  const proibidos = arquivosProibidos((comparacao.files ?? []).map((f) => f.filename));
-  if (proibidos.length) falhar(`a obra mexeu em arquivo proibido: ${proibidos.slice(0, 3).join(', ')}`);
+  const proibidos = arquivosProibidos(nomesDaComparacao(comparacao.files), config.caminhos.protegidos);
+  // O nome vem cru da API e vai para comentário público: nomeSeguro.
+  if (proibidos.length) falhar(`a obra mexeu em arquivo proibido: ${proibidos.slice(0, 3).map(nomeSeguro).join(', ')}`);
 
   const issue = await gh('GET', `${caminhoRepo()}/issues/${numero}`);
   const titulo = montarTituloPR(saida.titulo_pr, tipoAtual(issue.labels), numero);
@@ -137,15 +157,15 @@ async function main() {
   await trocarEstado(numero, 'esteira:pr-aberto', { labelsAtuais: issue.labels });
   await gh('POST', `${caminhoRepo()}/issues/${numero}/comments`, { body: comentarioPR(pr.html_url, saida.status === 'parcial') });
 
-  const ciFalhou = pr.head?.sha ? await conferirCiDoPush(pr.head.sha) : false;
-  const avisoBase = avisoPR(saida, { numero, titulo: issue.title, urlPR: pr.html_url });
-  const aviso = ciFalhou
-    ? `${avisoBase}\nA CI do push já tinha falhado antes de o PR abrir; a correção automática não rodou. Comente @claude no PR ou corrija à mão.`
-    : avisoBase;
+  const ciFalhou = pr.head?.sha ? await conferirCiDoPush(pr.head.sha, config.ci.workflow) : false;
+  // A frase da CI entra no próprio aviso, antes do corte: o texto é cortado uma vez só, em MAX_AVISO (mensagens.mjs).
+  const aviso = avisoPR(saida, {
+    repositorio: repo(), numero, titulo: issue.title, urlPR: pr.html_url, ciDoPushFalhou: ciFalhou,
+  });
 
   console.log(`PR #${pr.number} aberto para a issue #${numero}${ciFalhou ? ' (CI do push já falhou)' : ''}`);
   escreverSaida('pr', pr.number);
-  escreverSaida('aviso', truncar(aviso, 3500));
+  escreverSaida('aviso', aviso);
 }
 
 if (ehExecucaoDireta(import.meta.url)) rodarCli(main);

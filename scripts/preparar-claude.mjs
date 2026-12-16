@@ -13,8 +13,9 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { lerConfig } from './config.mjs';
 import { gravarContextoDaIssue } from './contexto.mjs';
-import { ehExecucaoDireta, escreverSaida, inteiroPositivo, lerConfig, rodarCli, truncar } from './lib.mjs';
+import { ehExecucaoDireta, escreverSaida, inteiroPositivo, rodarCli, truncar } from './lib.mjs';
 import { montarArgs } from './montar-args.mjs';
 
 export const PASTA_SAIDA = '.esteira/saida';
@@ -51,7 +52,7 @@ async function preparar(fluxo, env) {
     nucleo: env.NUCLEO,
     runnerTemp: env.RUNNER_TEMP,
     modelo: env.MODELO,
-    dados: { issue, rodada: inteiroPositivo(env.RODADA, 'RODADA'), max: config.max_rodadas_perguntas },
+    dados: { issue, rodada: inteiroPositivo(env.RODADA, 'RODADA'), max: config.rodadas_perguntas },
   });
   return { pronto: true, motivo: '', prompt, claudeArgs };
 }

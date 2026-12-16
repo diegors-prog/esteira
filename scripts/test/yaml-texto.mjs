@@ -9,6 +9,16 @@ export const RAIZ = fileURLToPath(new URL('../../', import.meta.url));
 export const ler = (relativo) => readFileSync(join(RAIZ, relativo), 'utf8');
 export const existe = (relativo) => existsSync(join(RAIZ, relativo));
 
+/**
+ * O dono do núcleo (login do GitHub), lido da linha "Copyright (c) <ano> <login>" do LICENSE: nenhum teste escreve o
+ * login. Sem a linha, lança, para nenhuma regra que dependa do dono passar à toa.
+ */
+export function donoDoNucleo() {
+  const m = /^Copyright \(c\) \d{4}(?:-\d{4})? ([A-Za-z0-9][A-Za-z0-9-]{0,38})[ \t]*$/m.exec(ler('LICENSE'));
+  if (!m) throw new Error('o LICENSE não tem a linha "Copyright (c) <ano> <login do dono>"');
+  return m[1];
+}
+
 /** Workflows do núcleo (.github/workflows/*.yml), como caminhos relativos à raiz. */
 export function workflows() {
   return readdirSync(join(RAIZ, '.github/workflows'))
@@ -77,6 +87,21 @@ export function passos(linhas) {
     }
   }
   return lista;
+}
+
+/**
+ * Linhas de uma chave direta de um passo ("chave:" e o bloco abaixo dela, mais recuado), ou null. Serve para os
+ * blocos with: e env:, lidos depois com paresDoBloco.
+ */
+export function chaveDoPasso(passo, chave) {
+  if (!passo?.length) return null;
+  const nivel = recuo(passo[0]) + 2;
+  const re = new RegExp(`^\\s*(?:- )?${chave}:`);
+  const i = passo.findIndex((l, j) => re.test(l) && (j === 0 || recuo(l) === nivel));
+  if (i < 0) return null;
+  let fim = i + 1;
+  while (fim < passo.length && (!passo[fim].trim() || recuo(passo[fim]) > nivel)) fim++;
+  return passo.slice(i, fim);
 }
 
 /** Valor (texto depois de "chave:") de uma chave de um passo, ou null. Só a primeira linha. */

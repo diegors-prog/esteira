@@ -1,17 +1,19 @@
-// Guarda da main: todo commit que chega na main precisa pertencer a um PR mergeado.
+// Guarda da base: todo commit que chega na base precisa pertencer a um PR mergeado nela.
 // Se não pertencer: issue com label esteira:alerta + aviso. Só alerta; não reverte.
+// A base é a branch do push (o workflow só chama a guarda no push na base); nada de nome fixo no código.
 // CLI (evento push): node guarda-main.mjs  → saída: aviso (vazio quando está tudo certo)
 
 import { setTimeout as esperar } from 'node:timers/promises';
 import {
   LABEL_ALERTA,
-  LINHA_MAIN,
   caminhoRepo,
   ehExecucaoDireta,
   escreverSaida,
   gh,
   lerEvento,
+  linhaAvisoGuarda,
   marcadorBot,
+  repo,
   rodarCli,
   truncar,
   umaLinha,
@@ -20,19 +22,28 @@ import {
 import { garantirLabels } from './labels.mjs';
 import { finalizarAviso } from './mensagens.mjs';
 
-/** Commits sem PR mergeado na branch alvo. prsPorSha: Map sha → lista de PRs da API. */
-export function commitsOrfaos(commits, prsPorSha, branch = 'main') {
+/**
+ * Commits sem PR mergeado na base. prsPorSha: Map sha → lista de PRs da API. A base é obrigatória (sem padrão):
+ * sem ela, lança.
+ */
+export function commitsOrfaos(commits, prsPorSha, base) {
+  if (typeof base !== 'string' || !base) throw new Error('commitsOrfaos: falta a base (a branch do push)');
   return commits.filter((c) => {
     const prs = prsPorSha.get(c.id) ?? [];
-    return !prs.some((pr) => pr.merged_at && (!pr.base?.ref || pr.base.ref === branch));
+    return !prs.some((pr) => pr.merged_at && (!pr.base?.ref || pr.base.ref === base));
   });
 }
 
-export function montarAlertaMain({ orfaos, forcado, quem, runUrl, urlIssue = '' }) {
+/**
+ * Issue e aviso do alerta. repositorio (dono/repo) e base são obrigatórios: os dois vão na 1ª linha do aviso
+ * (linhaAvisoGuarda, que lança com um deles inválido, antes de montar o resto) e a base vai também no texto.
+ */
+export function montarAlertaMain({ orfaos, forcado, quem, runUrl, urlIssue = '', repositorio, base }) {
+  const primeira = linhaAvisoGuarda(repositorio, base);
   const lista = orfaos.slice(0, 20).map((c) => `- \`${String(c.id).slice(0, 7)}\` ${umaLinha(truncar(String(c.message ?? '').split('\n')[0], 100))}`);
   const titulo = forcado
-    ? 'Push forçado na main'
-    : `Push na main sem PR (${orfaos.length} commit${orfaos.length === 1 ? '' : 's'})`;
+    ? `Push forçado na ${base}`
+    : `Push na ${base} sem PR (${orfaos.length} commit${orfaos.length === 1 ? '' : 's'})`;
   const corpo = [
     marcadorBot('alerta'),
     `**${titulo}** por @${quem}.`,
@@ -40,11 +51,11 @@ export function montarAlertaMain({ orfaos, forcado, quem, runUrl, urlIssue = '' 
     ...(lista.length ? ['Commits sem PR mergeado:', ...lista, ''] : []),
     orfaos.length > 20 ? `(+${orfaos.length - 20} commits)` : null,
     'A esteira só alerta; não reverte. Confira e, se preciso, reverta à mão.',
-    'Dica: ligue a proteção de branch da main (grátis em repositório público).',
+    `Dica: ligue a proteção de branch da ${base} (grátis em repositório público).`,
     runUrl ? `\n[Execução](${runUrl})` : null,
   ].filter((l) => l !== null).join('\n');
   const aviso = finalizarAviso([
-    LINHA_MAIN,
+    primeira,
     `${titulo} (por ${quem}).`,
     lista.length ? `${orfaos.length} commit(s) fora de PR.` : null,
     urlIssue || null,
@@ -89,14 +100,16 @@ async function main() {
   }
 
   const quem = evento.sender?.login ?? evento.pusher?.name ?? 'desconhecido';
+  const dados = { orfaos, forcado, quem, runUrl: urlRun(), repositorio: repo(), base: branch };
+  // Monta antes de escrever: um repositório ou uma base inválida lança aqui, sem label nem issue pela metade.
+  const rascunho = montarAlertaMain(dados);
   await garantirLabels([LABEL_ALERTA]);
-  const rascunho = montarAlertaMain({ orfaos, forcado, quem, runUrl: urlRun() });
   const issue = await gh('POST', `${caminhoRepo()}/issues`, {
     title: rascunho.titulo,
     body: rascunho.corpo,
     labels: [LABEL_ALERTA.nome],
   });
-  const { aviso } = montarAlertaMain({ orfaos, forcado, quem, runUrl: urlRun(), urlIssue: issue.html_url });
+  const { aviso } = montarAlertaMain({ ...dados, urlIssue: issue.html_url });
   console.log(`alerta aberto: ${issue.html_url}`);
   escreverSaida('aviso', aviso);
 }

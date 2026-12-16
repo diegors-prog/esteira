@@ -1,24 +1,26 @@
 // Primeira fase da obra (sem Claude): decide se implementa, e prepara estado, comentário e branch.
 //   G → comentário "grande" e para | dependência aberta → esteira:bloqueada e para
 //   sem proposta / proposta editada depois do PO / sem tamanho / tamanho fora da config → alerta e para
-//   senão → esteira:implementando, comentário "comecei", branch feature|fix/<n>-<slug>
-// CLI: node preparar-obra.mjs <n>  → saídas: seguir, branch, base, acao, aviso, hash
+//   senão → esteira:implementando, comentário "comecei", branch esteira/<n>-<slug> (o tipo vai no título do PR)
+// CLI: node preparar-obra.mjs <n>  (env ESTEIRA_CONFIG)  → saídas: seguir, branch, base, acao, aviso, hash
 
+import { lerConfig } from './config.mjs';
 import {
+  PREFIXO_BRANCH,
   caminhoRepo,
+  ehBranchDaEsteira,
   ehExecucaoDireta,
   escreverSaida,
   extrairPartes,
   gh,
   hashProposta,
   inteiroPositivo,
-  lerConfig,
   paginar,
+  repo,
   rodarCli,
   separarProposta,
   slug,
   tamanhoAtual,
-  tipoAtual,
   trocarEstado,
   ultimoHashProposta,
   urlRun,
@@ -35,11 +37,19 @@ import {
   comentarioGrande,
 } from './mensagens.mjs';
 
-export function nomeBranch(numero, titulo, tipo) {
-  return `${tipo === 'fix' ? 'fix' : 'feature'}/${numero}-${slug(titulo)}`;
+/**
+ * Branch da obra: esteira/<n>-<slug>, sempre com o prefixo fixo (o tipo fica no título do PR e nos labels). Um nome
+ * fora da regra (número inválido) lança, em vez de sair uma branch que o resto da esteira recusaria depois.
+ */
+export function nomeBranch(numero, titulo) {
+  const nome = `${PREFIXO_BRANCH}${numero}-${slug(titulo)}`;
+  if (!ehBranchDaEsteira(nome)) {
+    throw new Error(`número de issue inválido para a branch: ${String(numero).slice(0, 20)}`);
+  }
+  return nome;
 }
 
-/** Nome livre: se a base já existe (tentativa anterior), usa -t2, -t3... (a branch nova nasce da main). */
+/** Nome livre: se o nome já existe (tentativa anterior), usa -t2, -t3... (a branch nova nasce da base do config). */
 export function escolherBranch(base, existentes) {
   const nomes = new Set(existentes ?? []);
   if (!nomes.has(base)) return base;
@@ -72,7 +82,7 @@ export function planejarObra({ numero, titulo, corpo, labels, abertas, config, h
     return { acao: 'tamanho_nao_permitido', mensagem: `A config não implementa tamanho ${tamanho} automaticamente.` };
   }
   if (abertas.length) return { acao: 'bloqueada', abertas };
-  return { acao: 'implementar', branch: nomeBranch(numero, titulo, tipoAtual(labels)) };
+  return { acao: 'implementar', branch: nomeBranch(numero, titulo) };
 }
 
 async function branchesExistentes(prefixo) {
@@ -89,7 +99,7 @@ async function main() {
   const numero = inteiroPositivo(process.argv[2], 'issue');
   const config = lerConfig();
   const issue = await gh('GET', `${caminhoRepo()}/issues/${numero}`);
-  const dados = { numero, titulo: issue.title, urlIssue: issue.html_url };
+  const dados = { repositorio: repo(), numero, titulo: issue.title, urlIssue: issue.html_url };
   const comentarios = await paginar(`${caminhoRepo()}/issues/${numero}/comments`);
   const hashAprovado = ultimoHashProposta(comentarios);
   // Dependências lidas do MESMO corpo cujo hash é conferido (sem segunda leitura da issue).
@@ -125,7 +135,7 @@ async function main() {
   escreverSaida('acao', plano.acao);
   escreverSaida('seguir', seguir ? 'true' : 'false');
   escreverSaida('branch', branch);
-  escreverSaida('base', config.branch_base);
+  escreverSaida('base', config.branches.base);
   escreverSaida('aviso', aviso);
   // O contexto do Claude confere de novo este hash (a issue pode ser editada entre um passo e outro).
   escreverSaida('hash', seguir ? hashAprovado : '');

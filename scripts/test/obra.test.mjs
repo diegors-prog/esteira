@@ -1,11 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { dependenciasAbertas, estadoDaDependencia, extrairDependencias } from '../dependencias.mjs';
+import {
+  abertasDaIssue,
+  dependenciasAbertas,
+  estadoDaDependencia,
+  estadosDasDependencias,
+  extrairDependencias,
+} from '../dependencias.mjs';
 import { prontasParaDesbloquear } from '../desbloquear.mjs';
 import { escolherBranch, nomeBranch, planejarObra } from '../preparar-obra.mjs';
 import { aplicarBlocoProposta, montarBlocoProposta } from '../mensagens.mjs';
-import { hashProposta } from '../lib.mjs';
-import { CONFIG, saidaTriagemProposta } from './fixtures.mjs';
+import { ehBranchDaEsteira, hashProposta } from '../lib.mjs';
+import { CONFIG, CONFIG_SO_RESPONDE, PESSOA_B, TITULAR, saidaTriagemProposta } from './fixtures.mjs';
 
 const corpoCom = (extra = {}) => aplicarBlocoProposta('Pedido original. Depende de: #99 (isto é do pedido, não vale)', montarBlocoProposta(saidaTriagemProposta(extra)));
 
@@ -46,13 +52,13 @@ describe('planejarObra', () => {
   const base = { numero: 12, titulo: 'Filtro de concluídas', config: CONFIG, abertas: [] };
   // Por padrão o hash aprovado é o do próprio corpo (a proposta não foi editada depois do PO).
   const planejar = (entrada) => planejarObra({ ...base, hashAprovado: hashProposta(entrada.corpo), ...entrada });
-  it('P/M sem dependência aberta → implementa em feature/<n>-<slug>', () => {
+  it('P/M sem dependência aberta → implementa em esteira/<n>-<slug>', () => {
     const plano = planejar({ corpo: corpoCom(), labels: ['esteira:proposta', 'tamanho:M', 'tipo:feature'] });
-    assert.deepEqual(plano, { acao: 'implementar', branch: 'feature/12-filtro-de-concluidas' });
+    assert.deepEqual(plano, { acao: 'implementar', branch: 'esteira/12-filtro-de-concluidas' });
   });
-  it('tipo:fix → fix/<n>-<slug>', () => {
-    const plano = planejar({ corpo: corpoCom(), labels: ['tamanho:P', 'tipo:fix'] });
-    assert.equal(plano.branch, 'fix/12-filtro-de-concluidas');
+  it('o tipo não muda a branch: tipo:fix e sem tipo também vão para esteira/<n>-<slug>', () => {
+    assert.equal(planejar({ corpo: corpoCom(), labels: ['tamanho:P', 'tipo:fix'] }).branch, 'esteira/12-filtro-de-concluidas');
+    assert.equal(planejar({ corpo: corpoCom(), labels: ['tamanho:P'] }).branch, 'esteira/12-filtro-de-concluidas');
   });
   it('tamanho G nunca implementa', () => {
     const saida = saidaTriagemProposta({ tamanho: 'G' });
@@ -84,7 +90,7 @@ describe('planejarObra', () => {
 });
 
 describe('estadoDaDependencia', () => {
-  const fechada = (extra) => ({ state: 'closed', state_reason: 'completed', closed_by: { login: 'diegors-prog' }, ...extra });
+  const fechada = (extra) => ({ state: 'closed', state_reason: 'completed', closed_by: { login: TITULAR.login }, ...extra });
   it('só libera se fechou como concluída por uma pessoa da config', () => {
     assert.equal(estadoDaDependencia(fechada(), CONFIG), 'closed');
     assert.equal(estadoDaDependencia(fechada({ state_reason: 'not_planned' }), CONFIG), 'fechada_sem_concluir');
@@ -92,8 +98,25 @@ describe('estadoDaDependencia', () => {
     assert.equal(estadoDaDependencia(fechada({ closed_by: { login: 'alguem-de-fora' } }), CONFIG), 'fechada_sem_concluir');
     assert.equal(estadoDaDependencia({ state: 'open' }, CONFIG), 'open');
   });
-  it('sem config, basta fechar como concluída', () => {
-    assert.equal(estadoDaDependencia(fechada({ closed_by: null })), 'closed');
+  it('quem conta é a pessoa da config do repositório (qualquer permissão), sem diferenciar maiúsculas', () => {
+    const porB = fechada({ closed_by: { login: PESSOA_B.login } });
+    assert.equal(estadoDaDependencia(porB, CONFIG), 'fechada_sem_concluir');
+    assert.equal(estadoDaDependencia(porB, CONFIG_SO_RESPONDE), 'closed');
+    assert.equal(estadoDaDependencia(fechada(), CONFIG_SO_RESPONDE), 'fechada_sem_concluir');
+    assert.equal(estadoDaDependencia(fechada({ closed_by: { login: 'PESSOA-A' } }), CONFIG), 'closed');
+    assert.equal(estadoDaDependencia(fechada({ closed_by: null }), CONFIG), 'fechada_sem_concluir');
+  });
+  it('sem config lança, até para a issue aberta: falta de config nunca libera a obra', () => {
+    for (const config of [undefined, null, {}, { pessoas: null }, 'config']) {
+      assert.throws(() => estadoDaDependencia(fechada({ closed_by: null }), config), /falta o config/, String(config));
+      assert.throws(() => estadoDaDependencia({ state: 'open' }, config), /falta o config/, String(config));
+    }
+  });
+  it('sem config, a consulta das dependências falha antes de chamar a API', async () => {
+    await assert.rejects(estadosDasDependencias([1, 2]), /falta o config/);
+    await assert.rejects(estadosDasDependencias([], {}), /falta o config/);
+    await assert.rejects(abertasDaIssue(7, { config: null }), /falta o config/);
+    assert.deepEqual(await estadosDasDependencias([], { config: CONFIG }), new Map());
   });
   it('fechada sem concluir segura a obra como uma aberta', () => {
     const estados = new Map([[1, 'fechada_sem_concluir'], [2, 'closed']]);
@@ -103,9 +126,17 @@ describe('estadoDaDependencia', () => {
 
 describe('branch', () => {
   it('nome e tentativa nova quando já existe', () => {
-    assert.equal(nomeBranch(3, '[Ideia] Modo escuro', 'feature'), 'feature/3-modo-escuro');
-    assert.equal(escolherBranch('feature/3-x', []), 'feature/3-x');
-    assert.equal(escolherBranch('feature/3-x', ['feature/3-x']), 'feature/3-x-t2');
-    assert.equal(escolherBranch('feature/3-x', ['feature/3-x', 'feature/3-x-t2']), 'feature/3-x-t3');
+    assert.equal(nomeBranch(3, '[Ideia] Modo escuro'), 'esteira/3-modo-escuro');
+    assert.equal(nomeBranch(12, 'Ação & reação!'), 'esteira/12-acao-reacao');
+    assert.equal(nomeBranch(7, '🚀'), 'esteira/7-issue');
+    assert.equal(escolherBranch('esteira/3-x', []), 'esteira/3-x');
+    assert.equal(escolherBranch('esteira/3-x', ['esteira/3-x']), 'esteira/3-x-t2');
+    assert.equal(escolherBranch('esteira/3-x', ['esteira/3-x', 'esteira/3-x-t2']), 'esteira/3-x-t3');
+    assert.equal(ehBranchDaEsteira(escolherBranch('esteira/3-x', ['esteira/3-x', 'esteira/3-x-t2'])), true);
+  });
+  it('número de issue inválido não vira branch: lança', () => {
+    for (const numero of [0, -3, 1.5, '012', '3; rm', undefined]) {
+      assert.throws(() => nomeBranch(numero, 'Modo escuro'), /^Error: número de issue inválido para a branch: /, String(numero));
+    }
   });
 });

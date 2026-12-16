@@ -1,11 +1,18 @@
 name: Avisa
 description: >-
-  Manda o aviso da esteira pelo canal do config (telegram ou nenhum). Texto puro, sem parse_mode e sem prévia de link.
-  Sem canal, sem token ou sem chat, só registra um notice. Falha de rede ou do Telegram vira warning: nunca derruba o job.
+  Manda o aviso da esteira pelo canal do config (aviso.canal), que é telegram, webhook ou nenhum. Texto puro, cortado
+  em 3500 caracteres (terminando com "…"); no Telegram, sem parse_mode e sem prévia de link. Nunca derruba o job:
+  canal vazio ou desconhecido, segredo faltando ou inválido e falha de rede ou do destino viram warning, sem ecoar
+  valores. Com nenhum, nada sai do runner: a 1ª linha vira um notice, e o texto vai para o log com "| " no começo de
+  cada linha. O webhook recebe um POST (Content-Type application/json, User-Agent esteira) com o corpo
+  {"versao": 1, "repositorio": "<dono/repo>", "linha": "<1ª linha do texto>", "texto": "<o texto cortado>",
+  "execucao": "<endereço da execução no GitHub>"}, que é o contrato para quem recebe. O envio vai só por https, sem
+  seguir redirecionamento, em até 20 s e sem repetir; qualquer resposta 2xx conta como entregue. O endereço do webhook
+  precisa ser secreto e difícil de adivinhar, porque quem o tem consegue mandar aviso falso.
 
 inputs:
   canal:
-    description: telegram | nenhum (aviso.canal do config)
+    description: telegram | webhook | nenhum (aviso.canal do config)
     required: true
   texto:
     description: Texto do aviso (a primeira linha identifica o repositório e a issue). Cortado em 3500 caracteres.
@@ -16,6 +23,10 @@ inputs:
     default: ''
   chat:
     description: Chat de destino (secrets.TELEGRAM_CHAT_ID)
+    required: false
+    default: ''
+  url:
+    description: Endereço https do webhook (secrets.ESTEIRA_WEBHOOK_URL), secreto e difícil de adivinhar
     required: false
     default: ''
 
@@ -29,52 +40,166 @@ runs:
         TEXTO: ${{ inputs.texto }}
         TG_TOKEN: ${{ inputs.token }}
         TG_CHAT: ${{ inputs.chat }}
+        WEBHOOK_URL: ${{ inputs.url }}
       run: |
         set -u
-        if [ "$CANAL" != telegram ]; then
-          echo "::notice::aviso pelo canal \"${CANAL:-nenhum}\": nada enviado"
+        umask 077
+        # Sai sempre com 0 e apaga a pasta temporária: um erro inesperado vira warning, nunca derruba o job.
+        pasta=''
+        encerrar() {
+          saida=$?
+          set +e
+          [ -z "$pasta" ] || rm -rf -- "$pasta"
+          [ "$saida" = 0 ] || echo "::warning::o aviso parou num erro inesperado (código ${saida}); nada enviado"
+          exit 0
+        }
+        trap encerrar EXIT
+        # 1. O canal vem do config (saída canal do decidir). Vazio ou desconhecido: warning, sem ecoar o valor.
+        case "$CANAL" in
+          telegram | webhook | nenhum) ;;
+          '')
+            echo "::warning::aviso sem canal; nada enviado"
+            exit 0
+            ;;
+          *)
+            echo "::warning::canal de aviso desconhecido (use telegram, webhook ou nenhum); nada enviado"
+            exit 0
+            ;;
+        esac
+        # 2. Canal sem o seu segredo é erro de configuração: warning, nunca calado.
+        if [ "$CANAL" = telegram ] && { [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; }; then
+          echo "::warning::telegram sem TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID; aviso pulado"
           exit 0
         fi
-        if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then
-          echo "::notice::Telegram sem TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID; aviso pulado"
+        if [ "$CANAL" = webhook ] && [ -z "$WEBHOOK_URL" ]; then
+          echo "::warning::webhook sem ESTEIRA_WEBHOOK_URL; aviso pulado"
           exit 0
         fi
+        # O segredo do Telegram também precisa ter o formato dele: uma quebra de linha ou uma aspa quebraria o curl.cfg,
+        # e todo aviso sairia como "HTTP 000". As pontas (espaço, \t, \r, \n) não contam, como no endereço do webhook:
+        # o segredo colado com o Enter do fim funciona. O warning não ecoa o valor.
+        if [ "$CANAL" = telegram ]; then
+          formato=$'^[ \t\r\n]*([0-9]+:[A-Za-z0-9_-]+)[ \t\r\n]*$'
+          if ! [[ $TG_TOKEN =~ $formato ]]; then
+            echo "::warning::TELEGRAM_BOT_TOKEN com formato inválido (espaço ou quebra de linha?); aviso pulado"
+            exit 0
+          fi
+          TG_TOKEN=${BASH_REMATCH[1]}
+          # O @ do canal tem de 4 (os nomes colecionáveis) a 32 caracteres.
+          formato=$'^[ \t\r\n]*(-?[0-9]+|@[A-Za-z0-9_]{4,32})[ \t\r\n]*$'
+          if ! [[ $TG_CHAT =~ $formato ]]; then
+            echo "::warning::TELEGRAM_CHAT_ID com formato inválido (use o número do chat ou @canal); aviso pulado"
+            exit 0
+          fi
+          TG_CHAT=${BASH_REMATCH[1]}
+        fi
+        # 3. Texto vazio: nada a mandar, seja qual for o canal.
         if [ -z "${TEXTO//[[:space:]]/}" ]; then
           echo "::notice::aviso vazio; nada a enviar"
           exit 0
         fi
-        dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/esteira-aviso-XXXXXX")
-        # Corta em 3500 caracteres (pontos de código, não bytes), terminando com "…".
-        if ! python3 - "$dir/texto.txt" <<'PY'
-        import os, sys
+        # 4. Canal nenhum: nada sai do runner. A 1ª linha (repositório, número e título, já públicos) vira um notice,
+        #    com % e CR escapados. O texto vai para o log com "| " no começo de cada linha, entre stop-commands com um
+        #    marcador aleatório: nenhuma linha dele vira comando do runner (nem "::x::" nem "##[x]").
+        if [ "$CANAL" = nenhum ]; then
+          primeira=${TEXTO%%$'\n'*}
+          primeira=${primeira%$'\r'}
+          primeira=${primeira//'%'/%25}
+          primeira=${primeira//$'\r'/%0D}
+          echo "::notice::aviso não enviado (canal nenhum): ${primeira}"
+          python3 -I - <<'PY' || echo "::warning::não consegui mostrar o texto do aviso no log"
+        import os, secrets, sys
+        marcador = secrets.token_hex(16)
+        linhas = ["| " + linha for linha in os.environ.get("TEXTO", "").splitlines()]
+        saida = "\n".join(["::stop-commands::" + marcador, *linhas, "::" + marcador + "::"]) + "\n"
+        sys.stdout.buffer.write(saida.encode("utf-8", "replace"))
+        sys.stdout.flush()
+        PY
+          exit 0
+        fi
+        # 5. Telegram e webhook: os arquivos do envio ficam numa pasta temporária, que sai no fim.
+        pasta=$(mktemp -d "${RUNNER_TEMP:-/tmp}/esteira-aviso-XXXXXX") || {
+          pasta=''
+          echo "::warning::não consegui criar a pasta temporária do aviso; aviso pulado"
+          exit 0
+        }
+        # O texto é cortado em 3500 caracteres (pontos de código, não bytes), terminando com "…". O Telegram recebe o
+        # texto.txt; o webhook, o corpo.json. O endereço do webhook só entra no curl.cfg se for https e não tiver nada
+        # que quebre a linha do arquivo (espaço, aspas, barra invertida ou caractere de controle).
+        preparo=0
+        python3 -I - "$pasta" <<'PY' || preparo=$?
+        import json, os, sys
+        pasta = sys.argv[1]
         texto = os.environ.get("TEXTO", "")
         if len(texto) > 3500:
             texto = texto[:3499] + "…"
-        with open(sys.argv[1], "w", encoding="utf-8") as f:
-            f.write(texto)
+        if os.environ.get("CANAL") != "webhook":
+            with open(os.path.join(pasta, "texto.txt"), "w", encoding="utf-8", errors="replace") as f:
+                f.write(texto)
+            sys.exit(0)
+        url = os.environ.get("WEBHOOK_URL", "").strip()
+        estranho = any(c in '"\\' or not "!" <= c <= "~" for c in url)
+        if estranho or not url.lower().startswith("https://") or len(url) == len("https://"):
+            sys.exit(3)
+        repositorio = os.environ.get("GITHUB_REPOSITORY", "")
+        servidor = os.environ.get("GITHUB_SERVER_URL", "")
+        corpo = {
+            "versao": 1,
+            "repositorio": repositorio,
+            "linha": (texto.splitlines() or [""])[0],
+            "texto": texto,
+            "execucao": "%s/%s/actions/runs/%s" % (servidor, repositorio, os.environ.get("GITHUB_RUN_ID", "")),
+        }
+        with open(os.path.join(pasta, "corpo.json"), "w", encoding="utf-8", errors="replace") as f:
+            json.dump(corpo, f, ensure_ascii=False)
+        with open(os.path.join(pasta, "curl.cfg"), "w", encoding="utf-8") as f:
+            f.write('url = "%s"\n' % url)
         PY
-        then
-          echo "::warning::não consegui preparar o texto do aviso; aviso pulado"
-          rm -rf "$dir"
+        if [ "$preparo" = 3 ]; then
+          echo "::warning::ESTEIRA_WEBHOOK_URL não é um endereço https:// válido; aviso pulado"
           exit 0
         fi
-        # Sem --retry: um POST repetido pode virar aviso duplicado. O token vai num arquivo de configuração do curl,
-        # não na linha de comando.
-        printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TG_TOKEN" > "$dir/curl.cfg"
-        codigo=$(curl -sS --max-time 20 -K "$dir/curl.cfg" \
-          -o "$dir/resposta.json" -w '%{http_code}' -X POST \
+        if [ "$preparo" != 0 ]; then
+          echo "::warning::não consegui preparar o texto do aviso; aviso pulado"
+          exit 0
+        fi
+        # 6. Envio pelo curl, sem --retry: um POST repetido vira aviso duplicado. O segredo (o token do bot ou o
+        #    endereço do webhook) vai só no arquivo de configuração do curl (-K), nunca na linha de comando, no log ou
+        #    numa anotação. O código HTTP só entra no log com 3 dígitos.
+        if [ "$CANAL" = webhook ]; then
+          # Só https (--proto), sem seguir redirecionamento (sem -L) e sem globbing no endereço. A resposta e os erros
+          # do curl, que citariam o servidor, não vão para o log. O código do -w vale mesmo se o curl sai com erro
+          # depois da resposta (corpo curto, lento ou cortado): o destino já respondeu, e 2xx é entregue. Sem resposta,
+          # o -w dá 000; sem saída nenhuma, o case abaixo dá 000.
+          codigo=$(curl -s --globoff --proto '=https' --max-time 20 -K "$pasta/curl.cfg" \
+            -o /dev/null -w '%{http_code}' \
+            -H 'Content-Type: application/json' -H 'User-Agent: esteira' \
+            --data-binary "@$pasta/corpo.json" 2>/dev/null) || true
+          case "$codigo" in [0-9][0-9][0-9]) ;; *) codigo=000 ;; esac
+          case "$codigo" in
+            2[0-9][0-9]) echo "aviso enviado ao webhook" ;;
+            *) echo "::warning::o webhook não aceitou o aviso (HTTP ${codigo})" ;;
+          esac
+          exit 0
+        fi
+        printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TG_TOKEN" > "$pasta/curl.cfg"
+        codigo=$(curl -sS --max-time 20 -K "$pasta/curl.cfg" \
+          -o "$pasta/resposta.json" -w '%{http_code}' -X POST \
           --data-urlencode "chat_id=${TG_CHAT}" \
-          --data-urlencode "text@$dir/texto.txt" \
-          --data-urlencode "disable_web_page_preview=true" 2>"$dir/erro.txt") || codigo="000"
-        if [ "$codigo" = "200" ] && grep -q '"ok":true' "$dir/resposta.json"; then
+          --data-urlencode "text@$pasta/texto.txt" \
+          --data-urlencode "disable_web_page_preview=true" 2>"$pasta/erro.txt") || codigo=000
+        case "$codigo" in [0-9][0-9][0-9]) ;; *) codigo=000 ;; esac
+        if [ "$codigo" = 200 ] && grep -q '"ok":true' "$pasta/resposta.json" 2>/dev/null; then
           echo "aviso enviado ao Telegram"
         else
-          descricao=$(python3 -c 'import json,sys
+          # A descrição vem do Telegram: cortada em 200 caracteres, com %, CR e LF escapados (não abre outro comando).
+          descricao=$(python3 -I -c 'import json, sys
         try:
-            print(json.load(open(sys.argv[1])).get("description", "")[:200])
+            d = json.load(open(sys.argv[1], encoding="utf-8")).get("description") or ""
         except Exception:
-            print("")' "$dir/resposta.json" 2>/dev/null || true)
-          echo "::warning::o Telegram não aceitou o aviso (HTTP ${codigo}) ${descricao}"
+            d = ""
+        d = d[:200] if isinstance(d, str) else ""
+        print(d.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))' "$pasta/resposta.json" 2>/dev/null) || descricao=''
+          echo "::warning::o Telegram não aceitou o aviso (HTTP ${codigo})${descricao:+ ${descricao}}"
         fi
-        rm -rf "$dir"
         exit 0

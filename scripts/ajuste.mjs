@@ -1,4 +1,4 @@
-// Aviso do fim do ajuste de PR (modo menção). Roda em job SEM Claude, a partir da main.
+// Aviso do fim do ajuste de PR (modo menção). Roda em job SEM Claude, a partir da base.
 // Compara o topo da branch do PR antes e depois do Claude: só diz "Ajustei" se houve commit novo.
 // CLI (env PR, SHA_ANTES): node ajuste.mjs  → saídas: aviso, mudou
 //   SHA_ANTES vazio (não deu para gravar antes) → fail-closed: trata como "sem commit novo".

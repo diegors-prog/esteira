@@ -3,29 +3,36 @@
 // (anti-loop). Quando não roda, o motivo vira anotação do run: o log do job exige login, a anotação não.
 //
 // CLI: node autorizar.mjs triagem|implementar|ajustar|corrigir-ci
-// Saídas: rodar, issue, motivo, acao, rodada, max_rodadas, titulo, linha, pr, branch, base, pessoas_responder
-// Obras (implementar, ajustar, corrigir-ci): antes de dizer "rodar", confere que a main tem ruleset com PR
-// obrigatório e sem force push. Sem isso o CLI FALHA (fail-closed, erro visível no Actions).
+// Saídas: rodar, issue, motivo, acao, rodada, titulo, linha, pr, branch, pessoas_responder, sha e, do config v2
+// (saidasDoConfig), base, max_rodadas, config, node, modelo e canal.
+// O decidir é um dos leitores do .esteira/config.json (lido da branch padrão, antes do evento e da API). Config
+// inválida: a lista de erros vai para o resumo da execução, os primeiros viram anotação ::error:: e o passo falha sem
+// gravar nenhuma saída, então o Claude não acorda e nenhum aviso sai.
+// Obras (implementar, ajustar, corrigir-ci): antes de dizer "rodar", confere que a base do config tem ruleset com PR
+// obrigatório, os checks de ci.checks e sem force push. Sem isso o CLI FALHA (fail-closed, erro visível no Actions).
 
 import { execFileSync } from 'node:child_process';
+import { ErroDeConfig, lerConfigDoArquivo, resumoDosErros, validarConfig } from './config.mjs';
 import {
+  REGEX_BASE,
+  anexarResumo,
   caminhoRepo,
   comandoAnotacao,
   contarMarcadores,
   ehBot,
+  ehBranchDaEsteira,
   ehComando,
   ehExecucaoDireta,
   escreverSaida,
   extrairCloses,
   gh,
-  lerConfigDoArquivo,
   lerEvento,
   linhaAviso,
   linhaAvisoPR,
   nomesLabels,
   paginar,
   pode,
-  regrasFaltandoNaMain,
+  regrasFaltandoNaBase,
   repo,
   rodarCli,
   ultimaPausa,
@@ -36,7 +43,8 @@ export const MODOS = Object.freeze(['triagem', 'implementar', 'ajustar', 'corrig
 export const BOT_DISPATCH = 'github-actions[bot]';
 /** Quem faz push nas branches da esteira (app do Claude). */
 export const BOTS_CI = Object.freeze(['claude[bot]']);
-export const PREFIXOS_BRANCH = Object.freeze(['feature/', 'fix/']);
+/** Motivo quando o PR ou a CI é de uma branch que não é da esteira (ehBranchDaEsteira, do lib). */
+const MOTIVO_BRANCH_DE_FORA = 'branch não é da esteira (esteira/<n>-<slug>)';
 /** Teto de correções automáticas de CI por PR (cinto de segurança além do trailer). */
 export const MAX_CORRECOES_CI = 3;
 export const TRAILER_CI = /^Esteira-Correcao:\s*ci\s*$/im;
@@ -55,10 +63,6 @@ function rodar(acao, extra = {}) {
 
 function temMarcadorBot(texto) {
   return String(texto ?? '').includes('<!-- esteira:bot');
-}
-
-function branchDaEsteira(branch) {
-  return typeof branch === 'string' && PREFIXOS_BRANCH.some((p) => branch.startsWith(p));
 }
 
 /** Número da issue do evento (payload) ou do input do workflow_dispatch: "12" ou "#12", como o GitHub mostra. */
@@ -136,7 +140,7 @@ export function filtroInicial({ modo, evento, config, ator }) {
     if (!wr.head_repository?.full_name || wr.head_repository.full_name !== p.repository?.full_name) {
       return ignorar('CI de outro repositório (fork)');
     }
-    if (!branchDaEsteira(wr.head_branch)) return ignorar('branch não é feature/ nem fix/');
+    if (!ehBranchDaEsteira(wr.head_branch)) return ignorar(MOTIVO_BRANCH_DE_FORA);
     const login = wr.actor?.login ?? ator;
     const ehBotCi = BOTS_CI.some((b) => b.toLowerCase() === String(login ?? '').toLowerCase());
     if (!ehBotCi && !pode(config, login, 'aprovar')) return ignorar('push de pessoa não autorizada');
@@ -228,7 +232,7 @@ function decidirAjustar({ pr }) {
   const base = { pr: pr.numero, branch: pr.branch ?? '', issue: extrairCloses(pr.corpo) };
   if (pr.estado !== 'open') return ignorar('PR não está aberto', base);
   if (!pr.mesmoRepo) return ignorar('PR de fork', base);
-  if (!branchDaEsteira(pr.branch)) return ignorar('branch não é feature/ nem fix/', base);
+  if (!ehBranchDaEsteira(pr.branch)) return ignorar(MOTIVO_BRANCH_DE_FORA, base);
   return rodar('ajustar', base);
 }
 
@@ -252,7 +256,7 @@ function decidirCorrigirCi({ evento, pr, topoAtual, comentarios }) {
  * Decisão pura. Entradas:
  *  - modo: triagem | implementar | ajustar | corrigir-ci
  *  - evento: { nome: GITHUB_EVENT_NAME, payload }
- *  - config: .esteira/config.json
+ *  - config: o config v2 normalizado (config.mjs)
  *  - labels, comentarios: da issue (frescos da API)
  *  - ator: github.actor
  *  - issue (opcional): { numero, estado, ehPR }
@@ -277,6 +281,51 @@ export function pessoasCom(config, permissao) {
   return Object.entries(config?.pessoas ?? {})
     .filter(([, pessoa]) => Array.isArray(pessoa?.pode) && pessoa.pode.includes(permissao))
     .map(([login]) => login);
+}
+
+// ---------------------------------------------------------------------------
+// Saídas que vêm do config
+// ---------------------------------------------------------------------------
+
+/**
+ * Saídas do decidir que vêm do config v2, em texto, como chegam aos jobs. O config é validado de novo (a normalização
+ * é idempotente), e um config inválido lança ErroDeConfig: nenhum valor sai fixo do código nem fica vazio.
+ *  - base: branches.base; max_rodadas: rodadas_perguntas; config: o JSON normalizado, numa linha;
+ *  - node: stack.node, o Node do alvo, que o job do Claude instala;
+ *  - modelo: modelos.triagem na triagem e modelos.obra nas obras;
+ *  - canal: aviso.canal, o canal da ação avisar.
+ */
+export function saidasDoConfig(config, modo) {
+  if (!MODOS.includes(modo)) throw new Error(`modo desconhecido: ${String(modo).slice(0, 20)}`);
+  const { erros, config: normal } = validarConfig(config);
+  if (erros.length) throw new ErroDeConfig(erros);
+  return {
+    base: normal.branches.base,
+    max_rodadas: String(normal.rodadas_perguntas),
+    config: JSON.stringify(normal),
+    node: normal.stack.node,
+    modelo: modo === 'triagem' ? normal.modelos.triagem : normal.modelos.obra,
+    canal: normal.aviso.canal,
+  };
+}
+
+/**
+ * Teto de anotações ::error:: para uma config inválida, contando a frase final (que o rodarCli também imprime como
+ * ::error::). O GitHub mostra até 10 anotações de erro por passo: com 9 erros e a frase, nenhuma some.
+ */
+export const MAX_ANOTACOES_CONFIG = 10;
+
+/**
+ * Config inválida no decidir (puro): o markdown do resumo da execução (resumoDosErros, até 50 erros), as anotações
+ * dos primeiros erros e a frase fixa com que o passo falha.
+ */
+export function relatorioDeConfigInvalida(erros) {
+  const lista = Array.isArray(erros) ? erros.map((erro) => String(erro)) : [];
+  return {
+    resumo: resumoDosErros(lista),
+    anotacoes: lista.slice(0, MAX_ANOTACOES_CONFIG - 1).map((erro) => comandoAnotacao('error', `config inválida: ${erro}`)),
+    mensagem: `config inválida (${lista.length} erro(s); veja o resumo da execução)`,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -319,15 +368,22 @@ export function erroDaCredencial(estado) {
 // CLI
 // ---------------------------------------------------------------------------
 
-/** Fail-closed: obra só acorda o Claude com a main protegida por ruleset (PR com 1 aprovação de code owner,
- * aprovação velha descartada, checks testes/actionlint, sem force push). Ver regrasFaltandoNaMain. */
-async function exigirMainProtegida(branch) {
-  const caminho = branch.split('/').map(encodeURIComponent).join('/');
-  const regras = await gh('GET', `${caminhoRepo()}/rules/branches/${caminho}`);
-  const faltando = regrasFaltandoNaMain(regras);
+/**
+ * Fail-closed: obra só acorda o Claude com a base do config (branches.base) protegida por ruleset: PR com 1 aprovação
+ * de code owner, aprovação velha descartada, os checks de ci.checks e sem force push (regrasFaltandoNaBase). O que
+ * falta vai na mensagem de erro. opcoes vai para o gh (os testes passam um fetch falso).
+ */
+export async function exigirBaseProtegida(base, checks, opcoes = {}) {
+  if (typeof base !== 'string' || !REGEX_BASE.test(base)) {
+    throw new Error('exigirBaseProtegida: base inválida (precisa ser o branches.base do config)');
+  }
+  const caminho = base.split('/').map(encodeURIComponent).join('/');
+  const regras = await gh('GET', `${caminhoRepo()}/rules/branches/${caminho}`, undefined, opcoes);
+  const faltando = regrasFaltandoNaBase(regras, checks);
   if (faltando.length) {
-    throw new Error(`a ${branch} não está protegida por ruleset (falta: ${faltando.join(', ')}). `
-      + 'A esteira não acorda o Claude com escrita sem isso. Veja o README, Configuração, passo 4.');
+    throw new Error(`a base ${base} não está protegida por ruleset (falta: ${faltando.join(', ')}). `
+      + 'A esteira não acorda o Claude com escrita sem isso: a base precisa de PR obrigatório com 1 aprovação de code '
+      + 'owner, aprovação velha descartada a cada push, os checks de ci.checks do config e bloqueio de force push.');
   }
 }
 
@@ -353,25 +409,47 @@ function resumirPR(pr) {
   };
 }
 
-async function tituloDaIssue(numero) {
+async function tituloDaIssue(numero, opcoes) {
   try {
-    return (await gh('GET', `${caminhoRepo()}/issues/${numero}`)).title;
+    return (await gh('GET', `${caminhoRepo()}/issues/${numero}`, undefined, opcoes)).title;
   } catch (erro) {
     if (erro.status === 404) return null;
     throw erro;
   }
 }
 
-async function linhaPara(pr) {
+/**
+ * 1ª linha dos avisos de um PR já lido (resumirPR), com o repositório: a da issue do "Closes #n" quando ela existe,
+ * senão a do PR. Mesma regra do linhaDoPR do lib. opcoes vai para o gh (os testes passam um fetch falso).
+ */
+export async function linhaPara(pr, opcoes = {}) {
   const issue = extrairCloses(pr.corpo);
-  const titulo = issue ? await tituloDaIssue(issue) : null;
-  return issue && titulo !== null ? linhaAviso(issue, titulo) : linhaAvisoPR(pr.numero, pr.titulo);
+  const titulo = issue ? await tituloDaIssue(issue, opcoes) : null;
+  return issue && titulo !== null ? linhaAviso(repo(), issue, titulo) : linhaAvisoPR(repo(), pr.numero, pr.titulo);
+}
+
+/**
+ * O config do arquivo da branch padrão. Inválido: grava o resumo da execução, imprime as anotações e falha com a frase
+ * fixa, antes de qualquer saída.
+ */
+function lerConfigDoDecidir() {
+  try {
+    return lerConfigDoArquivo();
+  } catch (erro) {
+    if (!(erro instanceof ErroDeConfig)) throw erro;
+    const relatorio = relatorioDeConfigInvalida(erro.erros);
+    anexarResumo(relatorio.resumo);
+    for (const anotacao of relatorio.anotacoes) console.error(anotacao);
+    throw new Error(relatorio.mensagem);
+  }
 }
 
 async function main() {
   const modo = process.argv[2];
   if (!MODOS.includes(modo)) throw new Error(`uso: node autorizar.mjs ${MODOS.join('|')}`);
-  const config = lerConfigDoArquivo();
+  // O config vem antes do evento e da API: config inválida falha aqui, sem saída nenhuma.
+  const config = lerConfigDoDecidir();
+  const doConfig = saidasDoConfig(config, modo);
   const evento = { nome: process.env.GITHUB_EVENT_NAME, payload: lerEvento() };
   const ator = process.env.GITHUB_ACTOR || evento.payload.sender?.login;
   const saidas = { titulo: '', linha: '' };
@@ -384,7 +462,7 @@ async function main() {
       const contexto = await contextoDaIssue(numero);
       resultado = decidir({ modo, evento, config, ator, ...contexto });
       saidas.titulo = contexto.issue.titulo ?? '';
-      saidas.linha = linhaAviso(numero, saidas.titulo);
+      saidas.linha = linhaAviso(repo(), numero, saidas.titulo);
     } else if (modo === 'ajustar') {
       const numeroPR = evento.payload.issue?.number ?? evento.payload.pull_request?.number;
       const pr = resumirPR(await gh('GET', `${caminhoRepo()}/pulls/${numeroPR}`));
@@ -414,14 +492,14 @@ async function main() {
       chamador: process.env.CHAMADOR,
       workflowRef: process.env.WORKFLOW_REF,
       repositorio: repo(),
-      base: config.branch_base,
+      base: config.branches.base,
       padrao: evento.payload.repository?.default_branch,
     });
     const credencial = erroDaCredencial(process.env.CREDENCIAL);
     if (credencial) erros.push(credencial);
     if (erros.length) throw new Error(erros.join(' · '));
   }
-  if (resultado.rodar && MODOS_OBRA.includes(modo)) await exigirMainProtegida(config.branch_base);
+  if (resultado.rodar && MODOS_OBRA.includes(modo)) await exigirBaseProtegida(config.branches.base, config.ci.checks);
 
   console.log(linhaDaDecisao(modo, resultado));
   escreverSaida('rodar', resultado.rodar ? 'true' : 'false');
@@ -429,18 +507,15 @@ async function main() {
   escreverSaida('motivo', resultado.motivo ?? '');
   escreverSaida('acao', resultado.acao ?? '');
   escreverSaida('rodada', resultado.rodada ?? '');
-  escreverSaida('max_rodadas', config.max_rodadas_perguntas);
   escreverSaida('pr', resultado.pr ?? '');
   escreverSaida('branch', resultado.branch ?? '');
-  escreverSaida('base', config.branch_base);
   // O ajustar passa esta lista ao include_comments_by_actor: só comentários dessas pessoas entram no prompt.
   escreverSaida('pessoas_responder', pessoasCom(config, 'responder').join(','));
   for (const [nome, valor] of Object.entries(saidas)) escreverSaida(nome, valor);
   // O job claude baixa exatamente o commit que este portão conferiu (o topo da base, aqui), nunca um nome de branch.
   escreverSaida('sha', resultado.rodar && (modo === 'triagem' || modo === 'implementar') ? execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() : '');
-  escreverSaida('config', JSON.stringify(config));
-  escreverSaida('node', '22');
-  escreverSaida('modelo', modo === 'triagem' ? 'sonnet' : 'opus');
+  // base, max_rodadas, config, node, modelo e canal: todos do config (nada fixo no código).
+  for (const [nome, valor] of Object.entries(doConfig)) escreverSaida(nome, valor);
 }
 
 if (ehExecucaoDireta(import.meta.url)) rodarCli(main);

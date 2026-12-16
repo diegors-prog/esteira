@@ -28,7 +28,7 @@ export const LABELS = Object.freeze([
 export const LABEL_ALERTA = Object.freeze({
   nome: 'esteira:alerta',
   cor: '000000',
-  descricao: 'Alerta da esteira (ex.: push na main sem PR)',
+  descricao: 'Alerta da esteira (ex.: push na base sem PR)',
 });
 
 export const ESTADOS = Object.freeze(LABELS.filter((l) => l.estado).map((l) => l.nome));
@@ -39,26 +39,57 @@ export const TIPOS_MARCADOR = Object.freeze([
 
 export const PROPOSTA_INICIO = '<!-- esteira:proposta:inicio -->';
 export const PROPOSTA_FIM = '<!-- esteira:proposta:fim -->';
-export const MARCADOR_LADINO = '<!-- esteira:origem=ladino -->';
 
-export const LINHA_MAIN = '\u{1F6E0} Esteira · main';
+/**
+ * Chave do marcador de origem `<!-- esteira:origem=<chave> -->`, que um adaptador (de chat, de e-mail...) põe no
+ * comentário que escreve por uma pessoa. O rótulo de cada chave vem de aviso.origens do config.
+ */
+export const REGEX_CHAVE_ORIGEM = /^[a-z0-9-]{1,30}$/;
 
 /** Único autor dos comentários da esteira: os scripts comentam com o GITHUB_TOKEN. */
 export const AUTOR_ESTEIRA = 'github-actions[bot]';
 
 /**
- * Caminhos que nenhuma obra pode tocar (a esteira, a config do Claude, as regras e o que roda na CI).
- * Termina em "/" = a pasta inteira; senão, o arquivo exato.
+ * Branches das obras: esteira/<n>-<slug>, com -tN no fim quando a branch anterior da issue já existe. O prefixo é
+ * fixo (não vem do config) e separa as branches da esteira das do dono do repositório.
  */
-export const CAMINHOS_PROTEGIDOS = Object.freeze([
+export const PREFIXO_BRANCH = 'esteira/';
+export const REGEX_BRANCH_ESTEIRA = /^esteira\/([1-9][0-9]{0,9})-[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/**
+ * A base (branches.base do config): nome de branch sem espaço, sem "..", sem começar com "-", até 100 caracteres. Uma
+ * regra só: o config.mjs valida a base com ela, e a 1ª linha do alerta da guarda (linhaAvisoGuarda) também.
+ */
+export const REGEX_BASE = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,100}$/;
+
+/**
+ * A lista única do que nenhuma obra pode tocar são estes fixos e os extras do config (caminhos.protegidos), conferidos
+ * por ehProtegido: na validação do config, no git da obra (caminhos.mjs) e na API antes do PR (abrir-pr.mjs). A skill
+ * triar cita os fixos em "Fora do alcance", e o runtime.test confere a cópia.
+ *
+ * Fixos na raiz: a esteira, o que os workflows e o git executam, a config do Claude e quem revisa (o GitHub lê o
+ * CODEOWNERS também na raiz e em docs/). Terminado em "/" = a pasta inteira, e também um arquivo ou link com o nome
+ * dela.
+ */
+export const PROTEGIDOS_RAIZ = Object.freeze([
   '.github/',
-  '.claude/',
   '.esteira/',
-  'CLAUDE.md',
-  'package.json',
+  '.husky/',
   '.gitignore',
+  '.gitattributes',
+  '.gitmodules',
   '.mcp.json',
+  '.claude.json',
+  '.ripgreprc',
+  'CODEOWNERS',
+  'docs/CODEOWNERS',
 ]);
+
+/**
+ * Protegidos em qualquer pasta, inclusive na raiz: um CLAUDE.md aninhado vira instrução na rodada seguinte e
+ * perpetuaria uma injeção, e uma pasta .claude aninhada traz skills e agentes de projeto.
+ */
+export const PROTEGIDOS_EM_QUALQUER_PASTA = Object.freeze(['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.claude/']);
 
 // ---------------------------------------------------------------------------
 // Execução direta (CLI fino)
@@ -71,11 +102,13 @@ export function ehExecucaoDireta(urlDoModulo) {
   return urlDoModulo === pathToFileURL(script).href;
 }
 
-/** Roda o main de um CLI; erro vira ::error:: e código de saída 1 (nunca engole). */
-export function rodarCli(main) {
-  main().catch((erro) => {
-    const mensagem = String(erro?.message ?? erro).replace(/\r?\n/g, ' ');
-    console.error(`::error::${mensagem}`);
+/**
+ * Roda a função principal de um CLI; erro vira anotação ::error:: (escapada por comandoAnotacao) e código de saída 1
+ * (nunca engole). Devolve a promessa, para quem precisa esperar o fim.
+ */
+export function rodarCli(principal) {
+  return principal().catch((erro) => {
+    console.error(comandoAnotacao('error', String(erro?.message ?? erro)));
     process.exitCode = 1;
   });
 }
@@ -93,57 +126,11 @@ export function comandoAnotacao(nivel, texto) {
 }
 
 // ---------------------------------------------------------------------------
-// Configuração e evento
+// Permissões e evento
 // ---------------------------------------------------------------------------
 
-export function validarConfig(config) {
-  if (!config || typeof config !== 'object' || Array.isArray(config)) {
-    throw new Error('config inválida: não é um objeto');
-  }
-  const erros = [];
-  if (config.versao !== 1) erros.push('versao deve ser 1');
-  if (!config.pessoas || typeof config.pessoas !== 'object' || Array.isArray(config.pessoas)) {
-    erros.push('pessoas deve ser um objeto');
-  } else {
-    for (const [login, pessoa] of Object.entries(config.pessoas)) {
-      if (!pessoa || !Array.isArray(pessoa.pode)) erros.push(`pessoas.${login}.pode deve ser uma lista`);
-    }
-  }
-  if (!Array.isArray(config.implementar_tamanhos)) erros.push('implementar_tamanhos deve ser uma lista');
-  if (!Number.isInteger(config.max_rodadas_perguntas) || config.max_rodadas_perguntas < 1) {
-    erros.push('max_rodadas_perguntas deve ser inteiro >= 1');
-  }
-  if (!Array.isArray(config.especialistas)) erros.push('especialistas deve ser uma lista');
-  if (typeof config.branch_base !== 'string' || !/^[A-Za-z0-9._/-]+$/.test(config.branch_base)) {
-    erros.push('branch_base inválida');
-  }
-  if (!config.comandos || !Array.isArray(config.comandos.aprovar) || !Array.isArray(config.comandos.tentar_de_novo)) {
-    erros.push('comandos.aprovar e comandos.tentar_de_novo devem ser listas');
-  }
-  if (erros.length) throw new Error(`config inválida: ${erros.join('; ')}`);
-  return config;
-}
-
-/** Config do arquivo da branch padrão: só o job decidir e a guarda leem o arquivo. */
-export function lerConfigDoArquivo(caminho = '.esteira/config.json') {
-  return validarConfig(JSON.parse(readFileSync(caminho, 'utf8')));
-}
-
-/**
- * Config já validada pelo decidir, vinda em ESTEIRA_CONFIG (a saída config do job). Fora dos workflows (testes,
- * sessão local), sem ESTEIRA_CONFIG, lê o arquivo.
- */
-export function lerConfig(env = process.env) {
-  const texto = String(env.ESTEIRA_CONFIG ?? '').trim();
-  if (!texto) return lerConfigDoArquivo();
-  let config;
-  try {
-    config = JSON.parse(texto);
-  } catch {
-    throw new Error('ESTEIRA_CONFIG não é JSON válido');
-  }
-  return validarConfig(config);
-}
+// A validação e a leitura do config (v2) moram em config.mjs, que importa este arquivo (o contrário seria um ciclo).
+// Aqui ficam só as consultas a um config já normalizado.
 
 export function lerEvento(caminho = process.env.GITHUB_EVENT_PATH) {
   if (!caminho) throw new Error('GITHUB_EVENT_PATH não definido');
@@ -181,9 +168,12 @@ export function urlApi() {
   return (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
 }
 
+/** dono/repo, como no GITHUB_REPOSITORY. Uma regra só: a de repo() e a da 1ª linha dos avisos. */
+export const REGEX_REPO = /^[\w.-]+\/[\w.-]+$/;
+
 export function repo() {
   const nome = process.env.GITHUB_REPOSITORY;
-  if (!nome || !/^[\w.-]+\/[\w.-]+$/.test(nome)) throw new Error('GITHUB_REPOSITORY ausente ou inválido');
+  if (!nome || !REGEX_REPO.test(nome)) throw new Error('GITHUB_REPOSITORY ausente ou inválido');
   return nome;
 }
 
@@ -259,6 +249,18 @@ export function escreverSaida(nome, valor) {
   appendFileSync(arquivo, `${nome}<<${delimitador}\n${texto}\n${delimitador}\n`, 'utf8');
 }
 
+/**
+ * Acrescenta markdown ao resumo da execução (GITHUB_STEP_SUMMARY, aba Summary do run). Ali o texto não passa pelo
+ * log nem vira comando do Actions. Sem a variável (fora do Actions) ou sem texto, não grava. Devolve se gravou.
+ */
+export function anexarResumo(markdown, env = process.env) {
+  const arquivo = env.GITHUB_STEP_SUMMARY;
+  const texto = String(markdown ?? '');
+  if (!arquivo || !texto) return false;
+  appendFileSync(arquivo, texto.endsWith('\n') ? texto : `${texto}\n`, 'utf8');
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Labels e estado
 // ---------------------------------------------------------------------------
@@ -331,8 +333,31 @@ export async function trocarEstado(numero, novo, opcoes = {}) {
 // Texto
 // ---------------------------------------------------------------------------
 
+/**
+ * Tira os comentários HTML fechados ("<!--" até o primeiro "-->" depois dele), numa passada só, pelo indexOf: o mesmo
+ * que .replace(/<!--[\s\S]*?-->/g, ''), que fica quadrático com muitos "<!--" sem fecho.
+ */
+function tirarComentariosFechados(texto) {
+  let saida = '';
+  let i = 0;
+  for (;;) {
+    const abre = texto.indexOf('<!--', i);
+    if (abre === -1) break;
+    const fecha = texto.indexOf('-->', abre + 4);
+    if (fecha === -1) break;
+    saida += texto.slice(i, abre);
+    i = fecha + 3;
+  }
+  return saida + texto.slice(i);
+}
+
+/**
+ * Tira os comentários HTML e não deixa nenhum "<!--" no texto. Uma passada só pode remontar um comentário: em
+ * "<!<!-- -->-- esteira:proposta:fim -->", tirar o de dentro forma o marcador. Por isso todo "<!--" que sobrar (o
+ * remontado e o que não fecha, que esconderia o resto no Markdown) vira "<! --", que é só texto.
+ */
 export function removerComentariosHtml(texto) {
-  return String(texto ?? '').replace(/<!--[\s\S]*?-->/g, '');
+  return tirarComentariosFechados(String(texto ?? '')).replace(/<!--/g, '<! --');
 }
 
 /** Uma linha só, espaços colapsados. */
@@ -393,12 +418,46 @@ export function truncar(texto, max) {
   return `${caracteres.slice(0, Math.max(0, max - 1)).join('')}…`;
 }
 
-export function linhaAviso(numero, titulo) {
-  return `\u{1F6E0} Esteira · #${numero} ${umaLinha(titulo)}`.trimEnd();
+// 1ª linha dos avisos: "🛠 Esteira · <dono/repo> #<n> <título>" (issue), "... <dono/repo> PR #<m> <título>" (PR sem
+// issue) e "... <dono/repo> <base>" (alerta da guarda). Quem lê o aviso acha o repositório e o número sem adivinhar.
+// O repositório vem primeiro de propósito: uma chamada no formato antigo (o número primeiro) lança, em vez de sair
+// uma linha torta. O erro não ecoa o valor recebido.
+
+const INICIO_DO_AVISO = '\u{1F6E0} Esteira ·';
+
+/** O dono/repo da 1ª linha: a regra do repo() (o GITHUB_REPOSITORY). */
+function repositorioDoAviso(repositorio) {
+  if (typeof repositorio !== 'string' || !REGEX_REPO.test(repositorio)) {
+    throw new Error('1ª linha do aviso: repositório inválido (use o GITHUB_REPOSITORY, no formato <dono>/<repo>)');
+  }
+  return repositorio;
 }
 
-export function linhaAvisoPR(numero, titulo) {
-  return `\u{1F6E0} Esteira · PR #${numero} ${umaLinha(titulo)}`.trimEnd();
+/**
+ * O título numa linha só: os espaços colapsam e todo caractere de controle vira espaço, inclusive os que outro leitor
+ * trataria como quebra de linha (\x85, \x1c a \x1e). O título nunca cria uma 2ª linha.
+ */
+function tituloDoAviso(titulo) {
+  return umaLinha(String(titulo ?? '').replace(/\p{Cc}/gu, ' '));
+}
+
+export function linhaAviso(repositorio, numero, titulo) {
+  const nome = repositorioDoAviso(repositorio);
+  return `${INICIO_DO_AVISO} ${nome} #${inteiroPositivo(numero, 'número')} ${tituloDoAviso(titulo)}`.trimEnd();
+}
+
+export function linhaAvisoPR(repositorio, numero, titulo) {
+  const nome = repositorioDoAviso(repositorio);
+  return `${INICIO_DO_AVISO} ${nome} PR #${inteiroPositivo(numero, 'número')} ${tituloDoAviso(titulo)}`.trimEnd();
+}
+
+/** Alerta da guarda: sem "#" (não é issue nem PR), com a base na regra de branches.base (REGEX_BASE). */
+export function linhaAvisoGuarda(repositorio, base) {
+  const nome = repositorioDoAviso(repositorio);
+  if (typeof base !== 'string' || !REGEX_BASE.test(base)) {
+    throw new Error('1ª linha do alerta da guarda: base inválida (precisa ser um nome de branch, como em branches.base)');
+  }
+  return `${INICIO_DO_AVISO} ${nome} ${base}`;
 }
 
 export function marcadorBot(tipo, extras = {}) {
@@ -423,6 +482,17 @@ export function lerMarcadorBot(corpo) {
     campos[par.slice(0, i)] = par.slice(i + 1);
   }
   return campos;
+}
+
+const REGEX_MARCADOR_ORIGEM = /<!-- esteira:origem=([a-z0-9-]{1,30}) -->/;
+
+/**
+ * Chave do 1º marcador de origem do comentário (`<!-- esteira:origem=<chave> -->`, em qualquer linha), ou null.
+ * Só a grafia exata: espaço a mais, maiúscula ou chave fora de REGEX_CHAVE_ORIGEM não contam. Quem usa o rótulo o
+ * procura com Object.hasOwn(config.aviso.origens, chave) ("constructor" também é uma chave válida).
+ */
+export function origemDoComentario(corpo) {
+  return REGEX_MARCADOR_ORIGEM.exec(String(corpo ?? ''))?.[1] ?? null;
 }
 
 export function ehBot(usuario) {
@@ -476,12 +546,40 @@ export function limparTextoLivre(texto) {
   return removerComentariosHtml(texto).trim();
 }
 
-/** Impede que texto do Claude feche issues sem querer ("fixes #3" → "fixes → #3"). */
+/**
+ * Referência que uma palavra de fechamento ("fixes", "closes"...) fecharia: #12, dono/repo#12, GH-12 e o endereço da
+ * issue ou do PR (https://github.com/dono/repo/issues/12; sem o https://, só com um ponto logo depois de uma letra ou
+ * de um número no nome do servidor, como em github.com/dono/repo/issues/12: "app/api/repos/issues/1",
+ * "./app/repos/issues/1" e "`./app/repos/issues/1`" são caminhos). O "#" vale também como entidade do HTML (&#35;,
+ * &#x23; e &num;), que o GitHub mostra como "#". Ancorada no começo do texto. Os trechos têm teto (dono e repositório
+ * até 100, endereço até 253): sem ele, muitos "fixes:" seguidos fariam o FECHAMENTO reler o texto todo a cada um.
+ */
+export const REFERENCIA_DE_ISSUE = /^(?:(?:[\w.-]{1,100}\/[\w.-]{1,100})?(?:#|&#0*35;|&#x0*23;|&num;)\d|gh-\d|(?:https?:\/\/[^\s/]{1,253}|(?=[^\s/]{0,251}[A-Za-z0-9]\.)[^\s/]{1,253})\/[\w.-]{1,100}\/[\w.-]{1,100}\/(?:issues|pull)\/\d)/i;
+
+/**
+ * Palavra de fechamento inteira seguida de referência. Depois da palavra, nada que a continue (letra, número, "_",
+ * "." ou "-"): "fixtures/...", "closeButton/x#1" e "resolvers/y#1" não são fechamento. Entre a palavra e a referência:
+ * espaços, invisíveis (ignoráveis) e dois-pontos em qualquer ordem, ou nada. A caixa segue o Unicode (flag u): o "ſ"
+ * (s longo) conta como "s". O que vem ANTES da palavra é conferido no neutralizarFechamentos, fora da regex.
+ */
+const FECHAMENTO = new RegExp(
+  `(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?![\\w.-])[\\s\\p{Default_Ignorable_Code_Point}:]*(?=${REFERENCIA_DE_ISSUE.source.slice(1)})`,
+  'giu');
+
+/**
+ * Letra ou número do ASCII, sem flag nenhuma. Dentro do FECHAMENTO, com as flags i e u, a classe [A-Za-z0-9] também
+ * casaria o "ſ" e o "K" (Kelvin): "ſfixes #9" escaparia, e o extrairCloses, que é só ASCII, leria esse #9.
+ */
+const ALFANUMERICO_ASCII = /[A-Za-z0-9]/;
+
+/**
+ * Impede que texto do Claude feche issues sem querer ("fixes #3" → "fixes → #3"; também com GH-3 e com o endereço).
+ * Palavra grudada numa letra ou num número do ASCII antes ("prefixes #1", "1fix #1") fica como está; depois de "_",
+ * de "ſ" ou de "K", ganha a seta.
+ */
 export function neutralizarFechamentos(texto) {
-  return String(texto ?? '').replace(
-    /\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+|:)(?=(?:[\w.-]+\/[\w.-]+)?#\d)/gi,
-    '$1 → ',
-  );
+  return String(texto ?? '').replace(FECHAMENTO, (achado, palavra, posicao, todo) =>
+    (ALFANUMERICO_ASCII.test(todo[posicao - 1] ?? '') ? achado : `${palavra} → `));
 }
 
 // ---------------------------------------------------------------------------
@@ -544,74 +642,338 @@ export function extrairPartes(corpo) {
 }
 
 // ---------------------------------------------------------------------------
+// Branches das obras
+// ---------------------------------------------------------------------------
+
+/** Número da issue de uma branch da esteira (esteira/12-x-t2 → 12), ou null quando a branch não é da esteira. */
+export function numeroDaBranch(branch) {
+  if (typeof branch !== 'string') return null;
+  const m = REGEX_BRANCH_ESTEIRA.exec(branch);
+  return m ? Number(m[1]) : null;
+}
+
+export function ehBranchDaEsteira(branch) {
+  return numeroDaBranch(branch) !== null;
+}
+
+// ---------------------------------------------------------------------------
 // Consultas compostas
 // ---------------------------------------------------------------------------
 
-/** Primeira linha do aviso para um PR: usa a issue do "Closes #n" quando houver. */
+/** Primeira linha do aviso para um PR, com o repositório: usa a issue do "Closes #n" quando houver. */
 export async function linhaDoPR(numeroPR, opcoes = {}) {
   const pr = await gh('GET', `${caminhoRepo()}/pulls/${numeroPR}`, undefined, opcoes);
   const issue = extrairCloses(pr.body);
   if (issue) {
     try {
       const dados = await gh('GET', `${caminhoRepo()}/issues/${issue}`, undefined, opcoes);
-      return { linha: linhaAviso(issue, dados.title), pr, issue };
+      return { linha: linhaAviso(repo(), issue, dados.title), pr, issue };
     } catch (erro) {
       if (erro.status !== 404) throw erro;
     }
   }
-  return { linha: linhaAvisoPR(numeroPR, pr.title), pr, issue: null };
+  return { linha: linhaAvisoPR(repo(), numeroPR, pr.title), pr, issue: null };
 }
 
 // ---------------------------------------------------------------------------
 // Guardas de publicação e de caminhos
 // ---------------------------------------------------------------------------
 
-/** Arquivos (caminhos relativos à raiz) que caem em CAMINHOS_PROTEGIDOS. */
-export function arquivosProibidos(arquivos) {
-  return (arquivos ?? []).filter((f) => {
-    const caminho = String(f ?? '').replace(/^\.\//, '');
-    return CAMINHOS_PROTEGIDOS.some((p) => (p.endsWith('/') ? caminho.startsWith(p) : caminho === p));
-  });
+/** Os ignoráveis do Unicode: o HFS+ ignora vários deles no nome do arquivo, e eles não aparecem na tela. */
+const IGNORAVEIS = /\p{Default_Ignorable_Code_Point}/gu;
+
+/**
+ * Um nome como o disco do macOS o compara: sem os ignoráveis, na forma NFKC e em minúsculas, com a volta pelas
+ * maiúsculas. O APFS dobra o U+017F (s longo) em "s", o U+00DF e o U+1E9E em "ss", o U+212A (Kelvin) em "k" e as
+ * ligaduras U+FB00 a U+FB06 em "ff", "fi", "fl", "ffi", "ffl" e "st"; o toLowerCase sozinho só leva o Kelvin ao ASCII.
+ * A dobra protege a mais (uma letra de largura total também vira ASCII), nunca a menos.
+ */
+export function dobrar(texto) {
+  return String(texto).replace(IGNORAVEIS, '').normalize('NFKC').toLowerCase().toUpperCase().toLowerCase();
 }
 
-/** Formatos de segredo que nunca podem sair num comentário, PR ou aviso. */
-export const PADROES_SEGREDO = Object.freeze([
-  { nome: 'chave da Anthropic', regex: /sk-ant-[A-Za-z0-9_-]{10,}/ },
-  { nome: 'token do GitHub', regex: /\bgh[pousr]_[A-Za-z0-9]{20,}/ },
-  { nome: 'token fino do GitHub', regex: /\bgithub_pat_[A-Za-z0-9_]{20,}/ },
-  { nome: 'JWT', regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}/ },
-  { nome: 'token de bot do Telegram', regex: /\b\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/ },
-]);
+// Padrão de caminho do config (editáveis e protegidos extras) contra um caminho relativo à raiz:
+// - ancorado na raiz: "package.json" é só o da raiz; para qualquer pasta, "**/package.json";
+// - "*" é qualquer trecho sem "/", inclusive com ponto no começo ("*.json" casa ".mcp.json");
+// - "**" como pasta inteira vale zero ou mais pastas ("**/x.md", "a/**/b"); no fim, vale tudo o que está dentro
+//   ("lib/**" casa "lib/a/b.js", mas não "lib");
+// - terminado em "/", o mesmo que terminado em "/**";
+// - o resto é literal: nenhuma RegExp é montada com o texto do config.
+// ignorarCaixa não diferencia maiúsculas: é assim que os protegidos são conferidos. O caminho casa de três jeitos, e
+// qualquer um basta: pela dobra (dobrar) do padrão e do caminho inteiro (a barra de largura total vira pasta), pela
+// dobra parte a parte, como no disco, e só em minúsculas (toLowerCase), sem a dobra. A dobra de U+FF0F, U+2100,
+// U+2101, U+2105 e U+2106 tem "/": só dobrado inteiro, um "migrations/0042_x" + U+FF0F + "y.sql" ganharia uma pasta a
+// mais e escaparia de "migrations/*.sql", embora o arquivo esteja em migrations/. E a NFKC junta letra e acento: só
+// pela dobra, um ".env" + U+0303 + ".local" (o "v" vira "ṽ") escaparia de ".env*".
+export function casaGlob(padrao, caminho, { ignorarCaixa = false } = {}) {
+  if (typeof padrao !== 'string' || !padrao || typeof caminho !== 'string') return false;
+  const completo = padrao.endsWith('/') ? `${padrao}**` : padrao;
+  if (!ignorarCaixa) return casaPartes(completo.split('/'), caminho.split('/'));
+  const partesDobradas = dobrar(completo).split('/');
+  return casaPartes(partesDobradas, dobrar(caminho).split('/'))
+    || casaPartes(partesDobradas, caminho.split('/').map(dobrar))
+    || casaPartes(completo.toLowerCase().split('/'), caminho.toLowerCase().split('/'));
+}
 
-/** Nomes dos formatos de segredo achados no texto (lista vazia = nada achado). Nunca devolve o segredo. */
-export function acharSegredos(texto) {
-  const t = String(texto ?? '');
-  return PADROES_SEGREDO.filter((p) => p.regex.test(t)).map((p) => p.nome);
+/** Partes do padrão contra as partes do caminho, por programação dinâmica (vários "**" não explodem). */
+function casaPartes(padrao, caminho) {
+  const n = padrao.length;
+  const m = caminho.length;
+  // depois[j]: padrao[i + 1..] casa caminho[j..]; agora[j]: padrao[i..] casa caminho[j..].
+  let depois = Array.from({ length: m + 1 }, (_, j) => j === m);
+  for (let i = n - 1; i >= 0; i--) {
+    const agora = new Array(m + 1).fill(false);
+    for (let j = m; j >= 0; j--) {
+      if (padrao[i] !== '**') agora[j] = j < m && casaParte(padrao[i], caminho[j]) && depois[j + 1];
+      else if (i === n - 1) agora[j] = j < m;
+      else agora[j] = depois[j] || (j < m && agora[j + 1]);
+    }
+    depois = agora;
+  }
+  return depois[0];
+}
+
+/** Uma parte do padrão (sem "/"), em que só "*" é curinga, contra um nome. */
+function casaParte(padrao, nome) {
+  let p = 0;
+  let n = 0;
+  let estrela = -1;
+  let retomada = 0;
+  while (n < nome.length) {
+    if (padrao[p] === '*') {
+      estrela = p;
+      p += 1;
+      retomada = n;
+    } else if (p < padrao.length && padrao[p] === nome[n]) {
+      p += 1;
+      n += 1;
+    } else if (estrela >= 0) {
+      p = estrela + 1;
+      retomada += 1;
+      n = retomada;
+    } else {
+      return false;
+    }
+  }
+  while (padrao[p] === '*') p += 1;
+  return p === padrao.length;
+}
+
+/** Caminho que o git não lista assim, ou que outra ferramenta leria diferente: na dúvida, é protegido. */
+function caminhoEstranho(caminho) {
+  return caminho === ''
+    || caminho.startsWith('/')
+    || caminho.startsWith('"')
+    || caminho.includes('\0')
+    || caminho.split('/').some((parte) => parte === '' || parte === '.' || parte === '..');
+}
+
+/** Sem a lista caminhos.protegidos do config (só textos; vazia, se não houver), nenhuma conferência roda: lança. */
+function exigirExtras(extras, quem) {
+  if (!Array.isArray(extras) || !extras.every((p) => typeof p === 'string')) {
+    throw new Error(`${quem}: extras precisa ser a lista caminhos.protegidos do config (vazia, se não houver)`);
+  }
 }
 
 /**
- * O que falta na main para a esteira acordar o Claude numa obra (lista vazia = pode).
- * regras = resposta de GET /repos/{o}/{r}/rules/branches/{branch} (lista de { type, parameters }).
- * Confere os PARÂMETROS que de fato impedem merge sem o dono, não só o tipo das regras: com 0 aprovações, ou
- * sem a revisão de Code Owners, o app do Claude poderia aprovar e mesclar um PR da esteira (o autor desses PRs
- * é o github-actions[bot], não o app).
+ * O caminho (relativo à raiz, como o git lista) é protegido? Confere PROTEGIDOS_RAIZ, PROTEGIDOS_EM_QUALQUER_PASTA
+ * e os extras do config (caminhos.protegidos; obrigatório, mesmo vazio) pela dobra (dobrar): num disco que não
+ * diferencia maiúsculas, "Claude.md" é lido como CLAUDE.md, e no APFS o "AGENTS.md" com o s longo (U+017F) também.
+ * Um padrão terminado em "/" protege também um arquivo ou link com o nome da pasta. Fecha na dúvida: caminho vazio,
+ * absoluto, entre aspas (nome citado pelo core.quotePath), com NUL ou com uma parte vazia, "." ou ".." conta como
+ * protegido, no nome cru ou no dobrado (os pontos e a barra de largura total viram "." e "/" na dobra). Um "./" na
+ * frente é tirado antes.
  */
-export const REGRAS_EXIGIDAS_MAIN = Object.freeze(['pull_request', 'non_fast_forward']);
-export const CHECKS_EXIGIDOS_MAIN = Object.freeze(['testes', 'actionlint']);
+export function ehProtegido(caminho, extras) {
+  exigirExtras(extras, 'ehProtegido');
+  if (typeof caminho !== 'string') return true;
+  const normal = caminho.startsWith('./') ? caminho.slice(2) : caminho;
+  if (caminhoEstranho(normal) || caminhoEstranho(dobrar(normal))) return true;
+  const casa = (padrao) => casaGlob(padrao, normal, { ignorarCaixa: true })
+    || (padrao.endsWith('/') && casaGlob(padrao.slice(0, -1), normal, { ignorarCaixa: true }));
+  return PROTEGIDOS_RAIZ.some(casa)
+    || PROTEGIDOS_EM_QUALQUER_PASTA.some((p) => casa(`**/${p}`))
+    || extras.some(casa);
+}
 
-export function regrasFaltandoNaMain(regras) {
+/**
+ * Caractere que fica como está no JSON de nomeSeguro: letra (com acento), número, espaço, ".", "_", "/" e "-". Os
+ * ignoráveis (\p{Default_Ignorable_Code_Point}) ficam de fora: há letras e marcas invisíveis entre eles.
+ */
+const CARACTERE_LEGIVEL = /^(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{M}\p{N} ._/-]$/u;
+const ESCAPE_CURTO = Object.freeze({ '\n': '\\n', '\r': '\\r', '\t': '\\t' });
+
+/** O caractere como \uXXXX, uma por unidade UTF-16: o JSON.parse devolve o caractere. */
+function escaparUnidades(c) {
+  let escapado = '';
+  for (let i = 0; i < c.length; i++) escapado += `\\u${c.charCodeAt(i).toString(16).padStart(4, '0')}`;
+  return escapado;
+}
+
+/**
+ * O que o GitHub transformaria em link num nome só com [A-Za-z0-9._/-]: "www." no começo ou depois de "_" (o autolink
+ * do GFM vale no começo, depois de espaço e depois de *, _, ~ e "("; dos quatro, só o "_" cabe no nome cru) e
+ * "GH-<n>" sem letra nem número grudado antes, que liga a issue n e deixa uma referência na linha do tempo dela. Sem
+ * diferenciar maiúsculas.
+ */
+const VIRA_LINK = /(?:^|_)www\.|(?<![A-Za-z0-9])gh-\d/i;
+
+/**
+ * Nome de arquivo para um texto público (comentário, resumo, anotação). Só com [A-Za-z0-9._/-] e sem nada de
+ * VIRA_LINK, sai como está. O resto sai em JSON, cortado em 120 caracteres: letra com acento e espaço ficam legíveis;
+ * quebra de linha, retorno e tabulação viram \n, \r e \t; qualquer outro caractere vira \uXXXX (aspas, crase, @, #,
+ * <, >, colchetes, os invisíveis e os que mudam a direção do texto), e também o ponto de todo "www." e o traço do
+ * "GH-<n>" de VIRA_LINK (sem diferenciar maiúsculas), que o GitHub transformaria em link. Assim o nome não quebra a linha nem
+ * vira menção, link de endereço, referência de issue ou marcador da esteira, e JSON.parse devolve o nome original
+ * quando não houve corte. Fica só de exibição: "_x_" e "__init__" saem com ênfase, e um prefixo de SHA vira link do
+ * commit.
+ */
+export function nomeSeguro(caminho) {
+  const texto = String(caminho ?? '');
+  if (/^[A-Za-z0-9._/-]+$/.test(texto) && !VIRA_LINK.test(texto)) return texto;
+  const corpo = Array.from(texto, (c) => {
+    if (CARACTERE_LEGIVEL.test(c)) return c;
+    if (Object.hasOwn(ESCAPE_CURTO, c)) return ESCAPE_CURTO[c];
+    return escaparUnidades(c);
+  }).join('')
+    .replace(/(www)\./gi, (_, www) => `${www}${escaparUnidades('.')}`)
+    .replace(/(?<![A-Za-z0-9])(gh)-(?=\d)/gi, (_, gh) => `${gh}${escaparUnidades('-')}`);
+  return truncar(`"${corpo}"`, 120);
+}
+
+/**
+ * Dos caminhos (relativos à raiz, como o git ou a API listam), os protegidos, pela regra do ehProtegido: os fixos e
+ * os extras do config (caminhos.protegidos; obrigatório, mesmo vazio, e conferido antes de olhar a lista). Na dúvida
+ * (caminho estranho ou que não é texto), conta como protegido. Devolve cada um como veio, na ordem; um nome cru só vai
+ * para texto público por nomeSeguro.
+ */
+export function arquivosProibidos(arquivos, extras) {
+  exigirExtras(extras, 'arquivosProibidos');
+  const lista = arquivos ?? [];
+  if (!Array.isArray(lista)) throw new Error('arquivosProibidos: arquivos precisa ser uma lista de caminhos');
+  return lista.filter((caminho) => ehProtegido(caminho, extras));
+}
+
+/**
+ * Formatos de segredo que nunca podem sair num comentário, PR ou aviso. Nos tokens curtos, nada de letra ou número
+ * grudado antes ("_" pode). As chaves sk-ant- e sk-proj- valem de dois jeitos, e qualquer um basta:
+ * - com fronteira antes e pouco depois do prefixo (10 e 20 caracteres): um pedaço da chave, partida por uma quebra de
+ *   linha ou por um "\_" do Markdown, ainda conta;
+ * - grudadas em qualquer coisa, com 40 ou mais caracteres e uma maiúscula entre os 200 primeiros, como toda chave de
+ *   verdade: "task-proj-relatorio-..." ou "kiosk-ant-design-..." (palavra que termina em "sk", nome em minúsculas)
+ *   não contam.
+ */
+export const PADROES_SEGREDO = Object.freeze([
+  {
+    nome: 'chave da Anthropic',
+    regex: /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{10,}|sk-ant-(?=[A-Za-z0-9_-]{0,199}?[A-Z])[A-Za-z0-9_-]{40,}/,
+  },
+  { nome: 'token do GitHub', regex: /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}/ },
+  { nome: 'token fino do GitHub', regex: /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}/ },
+  // De trás para a frente: começa no "." e só ali confere o cabeçalho, então cada trecho é lido uma vez. A forma
+  // direta, que começa em cada "eyJ", relê o resto do trecho a cada um e fica quadrática ("_eyJ" repetido).
+  { nome: 'JWT', regex: /\.(?<=(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.)eyJ[A-Za-z0-9_-]{10,}/ },
+  // Também grudado no "/bot" da URL da API (api.telegram.org/bot<token>/getMe) e num "_". Nesses dois casos, só com
+  // uma maiúscula no segredo, como o de verdade tem (começa com "AA"): "run_<data>:<nome em minúsculas>" não é token.
+  // "robot" e "chatbot" antes do número também não contam.
+  {
+    nome: 'token de bot do Telegram',
+    regex: /(?<![A-Za-z0-9_])\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])|(?<=_|\/bot)\d{8,10}:(?=[a-z0-9_-]{0,34}[A-Z])[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/,
+  },
+  // O formato da ESTEIRA_APP_PRIVATE_KEY: o cabeçalho basta, o corpo vem nas linhas de baixo. Vale também o da PGP.
+  { nome: 'chave privada (PEM)', regex: /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/ },
+  { nome: 'chave de acesso da AWS', regex: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}/ },
+  { nome: 'chave da OpenRouter', regex: /sk-or-v1-[0-9a-f]{64}/ },
+  {
+    nome: 'chave da OpenAI',
+    regex: /(?<![A-Za-z0-9])sk-proj-[A-Za-z0-9_-]{20,}|sk-proj-(?=[A-Za-z0-9_-]{0,199}?[A-Z])[A-Za-z0-9_-]{40,}/,
+  },
+  // A URL de um webhook é a própria credencial, como a ESTEIRA_WEBHOOK_URL (Slack: equipe/bot/token; Discord: id/token).
+  { nome: 'URL de webhook do Slack', regex: /\bhooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/ },
+  { nome: 'URL de webhook do Discord', regex: /\bdiscord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[A-Za-z0-9_-]+/ },
+]);
+
+/** Os escapes do JSON ("\n", "\t", "\uXXXX"...) viram o caractere; "\\" conta como um par só. */
+function decodificarEscapesJson(texto) {
+  const letras = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+  return texto.replace(/\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g,
+    (_, hex, letra) => (hex ? String.fromCharCode(parseInt(hex, 16)) : (letras[letra] ?? letra)));
+}
+
+/** Os %XX de uma URL viram o caractere, byte a byte (os formatos de segredo são ASCII). */
+function decodificarPorcento(texto) {
+  return texto.replace(/%([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+/**
+ * O texto como o GitHub o mostra a quem lê: sem comentários HTML fechados (o livre() também os tira, e os pedaços em
+ * volta se juntam), sem <wbr>, sem os invisíveis (ignoráveis) e sem a barra dos escapes do Markdown ("\_" vira "_").
+ * Só o <wbr> sem atributos: um "<wbr" que é só texto ("`<wbr`") não pode levar o que vem até um ">" adiante.
+ */
+function comoAparece(texto) {
+  return tirarComentariosFechados(texto)
+    .replace(/<wbr\s*\/?>/gi, '')
+    .replace(IGNORAVEIS, '')
+    .replace(/\\([!-/:-@[-`{-~])/g, '$1');
+}
+
+/** Quantas vezes, no máximo, cada decodificação se repete: JSON dentro de JSON, URL dentro de URL. */
+const PASSADAS_DE_DECODIFICACAO = 3;
+
+/**
+ * As formas que o acharSegredos confere: o texto como veio e decodificado (escapes do JSON e %XX de URL, um sobre o
+ * outro, até PASSADAS_DE_DECODIFICACAO vezes), e cada uma delas também como aparece (comoAparece).
+ */
+function formasDoTexto(cru) {
+  const formas = new Set([cru]);
+  let novas = [cru];
+  for (let passada = 0; passada < PASSADAS_DE_DECODIFICACAO && novas.length; passada++) {
+    novas = [...new Set(novas.flatMap((forma) => [decodificarEscapesJson(forma), decodificarPorcento(forma)]))]
+      .filter((forma) => !formas.has(forma));
+    for (const forma of novas) formas.add(forma);
+  }
+  for (const forma of [...formas]) formas.add(comoAparece(forma));
+  return [...formas];
+}
+
+/**
+ * Nomes dos formatos de segredo achados no texto (lista vazia = nada achado). Nunca devolve o segredo. Confere todas
+ * as formas de formasDoTexto: o SAIDA do Claude chega como JSON cru, em que a quebra de linha é "\n" e o "n" grudaria
+ * na chave do começo da linha (numa URL, o "%3D" faz o mesmo); e o que o GitHub mostra junta o que um comentário HTML,
+ * um invisível ou um "\_" separava.
+ */
+export function acharSegredos(texto) {
+  const formas = formasDoTexto(String(texto ?? ''));
+  return PADROES_SEGREDO.filter((p) => formas.some((forma) => p.regex.test(forma))).map((p) => p.nome);
+}
+
+/**
+ * O que falta no ruleset da base (branches.base do config) para a esteira acordar o Claude numa obra (lista vazia =
+ * pode). regras = resposta de GET /repos/{o}/{r}/rules/branches/{base} (lista de { type, parameters }); checks =
+ * ci.checks do config, os checks que o ruleset precisa exigir (obrigatório: nenhum nome de check fica no código).
+ * Confere os PARÂMETROS que de fato impedem merge sem o dono, não só o tipo das regras. No B+, a App de envio só tem
+ * Contents e o autor dos PRs da esteira é o github-actions[bot], nunca o dono: sem pelo menos 1 aprovação, sem a
+ * revisão de Code Owners ou sem descartar a aprovação velha, um PR da esteira entraria na base sem o dono revisar o
+ * que foi mesclado.
+ */
+export const REGRAS_EXIGIDAS_BASE = Object.freeze(['pull_request', 'non_fast_forward']);
+
+export function regrasFaltandoNaBase(regras, checks) {
+  if (!Array.isArray(checks) || !checks.length || !checks.every((nome) => typeof nome === 'string' && nome)) {
+    throw new Error('regrasFaltandoNaBase: checks precisa ser a lista ci.checks do config (pelo menos um nome)');
+  }
   const lista = Array.isArray(regras) ? regras.filter((r) => r && typeof r === 'object') : [];
-  const falta = REGRAS_EXIGIDAS_MAIN.filter((t) => !lista.some((r) => r.type === t));
+  const falta = REGRAS_EXIGIDAS_BASE.filter((t) => !lista.some((r) => r.type === t));
   const prs = lista.filter((r) => r.type === 'pull_request').map((r) => r.parameters ?? {});
   if (prs.length) {
     if (!prs.some((p) => Number(p.required_approving_review_count) >= 1)) falta.push('pelo menos 1 aprovação no PR');
     if (!prs.some((p) => p.require_code_owner_review === true)) falta.push('revisão de Code Owners');
     if (!prs.some((p) => p.dismiss_stale_reviews_on_push === true)) falta.push('descartar aprovação velha a cada push');
   }
-  const checks = new Set(lista
+  const exigidos = new Set(lista
     .filter((r) => r.type === 'required_status_checks')
     .flatMap((r) => (Array.isArray(r.parameters?.required_status_checks) ? r.parameters.required_status_checks : []))
     .map((c) => c?.context));
-  for (const nome of CHECKS_EXIGIDOS_MAIN) if (!checks.has(nome)) falta.push(`check obrigatório ${nome}`);
+  for (const nome of new Set(checks)) if (!exigidos.has(nome)) falta.push(`check obrigatório ${nome}`);
   return falta;
 }

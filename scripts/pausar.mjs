@@ -11,6 +11,7 @@ import {
   inteiroPositivo,
   linhaAviso,
   linhaDoPR,
+  repo,
   rodarCli,
   trocarEstado,
   urlRun,
@@ -29,7 +30,7 @@ async function main() {
   let linha;
   if (ETAPAS_ISSUE.includes(etapa)) {
     const issue = await gh('GET', `${caminhoRepo()}/issues/${numero}`);
-    linha = linhaAviso(numero, issue.title);
+    linha = linhaAviso(repo(), numero, issue.title);
     const { comentario, aviso } = montarPausa({ etapa, motivo, runUrl, linha });
     await trocarEstado(numero, 'esteira:pausada', { labelsAtuais: issue.labels });
     await gh('POST', `${caminhoRepo()}/issues/${numero}/comments`, { body: comentario });

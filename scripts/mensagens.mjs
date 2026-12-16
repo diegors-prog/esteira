@@ -1,9 +1,11 @@
-// Montagem de comentários (GitHub, markdown) e avisos (Telegram, texto puro) — contrato §4, §10 e §11.
-// Tudo puro: recebe dados, devolve texto.
+// Montagem de comentários (GitHub, markdown) e avisos (texto puro, pelo canal do config) — contrato §4, §10 e §11.
+// Tudo puro: recebe dados, devolve texto. Todo aviso de issue começa pela 1ª linha com o repositório (linhaAviso), e
+// os dados trazem o repositorio (o GITHUB_REPOSITORY): sem ele, o aviso lança em vez de sair sem o repositório.
 
 import {
   PROPOSTA_FIM,
   PROPOSTA_INICIO,
+  REFERENCIA_DE_ISSUE,
   linhaAviso,
   limparTextoLivre,
   marcadorBot,
@@ -12,9 +14,10 @@ import {
   umaLinha,
 } from './lib.mjs';
 
+/** O único limite do aviso (o canal corta de novo se precisar, com a mesma regra). */
 export const MAX_AVISO = 3500;
 
-/** Junta as linhas do aviso (sem vazias nas pontas) e corta em 3500 caracteres. */
+/** Junta as linhas do aviso (sem vazias nas pontas) e corta em MAX_AVISO caracteres, uma vez só. */
 export function finalizarAviso(linhas) {
   const texto = linhas
     .filter((l) => l !== null && l !== undefined)
@@ -28,6 +31,14 @@ function livre(texto) {
   return neutralizarFechamentos(limparTextoLivre(texto));
 }
 
+/**
+ * Texto livre do Claude num aviso (texto puro): sem comentários HTML, aparado; vazio vira null, para não deixar linha
+ * em branco. Um ponto só de passagem: a próxima limpeza dos avisos entra aqui, numa linha.
+ */
+function textoDoAviso(texto) {
+  return limparTextoLivre(texto) || null;
+}
+
 function semCrase(texto) {
   return String(texto ?? '').replace(/`/g, "'");
 }
@@ -36,8 +47,12 @@ function plural(n, singular, pluralTexto) {
   return n === 1 ? singular : pluralTexto;
 }
 
-function resumoEspecialistas(pareceres) {
-  const lista = (pareceres ?? []).map((p) => `${umaLinha(p.especialista)} ${p.veredito}`);
+/**
+ * "Especialistas: ux ok, ...", ou null. O nome do especialista é texto livre do Claude (o schema não o fecha): limpar
+ * é a limpeza do destino, textoDoAviso no aviso e livre no comentário.
+ */
+function resumoEspecialistas(pareceres, limpar) {
+  const lista = (pareceres ?? []).map((p) => `${umaLinha(limpar(p.especialista))} ${p.veredito}`);
   return lista.length ? `Especialistas: ${lista.join(', ')}` : null;
 }
 
@@ -63,12 +78,14 @@ export function comentarioPerguntas(saida, { rodada, max }) {
   return linhas.join('\n');
 }
 
-export function avisoPerguntas(saida, { numero, titulo, urlIssue }) {
+/** A mensagem_aviso ("entendi assim: …") logo depois da 1ª linha: dá para corrigir um mal-entendido pelo celular. */
+export function avisoPerguntas(saida, { repositorio, numero, titulo, urlIssue }) {
   const perguntas = saida.perguntas ?? [];
   return finalizarAviso([
-    linhaAviso(numero, titulo),
+    linhaAviso(repositorio, numero, titulo),
+    textoDoAviso(saida.mensagem_aviso),
     `O PO tem ${perguntas.length} ${plural(perguntas.length, 'pergunta', 'perguntas')}:`,
-    ...perguntas.map((p, i) => `${i + 1}) ${umaLinha(limparTextoLivre(p.pergunta))} — sugestão: ${umaLinha(limparTextoLivre(p.sugestao))}`),
+    ...perguntas.map((p, i) => `${i + 1}) ${umaLinha(textoDoAviso(p.pergunta))} — sugestão: ${umaLinha(textoDoAviso(p.sugestao))}`),
     'Responda aqui: "sim" aceita todas as sugestões, ou "2: <sua resposta>".',
     urlIssue,
   ]);
@@ -84,11 +101,11 @@ export function comentarioProposta(saida, extras = {}) {
     '',
     'A proposta completa está no corpo desta issue.',
   ];
-  const especialistas = resumoEspecialistas(saida.pareceres);
+  const especialistas = resumoEspecialistas(saida.pareceres, livre);
   if (especialistas) {
     linhas.push('', `**${especialistas}**`, '', '<details><summary>Pareceres</summary>', '');
     for (const p of saida.pareceres) {
-      linhas.push(`- **${umaLinha(p.especialista)}** (${p.veredito}): ${umaLinha(livre(p.resumo))}`);
+      linhas.push(`- **${umaLinha(livre(p.especialista))}** (${p.veredito}): ${umaLinha(livre(p.resumo))}`);
     }
     linhas.push('', '</details>');
   }
@@ -96,12 +113,12 @@ export function comentarioProposta(saida, extras = {}) {
   return linhas.join('\n');
 }
 
-export function avisoProposta(saida, { numero, titulo, urlIssue }) {
+export function avisoProposta(saida, { repositorio, numero, titulo, urlIssue }) {
   return finalizarAviso([
-    linhaAviso(numero, titulo),
+    linhaAviso(repositorio, numero, titulo),
     `Proposta pronta (tamanho ${saida.tamanho}, ${saida.tipo}).`,
-    limparTextoLivre(saida.mensagem_telegram),
-    resumoEspecialistas(saida.pareceres),
+    textoDoAviso(saida.mensagem_aviso),
+    resumoEspecialistas(saida.pareceres, textoDoAviso),
     'Responda "aprovado" para implementar, ou diga o que mudar.',
     urlIssue,
   ]);
@@ -120,11 +137,17 @@ export function comentarioGrande(partes, extras = {}) {
   ].join('\n');
 }
 
-export function avisoGrande(partes, { numero, titulo, urlIssue }) {
+/**
+ * saida (opcional) é a da triagem: a mensagem_aviso (o que muda e o principal risco ou premissa) vai logo depois de
+ * "É grande para um PR só.", antes das partes. A obra (preparar-obra) chama sem ela, só com as partes do corpo.
+ */
+export function avisoGrande(partes, { repositorio, numero, titulo, urlIssue }, saida = null) {
   return finalizarAviso([
-    linhaAviso(numero, titulo),
-    `É grande para um PR só. Dividi em ${partes.length} ${plural(partes.length, 'parte', 'partes')}:`,
-    ...partes.map((p, i) => `${i + 1}) ${umaLinha(limparTextoLivre(p))}`),
+    linhaAviso(repositorio, numero, titulo),
+    'É grande para um PR só.',
+    textoDoAviso(saida?.mensagem_aviso),
+    `Dividi em ${partes.length} ${plural(partes.length, 'parte', 'partes')}:`,
+    ...partes.map((p, i) => `${i + 1}) ${umaLinha(textoDoAviso(p))}`),
     'Mande cada parte como uma ideia nova.',
     urlIssue,
   ]);
@@ -139,10 +162,12 @@ export function comentarioRecusa(saida) {
   ].join('\n');
 }
 
-export function avisoRecusa(saida, { numero, titulo, urlIssue }) {
+/** O aviso leva a mensagem_aviso (o motivo, em outras palavras); o comentário na issue continua com o motivo_recusa. */
+export function avisoRecusa(saida, { repositorio, numero, titulo, urlIssue }) {
   return finalizarAviso([
-    linhaAviso(numero, titulo),
-    `O PO não vai seguir com esta: ${umaLinha(limparTextoLivre(saida.motivo_recusa))}`,
+    linhaAviso(repositorio, numero, titulo),
+    'O PO não vai seguir com esta.',
+    textoDoAviso(saida.mensagem_aviso),
     urlIssue,
   ]);
 }
@@ -172,7 +197,7 @@ export function montarBlocoProposta(saida) {
     '',
     '### Arquitetura e padrões',
     ...(p.arquitetura_padroes?.length
-      ? p.arquitetura_padroes.map((a) => `- **${umaLinha(livre(a.padrao))}** em \`${semCrase(umaLinha(a.onde))}\` — ${umaLinha(livre(a.porque))}`)
+      ? p.arquitetura_padroes.map((a) => `- **${umaLinha(livre(a.padrao))}** em \`${semCrase(umaLinha(livre(a.onde)))}\` — ${umaLinha(livre(a.porque))}`)
       : ['- nenhum padrão novo']),
     '',
     '### Fora do escopo',
@@ -222,10 +247,10 @@ export function comentarioBloqueada(abertas) {
   ].join('\n');
 }
 
-export function avisoBloqueada(abertas, { numero, titulo, urlIssue }) {
+export function avisoBloqueada(abertas, { repositorio, numero, titulo, urlIssue }) {
   const refs = abertas.map((n) => `#${n}`).join(', ');
   return finalizarAviso([
-    linhaAviso(numero, titulo),
+    linhaAviso(repositorio, numero, titulo),
     `Aprovada, mas depende de ${refs} (${plural(abertas.length, 'aberta', 'abertas')}). Começo assim que ${plural(abertas.length, 'ela fechar', 'elas fecharem')}.`,
     urlIssue,
   ]);
@@ -240,9 +265,9 @@ export function comentarioComecei(branch, runUrl) {
   ].join('\n');
 }
 
-export function avisoComecei(branch, { numero, titulo }) {
+export function avisoComecei(branch, { repositorio, numero, titulo }) {
   return finalizarAviso([
-    linhaAviso(numero, titulo),
+    linhaAviso(repositorio, numero, titulo),
     `Comecei a implementar (branch ${branch}). Te aviso quando o PR abrir.`,
   ]);
 }
@@ -251,27 +276,38 @@ export function comentarioAlerta(texto) {
   return [marcadorBot('alerta'), texto].join('\n');
 }
 
-export function avisoSimples(texto, { numero, titulo, urlIssue }) {
-  return finalizarAviso([linhaAviso(numero, titulo), texto, urlIssue]);
+export function avisoSimples(texto, { repositorio, numero, titulo, urlIssue }) {
+  return finalizarAviso([linhaAviso(repositorio, numero, titulo), texto, urlIssue]);
 }
 
-/** Título do PR em Conventional Commits, terminando com (#n), até 72 caracteres. */
+/** O prefixo Conventional Commits do título, em qualquer caixa (tipo, escopo e "!"): "feat: ", "Fix(api)!: "... */
+const PREFIXO_CONVENTIONAL = /^(feat|fix|refactor|perf|docs|test|chore|style|build|ci)(\([^)]+\))?(!?): (?=\S)/i;
+
+/**
+ * Título do PR em Conventional Commits, terminando com (#n), até 72 caracteres. O título vira o do commit no merge
+ * squash, e "fixes #99" ali fecharia a #99. O prefixo sai com o tipo em minúsculas e o escopo neutralizado
+ * ("fix(closes #99): " fecharia); o resto passa pelo neutralizarFechamentos. Como o próprio "fix: " é palavra de
+ * fechamento, uma referência logo depois dele ganha a seta: "fix: → #99 quebrou", que continua Conventional.
+ */
 export function montarTituloPR(titulo, tipo, numero) {
-  const conventional = /^(feat|fix|refactor|perf|docs|test|chore|style|build|ci)(\([^)]+\))?!?: \S/;
-  let t = umaLinha(limparTextoLivre(titulo)).replace(/\s*\(#\d+\)\s*$/, '');
-  if (!t) t = 'implementa a issue';
-  if (!conventional.test(t)) t = `${tipo === 'fix' ? 'fix' : 'feat'}: ${t}`;
+  const t = umaLinha(limparTextoLivre(titulo)).replace(/\s*\(#\d+\)\s*$/, '');
+  const achado = PREFIXO_CONVENTIONAL.exec(t);
+  const prefixo = achado
+    ? `${achado[1].toLowerCase()}${neutralizarFechamentos(achado[2] ?? '')}${achado[3]}: `
+    : `${tipo === 'fix' ? 'fix' : 'feat'}: `;
+  let resto = neutralizarFechamentos(achado ? t.slice(achado[0].length) : t) || 'implementa a issue';
+  if (prefixo === 'fix: ' && REFERENCIA_DE_ISSUE.test(resto)) resto = `→ ${resto}`;
   const sufixo = ` (#${numero})`;
-  return `${truncar(t, 72 - sufixo.length)}${sufixo}`;
+  return `${truncar(`${prefixo}${resto}`, 72 - sufixo.length)}${sufixo}`;
 }
 
 /** Corpo do PR (contrato §10). */
 export function montarCorpoPR(saida, numero) {
   const padroes = saida.arquitetura_padroes?.length
-    ? saida.arquitetura_padroes.map((a) => `- **${umaLinha(livre(a.padrao))}** em \`${semCrase(umaLinha(a.onde))}\` — ${umaLinha(livre(a.porque))}`)
+    ? saida.arquitetura_padroes.map((a) => `- **${umaLinha(livre(a.padrao))}** em \`${semCrase(umaLinha(livre(a.onde)))}\` — ${umaLinha(livre(a.porque))}`)
     : ['- nenhum padrão novo'];
   const arquivos = saida.arquivos?.length
-    ? saida.arquivos.map((a) => `- \`${semCrase(umaLinha(a.caminho))}\` — ${umaLinha(livre(a.mudanca))}`)
+    ? saida.arquivos.map((a) => `- \`${semCrase(umaLinha(livre(a.caminho)))}\` — ${umaLinha(livre(a.mudanca))}`)
     : ['- (nenhum listado)'];
   const pendencias = livre(saida.pendencias);
   return [
@@ -289,7 +325,7 @@ export function montarCorpoPR(saida, numero) {
     ...arquivos,
     '',
     '## Testes',
-    `\`${semCrase(umaLinha(saida.testes.comando))}\` → ${saida.testes.passou ? 'passou ✅' : 'falhou ❌'}`,
+    `\`${semCrase(umaLinha(livre(saida.testes.comando)))}\` → ${saida.testes.passou ? 'passou ✅' : 'falhou ❌'}`,
     livre(saida.testes.detalhes),
     '',
     '## Como testar',
@@ -317,14 +353,20 @@ export function comentarioPR(urlPR, parcial) {
   ].join('\n');
 }
 
-export function avisoPR(saida, { numero, titulo, urlPR }) {
+/** Frase do aviso do PR quando a CI do push falhou antes de o PR existir (o corrigir-ci não achou PR e não rodou). */
+export const FRASE_CI_DO_PUSH_FALHOU = 'A CI do push já tinha falhado antes de o PR abrir; a correção automática não rodou. '
+  + 'Comente @claude no PR ou corrija à mão.';
+
+/** ciDoPushFalhou entra no mesmo aviso, antes do corte: o texto é cortado uma vez só, em MAX_AVISO. */
+export function avisoPR(saida, { repositorio, numero, titulo, urlPR, ciDoPushFalhou = false }) {
   return finalizarAviso([
-    linhaAviso(numero, titulo),
+    linhaAviso(repositorio, numero, titulo),
     `PR aberto: ${urlPR}`,
-    limparTextoLivre(saida.mensagem_telegram),
+    textoDoAviso(saida.mensagem_aviso),
     saida.status === 'parcial' ? 'Ficou parcial (PR em rascunho): veja as pendências no PR.' : null,
     saida.testes.passou ? 'Testes: passaram ✅' : 'Testes: falharam ❌ (veja o PR)',
     'Revisão e merge são seus.',
+    ciDoPushFalhou ? FRASE_CI_DO_PUSH_FALHOU : null,
   ]);
 }
 
