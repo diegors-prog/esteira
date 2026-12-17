@@ -2,7 +2,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ENVIOS, ERROS_DA_API } from '../enviar-obra.mjs';
-import { avaliar, horaDe, resumoDaExecucao } from '../resultado.mjs';
+import { FLUXOS_COM_SAIDA, avaliar, horaDe, resumoDaExecucao } from '../resultado.mjs';
+import { SCHEMAS } from '../montar-args.mjs';
 
 const CERTO = Object.freeze({
   fluxo: 'triagem', job: 'success', conclusao: 'success', preparo: '', envio: '', erroApi: '', subtipo: 'success',
@@ -127,5 +128,18 @@ describe('resultado · códigos que são nomes de propriedade', () => {
     }
     assert.equal(motivo({ conclusao: 'failure', job: 'failure', erroApi: 'constructor' }).motivo, ERROS_DA_API.unknown);
     assert.equal(motivo({ envio: 'constructor' }, OBRA).motivo, ENVIOS.falhou);
+  });
+});
+
+describe('resultado · o envio do gancho e a saída estruturada', () => {
+  it('os fluxos com saída estruturada são os que têm schema no montar-args (o ajustar também)', () => {
+    assert.deepEqual([...FLUXOS_COM_SAIDA].sort(), Object.keys(SCHEMAS).sort());
+  });
+
+  it('as recusas da varredura chegam ao motivo da pausa com a frase do ENVIOS', () => {
+    for (const c of ['recusado_sha', 'recusado_merge', 'recusado_grande', 'recusado_segredo']) {
+      assert.equal(motivo({ envio: c }, OBRA).motivo, ENVIOS[c], c);
+    }
+    assert.match(motivo({ envio: 'recusado_sha' }, OBRA).motivo, /o commit que o portão conferiu/);
   });
 });

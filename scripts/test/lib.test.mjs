@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ESTADOS,
   LABELS,
@@ -56,6 +58,7 @@ import {
   ultimoHashProposta,
 } from '../lib.mjs';
 import * as lib from '../lib.mjs';
+import * as segredos from '../segredos.mjs';
 import { REGEX_BASE as REGEX_BASE_DO_CONFIG } from '../config.mjs';
 import { BOT_ACTIONS, CONFIG, CONFIG_SO_RESPONDE, ESTRANHO, REPOSITORIO, TITULAR, comentario } from './fixtures.mjs';
 
@@ -441,6 +444,12 @@ describe('hash da proposta', () => {
 });
 
 describe('acharSegredos', () => {
+  it('mora no segredos.mjs (sem import, vai junto com o gancho); o lib reexporta a mesma função e a mesma lista', () => {
+    assert.equal(acharSegredos, segredos.acharSegredos);
+    assert.equal(lib.acharSegredos, segredos.acharSegredos);
+    assert.equal(lib.PADROES_SEGREDO, segredos.PADROES_SEGREDO);
+  });
+
   // Montados em tempo de execução: o arquivo de teste não carrega nada com cara de token de verdade.
   const repetir = (c, n) => c.repeat(n);
   const cinco = repetir('-', 5);
@@ -1288,5 +1297,23 @@ describe('gh: texto cru e só o fim de um corpo grande (o log de um job)', () =>
   it('gh com texto e erro HTTP: lança como sempre, com o status', async () => {
     const fetch = async () => new Response('sumiu', { status: 410 });
     await assert.rejects(lib.gh('GET', '/x', undefined, { fetch, token: 't', texto: true, fimBytes: 3 }), (erro) => erro.status === 410);
+  });
+});
+
+describe('ehExecucaoDireta', () => {
+  it('o script roda também chamado por um atalho (link simbólico) no caminho', () => {
+    const pasta = mkdtempSync(join(tmpdir(), 'esteira-atalho-lib-'));
+    try {
+      const atalho = join(pasta, 'scripts');
+      symlinkSync(fileURLToPath(new URL('..', import.meta.url)), atalho);
+      // Sem argumentos, o caminhos.mjs recusa e sai com 1: sinal de que o main rodou.
+      for (const script of [fileURLToPath(new URL('../caminhos.mjs', import.meta.url)), join(atalho, 'caminhos.mjs')]) {
+        const r = spawnSync(process.execPath, [script], { encoding: 'utf8' });
+        assert.equal(r.status, 1, script);
+        assert.match(r.stderr, /uso: node caminhos\.mjs/, script);
+      }
+    } finally {
+      rmSync(pasta, { recursive: true, force: true });
+    }
   });
 });
