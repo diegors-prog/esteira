@@ -204,6 +204,26 @@ describe('workflows do núcleo', () => {
         assert.match(corpo, /^\s+if: steps\.isolamento\.outputs\.pronto == 'true'$/m);
       });
 
+      it('nenhum checkout com submodules, lfs, sparse-checkout ou filter (o alvo confere o disco contra a árvore)', () => {
+        for (const [nome, linhas] of lista) {
+          for (const passo of passos(linhas).filter((p) => /^actions\/checkout@/.test(valorNoPasso(p, 'uses') ?? ''))) {
+            const proibidas = [...entradasDoPasso(passo).keys()].filter((k) => /^(submodules|lfs|sparse-checkout.*|filter)$/.test(k));
+            assert.deepEqual(proibidas, [], nome);
+          }
+        }
+      });
+
+      it('o checkout do decidir e o do job claude têm as mesmas opções, fora o ref (o alvo confere o disco do decidir)', () => {
+        const opcoes = (job) => {
+          const checkout = passos(lista.get(job)).find((p) => /^actions\/checkout@/.test(valorNoPasso(p, 'uses') ?? ''));
+          assert.ok(checkout, `${job} sem checkout`);
+          const entradas = Object.fromEntries(entradasDoPasso(checkout));
+          delete entradas.ref;
+          return { uses: valorNoPasso(checkout, 'uses'), ...entradas };
+        };
+        if (lista.has('decidir') && lista.has('claude')) assert.deepEqual(opcoes('claude'), opcoes('decidir'));
+      });
+
       it('o job claude: checkout pelo SHA do decidir, preparo, isolamento, Claude e o passo final, nesta ordem', () => {
         const claude = lista.get('claude');
         assert.deepEqual(idsDosPassos(claude).filter(Boolean), ['nucleo', 'preparar', 'isolamento', 'claude', 'fim']);
@@ -308,6 +328,11 @@ describe('esteira-triagem.yml', () => {
     assert.deepEqual(permissoesDoJob(lista.get('decidir')), { contents: 'read', issues: 'read' });
     assert.deepEqual(permissoesDoJob(lista.get('claude')), { contents: 'read', issues: 'read' });
     assert.deepEqual(permissoesDoJob(lista.get('concluir')), { contents: 'read', issues: 'write' });
+  });
+
+  it('a chave da App de envio só aparece na declaração dos segredos: a triagem nunca a usa', () => {
+    const texto = ler('.github/workflows/esteira-triagem.yml');
+    assert.deepEqual(texto.split('\n').filter((l) => l.includes('ESTEIRA_APP_PRIVATE_KEY')), ['      ESTEIRA_APP_PRIVATE_KEY:']);
   });
 
   it('o decidir baixa a branch padrão e chama o portão da triagem com contrato e credencial', () => {

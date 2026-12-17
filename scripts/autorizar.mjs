@@ -10,10 +10,13 @@
 // O decidir é um dos leitores do .esteira/config.json (lido da branch padrão, antes do evento e da API). Config
 // inválida: a lista de erros vai para o resumo da execução, os primeiros viram anotação ::error:: e o passo falha sem
 // gravar nenhuma saída, então o Claude não acorda e nenhum aviso sai.
+// Antes de dizer "rodar", tudo o que impede rodar sai de uma vez (errosAntesDeRodar): contrato do chamador, credencial
+// e, na triagem e no implementar, o repositório alvo (alvo.mjs: nada que o Claude Code usaria antes de qualquer
+// permissão). Com problema no alvo, a lista inteira vai para o resumo do run.
 // Obras (implementar, ajustar, corrigir-ci): antes de dizer "rodar", confere que a base do config tem ruleset com PR
 // obrigatório, os checks de ci.checks e sem force push. Sem isso o CLI FALHA (fail-closed, erro visível no Actions).
 
-import { execFileSync } from 'node:child_process';
+import { conferirAlvo, motivoDoAlvo, resumoDoAlvo } from './alvo.mjs';
 import { ErroDeConfig, lerConfigDoArquivo, resumoDosErros, validarConfig } from './config.mjs';
 import {
   FREIO,
@@ -48,6 +51,7 @@ import {
   regrasFaltandoNaBase,
   repo,
   rodarCli,
+  truncar,
   ultimaPausa,
   unicoPrDaEsteira,
 } from './lib.mjs';
@@ -60,6 +64,12 @@ export const MAX_CORRECOES_CI = 3;
 export const TRAILER_CI = /^Esteira-Correcao:\s*ci\s*$/im;
 /** Modos que acordam um Claude com escrita no repositório. */
 export const MODOS_OBRA = Object.freeze(['implementar', 'ajustar', 'corrigir-ci']);
+/**
+ * Modos em que o job claude baixa o commit que o decidir tem no disco (o topo da branch padrão): só neles o alvo é
+ * conferido aqui e a saída sha existe. No ajustar e no corrigir-ci o Claude trabalha na ponta do PR, que os passos 8 e
+ * 9 conferem.
+ */
+export const MODOS_COM_ALVO = Object.freeze(['triagem', 'implementar']);
 
 const ESTADOS_DE_OBRA = ['esteira:implementando', 'esteira:pr-aberto', 'esteira:bloqueada'];
 
@@ -442,6 +452,32 @@ export function errosDeCredencial({ modo, claude, app }) {
   return erros.filter(Boolean);
 }
 
+/**
+ * Tudo o que impede rodar, de uma vez, para a pessoa consertar numa ida só: contrato do chamador, credencial e, nos
+ * MODOS_COM_ALVO, o repositório alvo em `cwd`. O alvo lê o HEAD uma vez só, e esse mesmo commit vira a saída sha.
+ * env: CHAMADOR, WORKFLOW_REF, CREDENCIAL e CHAVE_APP. `conferir` existe para o teste.
+ * Devolve { erros, sha ('' fora dos MODOS_COM_ALVO), problemas (do alvo) }.
+ */
+export function errosAntesDeRodar({ modo, env, config, repositorio, padrao, cwd, conferir = conferirAlvo }) {
+  const erros = errosDoContrato({
+    modo, chamador: env.CHAMADOR, workflowRef: env.WORKFLOW_REF, repositorio, base: config.branches.base, padrao,
+  });
+  erros.push(...errosDeCredencial({ modo, claude: env.CREDENCIAL, app: env.CHAVE_APP }));
+  if (!MODOS_COM_ALVO.includes(modo)) return { erros, sha: '', problemas: [] };
+  let conferido;
+  try {
+    conferido = conferir({ cwd });
+  } catch (erro) {
+    // Falha fechada, junto com os outros erros.
+    erros.push(`não consegui conferir o repositório (${truncar(String(erro?.message ?? erro), 200)})`);
+    return { erros, sha: '', problemas: [] };
+  }
+  const { head, problemas } = conferido;
+  const motivo = motivoDoAlvo(problemas);
+  if (motivo) erros.push(motivo);
+  return { erros, sha: head, problemas };
+}
+
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
@@ -575,17 +611,19 @@ async function main() {
     }
   }
 
+  let sha = '';
   if (resultado.rodar) {
-    const erros = errosDoContrato({
+    const antes = errosAntesDeRodar({
       modo,
-      chamador: process.env.CHAMADOR,
-      workflowRef: process.env.WORKFLOW_REF,
+      env: process.env,
+      config,
       repositorio: repo(),
-      base: config.branches.base,
       padrao: evento.payload.repository?.default_branch,
+      cwd: process.cwd(),
     });
-    erros.push(...errosDeCredencial({ modo, claude: process.env.CREDENCIAL, app: process.env.CHAVE_APP }));
-    if (erros.length) throw new Error(erros.join(' · '));
+    if (antes.problemas.length) anexarResumo(resumoDoAlvo(antes.problemas));
+    if (antes.erros.length) throw new Error(antes.erros.join(' · '));
+    sha = antes.sha;
   }
   if (resultado.rodar && MODOS_OBRA.includes(modo)) await exigirBaseProtegida(config.branches.base, config.ci.checks);
 
@@ -601,7 +639,7 @@ async function main() {
   escreverSaida('pessoas_responder', pessoasCom(config, 'responder').join(','));
   for (const [nome, valor] of Object.entries(saidas)) escreverSaida(nome, valor);
   // O job claude baixa exatamente o commit que este portão conferiu (o topo da base, aqui), nunca um nome de branch.
-  escreverSaida('sha', resultado.rodar && (modo === 'triagem' || modo === 'implementar') ? execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() : '');
+  escreverSaida('sha', sha);
   // base, max_rodadas, config, node, modelo e canal: todos do config (nada fixo no código).
   for (const [nome, valor] of Object.entries(doConfig)) escreverSaida(nome, valor);
 }

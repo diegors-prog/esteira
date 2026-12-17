@@ -3,11 +3,11 @@
 // limpo. Na CI do GitHub o runner define GITHUB_TRIGGERING_ACTOR, GITHUB_RUN_ATTEMPT e companhia; no Mac, não. Sem a
 // limpeza, um teste passaria aqui e quebraria lá (ou o contrário).
 
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG, REPOSITORIO } from './fixtures.mjs';
 
@@ -52,6 +52,33 @@ export function montarAmbiente(pai, extra = {}) {
     else ambiente[nome] = String(valor);
   }
   return ambiente;
+}
+
+/**
+ * Variáveis para o git dos testes não ler a config do Mac nem a do runner (core.precomposeunicode, core.ignorecase,
+ * init.templateDir...): HOME e XDG_CONFIG_HOME numa pasta sem config, e sem a config do sistema.
+ */
+export const gitSemConfig = (casa) => ({ HOME: casa, XDG_CONFIG_HOME: casa, GIT_CONFIG_NOSYSTEM: '1' });
+
+/**
+ * Faz de `pasta` um repositório git com um commit de tudo o que estiver nela, mais `arquivos`:
+ * { caminho: texto | Buffer | { link: destino } }. Devolve o HEAD. `casa` é a pasta sem config do git (gitSemConfig).
+ */
+export function criarRepositorio(pasta, arquivos = {}, casa = pasta) {
+  for (const [caminho, valor] of Object.entries(arquivos)) {
+    const destino = join(pasta, caminho);
+    mkdirSync(dirname(destino), { recursive: true });
+    if (valor && typeof valor === 'object' && !Buffer.isBuffer(valor)) symlinkSync(valor.link, destino);
+    else writeFileSync(destino, valor);
+  }
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=teste', '-c', 'user.email=teste@exemplo.invalid', '-c', 'commit.gpgsign=false',
+    '-c', 'core.hooksPath=/dev/null', '-c', 'core.autocrlf=false', ...args,
+  ], { cwd: pasta, env: montarAmbiente(process.env, gitSemConfig(casa)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-q', '--allow-empty', '-m', 'base');
+  return git('rev-parse', 'HEAD');
 }
 
 /** Saídas gravadas no GITHUB_OUTPUT (nome<<DELIMITADOR, valor, DELIMITADOR). */
@@ -111,15 +138,21 @@ export async function subirGitHubFalso(rotas) {
  * Roda `node autorizar.mjs <modo>` numa pasta temporária.
  *  - config: o texto do .esteira/config.json (padrão: o CONFIG dos fixtures); false = sem o arquivo; null = uma pasta
  *    no lugar dele;
+ *  - git: { arquivos } faz da pasta um repositório git com um commit (o config e os arquivos, como em criarRepositorio),
+ *    como o checkout do decidir; sem git, a pasta não é repositório;
  *  - evento: { nome, payload }, gravado no GITHUB_EVENT_PATH (sem evento, nem a variável existe);
  *  - env: variáveis a mais para o filho (CHAMADOR, WORKFLOW_REF, CREDENCIAL, GITHUB_ACTOR...); undefined apaga;
  *  - rotas: as respostas do GitHub falso;
  *  - pasta: uma pasta já pronta (por exemplo, um repositório git); o helper não a apaga.
- * Devolve { status, stdout, stderr, erros, avisos, total, saidas, output, resumo, chamadas }.
+ * Devolve { status, stdout, stderr, erros, avisos, total, saidas, output, resumo, chamadas, head (com git) }.
  */
-export async function rodarDecidir({ modo = 'triagem', config = JSON.stringify(CONFIG), evento, env = {}, rotas = {}, pasta } = {}) {
+export async function rodarDecidir({ modo = 'triagem', config = JSON.stringify(CONFIG), evento, env = {}, rotas = {}, pasta, git } = {}) {
   const temporaria = mkdtempSync(join(tmpdir(), 'esteira-decidir-'));
-  const cwd = pasta ?? temporaria;
+  // O repositório (cwd) e, ao lado, o que fica fora dele: resumo, saídas, evento e a casa sem config do git.
+  const cwd = pasta ?? join(temporaria, 'repo');
+  const fora = join(temporaria, 'fora');
+  mkdirSync(fora);
+  if (pasta === undefined) mkdirSync(cwd);
   const github = await subirGitHubFalso(rotas);
   try {
     if (pasta === undefined) {
@@ -129,9 +162,11 @@ export async function rodarDecidir({ modo = 'triagem', config = JSON.stringify(C
         writeFileSync(join(cwd, '.esteira', 'config.json'), config);
       }
     }
-    const resumo = join(temporaria, 'resumo.md');
-    const saida = join(temporaria, 'saida.txt');
+    const head = git ? criarRepositorio(cwd, git.arquivos, fora) : undefined;
+    const resumo = join(fora, 'resumo.md');
+    const saida = join(fora, 'saida.txt');
     const base = {
+      ...gitSemConfig(fora),
       GITHUB_STEP_SUMMARY: resumo,
       GITHUB_OUTPUT: saida,
       GITHUB_REPOSITORY: REPOSITORIO,
@@ -139,7 +174,7 @@ export async function rodarDecidir({ modo = 'triagem', config = JSON.stringify(C
       GITHUB_TOKEN: TOKEN_DE_TESTE,
     };
     if (evento) {
-      base.GITHUB_EVENT_PATH = join(temporaria, 'evento.json');
+      base.GITHUB_EVENT_PATH = join(fora, 'evento.json');
       base.GITHUB_EVENT_NAME = evento.nome;
       writeFileSync(base.GITHUB_EVENT_PATH, JSON.stringify(evento.payload));
     }
@@ -168,6 +203,7 @@ export async function rodarDecidir({ modo = 'triagem', config = JSON.stringify(C
       output,
       resumo: conteudoDe(resumo),
       chamadas: github.chamadas,
+      head,
     };
   } finally {
     await github.fechar();

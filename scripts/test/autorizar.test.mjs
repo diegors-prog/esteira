@@ -7,8 +7,10 @@ import {
   FLUXOS,
   MAX_ANOTACOES_CONFIG,
   MODOS,
+  MODOS_COM_ALVO,
   arquivoDoChamador,
   erroDaChaveDaApp,
+  errosAntesDeRodar,
   errosDeCredencial,
   podeAcionar,
   decidir,
@@ -46,6 +48,7 @@ import {
   prCru,
   saidaImplementacao,
 } from './fixtures.mjs';
+import { MOTIVOS, motivoDoAlvo } from '../alvo.mjs';
 import { LIMPAR, montarAmbiente, PREFIXOS_LIMPOS, rodarDecidir, vaiLimpo } from './cli-decidir.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../autorizar.mjs', import.meta.url));
@@ -707,6 +710,71 @@ describe('chave da App de envio e os erros de credencial de cada modo', () => {
   });
 });
 
+describe('errosAntesDeRodar: contrato, credencial e alvo de uma vez', () => {
+  const HEAD = 'c'.repeat(40);
+  const ENV_CERTO = {
+    CHAMADOR: CONTRATO, WORKFLOW_REF: 'dono/repo/.github/workflows/esteira-triagem.yml@refs/heads/trunk', CREDENCIAL: 'ok', CHAVE_APP: 'ok',
+  };
+  const base = { modo: 'triagem', env: ENV_CERTO, config: CONFIG, repositorio: 'dono/repo', padrao: 'trunk', cwd: '/repo' };
+  /** Um conferirAlvo de mentira que conta as chamadas. */
+  const espiao = (resultado) => {
+    const chamadas = [];
+    const conferir = (args) => {
+      chamadas.push(args);
+      if (resultado instanceof Error) throw resultado;
+      return resultado;
+    };
+    return { chamadas, conferir };
+  };
+
+  it('os modos com alvo são os que baixam o topo da base: triagem e implementar', () => {
+    assert.deepEqual(MODOS_COM_ALVO, ['triagem', 'implementar']);
+  });
+
+  it('tudo certo: sem erros, e o sha é o HEAD que o alvo conferiu, lido uma vez só', () => {
+    const { chamadas, conferir } = espiao({ head: HEAD, problemas: [] });
+    assert.deepEqual(errosAntesDeRodar({ ...base, conferir }), { erros: [], sha: HEAD, problemas: [] });
+    assert.deepEqual(chamadas, [{ cwd: '/repo' }]);
+  });
+
+  it('contrato, credencial e alvo errados: os três, nessa ordem, com os problemas do alvo devolvidos', () => {
+    const problemas = [{ caminho: '.mcp.json', motivo: 'm' }];
+    const { conferir } = espiao({ head: HEAD, problemas });
+    const env = { ...ENV_CERTO, CHAMADOR: '0', WORKFLOW_REF: 'dono/repo/.github/workflows/esteira-triagem.yml@refs/heads/x', CREDENCIAL: 'falta' };
+    const r = errosAntesDeRodar({ ...base, conferir, env });
+    const doContrato = errosDoContrato({
+      modo: 'triagem', chamador: '0', workflowRef: env.WORKFLOW_REF, repositorio: 'dono/repo', base: 'trunk', padrao: 'trunk',
+    });
+    assert.equal(doContrato.length, 2);
+    assert.deepEqual(r.erros, [...doContrato, erroDaCredencial('falta'), motivoDoAlvo(problemas)]);
+    assert.deepEqual(r.problemas, problemas);
+    assert.equal(r.sha, HEAD);
+  });
+
+  it('ajustar e corrigir-ci não conferem o alvo aqui (a ponta do PR é dos passos 8 e 9) e não têm sha', () => {
+    for (const modo of ['ajustar', 'corrigir-ci']) {
+      const { chamadas, conferir } = espiao({ head: HEAD, problemas: [{ caminho: 'x', motivo: 'm' }] });
+      const env = { ...ENV_CERTO, WORKFLOW_REF: `dono/repo/.github/workflows/esteira-${modo}.yml@refs/heads/trunk` };
+      assert.deepEqual(errosAntesDeRodar({ ...base, modo, env, conferir }), { erros: [], sha: '', problemas: [] }, modo);
+      assert.deepEqual(chamadas, [], modo);
+    }
+    const { chamadas, conferir } = espiao({ head: HEAD, problemas: [] });
+    const env = { ...ENV_CERTO, WORKFLOW_REF: 'dono/repo/.github/workflows/esteira-implementar.yml@refs/heads/trunk' };
+    assert.equal(errosAntesDeRodar({ ...base, modo: 'implementar', env, conferir }).sha, HEAD);
+    assert.equal(chamadas.length, 1);
+  });
+
+  it('se a conferência do alvo falhar, a frase entra junto com os outros erros, sem sha', () => {
+    const { conferir } = espiao(new Error('não consegui ler o commit baixado (HEAD)'));
+    const r = errosAntesDeRodar({ ...base, conferir, env: { ...ENV_CERTO, CREDENCIAL: 'quebra' } });
+    assert.deepEqual(r, {
+      erros: [erroDaCredencial('quebra'), 'não consegui conferir o repositório (não consegui ler o commit baixado (HEAD))'],
+      sha: '',
+      problemas: [],
+    });
+  });
+});
+
 describe('titular: com a assinatura, só ele aciona', () => {
   const COM_SEGUNDA = { ...CONFIG, pessoas: { ...CONFIG.pessoas, 'pessoa-b': { pode: ['pedir', 'responder', 'aprovar'] } } };
 
@@ -1118,6 +1186,7 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
       evento: triagemManual({ full_name: REPOSITORIO, default_branch: 'trunk' }),
       env: { ...contrato('triagem'), WORKFLOW_REF: `${REPOSITORIO}/.github/workflows/esteira-triagem.yml@refs/heads/teste` },
       rotas: ROTAS_DA_ISSUE,
+      git: {},
     });
     assert.equal(r.status, 1);
     assert.deepEqual(r.erros, [
@@ -1128,9 +1197,59 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
   });
 
   it('contrato, caso D: evento sem a branch padrão fica vermelho (antes rodava sem conferir)', async () => {
-    const r = await rodarDecidir({ evento: triagemManual({ full_name: REPOSITORIO }), env: contrato('triagem'), rotas: ROTAS_DA_ISSUE });
+    const r = await rodarDecidir({ evento: triagemManual({ full_name: REPOSITORIO }), env: contrato('triagem'), rotas: ROTAS_DA_ISSUE, git: {} });
     assert.equal(r.status, 1);
     assert.deepEqual(r.erros, ['::error::o evento não trouxe a branch padrão do repositório']);
+    assert.equal(r.output, '');
+  });
+
+  const triagemCerta = (extra = {}) => ({
+    evento: triagemManual({ full_name: REPOSITORIO, default_branch: CONFIG.branches.base }),
+    env: contrato('triagem'),
+    rotas: ROTAS_DA_ISSUE,
+    ...extra,
+  });
+
+  it('alvo, caso C: tudo certo num repositório limpo dá RODAR, com o sha igual ao HEAD conferido e nada no resumo', async () => {
+    const r = await rodarDecidir(triagemCerta({
+      git: { arquivos: { 'CLAUDE.md': '# Regras\n', '.claude/agents/revisor.md': '---\nname: revisor\ndescription: revisa\n---\ncorpo\n' } },
+    }));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.saidas.rodar, 'true');
+    assert.match(r.head, /^[0-9a-f]{40}$/);
+    assert.equal(r.saidas.sha, r.head);
+    assert.equal(r.resumo, '');
+  });
+
+  it('alvo: um .claude/settings.json versionado fica vermelho, com o nome na anotação e a lista no resumo', async () => {
+    const r = await rodarDecidir(triagemCerta({ git: { arquivos: { '.claude/settings.json': '{"hooks":{}}\n' } } }));
+    assert.equal(r.status, 1);
+    assert.equal(r.erros.length, 1);
+    assert.ok(r.erros[0].startsWith(`::error::o repositório tem o que o Claude Code usaria antes de qualquer permissão: .claude/settings.json (${MOTIVOS.lido})`), r.erros[0]);
+    assert.match(r.resumo, /^### Esteira · o repositório não passou na conferência$/m);
+    assert.ok(r.resumo.includes(`- \`.claude/settings.json\`: ${MOTIVOS.lido}`), r.resumo);
+    assert.equal(r.output, '');
+  });
+
+  it('contrato, credencial e alvo errados juntos saem numa anotação só, separados por " · "', async () => {
+    const r = await rodarDecidir(triagemCerta({
+      env: { ...contrato('triagem'), WORKFLOW_REF: `${REPOSITORIO}/.github/workflows/esteira-triagem.yml@refs/heads/teste`, CREDENCIAL: 'falta' },
+      git: { arquivos: { '.mcp.json': '{}\n' } },
+    }));
+    assert.equal(r.status, 1);
+    assert.equal(r.erros.length, 1);
+    const partes = r.erros[0].replace('::error::', '').split(' · ');
+    assert.equal(partes.length, 3, r.erros[0]);
+    assert.ok(partes[0].startsWith('o chamador rodou de refs/heads/teste; '), partes[0]);
+    assert.ok(partes[1].startsWith('falta o segredo CLAUDE_CODE_OAUTH_TOKEN'), partes[1]);
+    assert.ok(partes[2].startsWith('o repositório tem o que o Claude Code usaria antes de qualquer permissão: .mcp.json'), partes[2]);
+  });
+
+  it('sem repositório no disco: vermelho com a frase, junto com os outros erros (falha fechada)', async () => {
+    const r = await rodarDecidir(triagemCerta({ env: { ...contrato('triagem'), CREDENCIAL: 'falta' } }));
+    assert.equal(r.status, 1);
+    assert.equal(r.erros.length, 1);
+    assert.ok(r.erros[0].includes(' · não consegui conferir o repositório (não consegui ler o commit baixado (HEAD))'), r.erros[0]);
     assert.equal(r.output, '');
   });
 
@@ -1229,7 +1348,7 @@ describe('ambiente dos testes de CLI (cli-decidir.mjs)', () => {
   it('toda variável que os scripts do portão leem está na lista LIMPAR ou num dos prefixos', () => {
     const lidas = new Set();
     // Também os módulos que o preparar-claude importa: eles leem pelo `env` que recebem por parâmetro.
-    for (const arquivo of ['autorizar.mjs', 'preparar-claude.mjs', 'lib.mjs', 'config.mjs', 'contexto.mjs', 'montar-args.mjs']) {
+    for (const arquivo of ['autorizar.mjs', 'alvo.mjs', 'preparar-claude.mjs', 'lib.mjs', 'config.mjs', 'contexto.mjs', 'montar-args.mjs']) {
       const texto = readFileSync(new URL(`../${arquivo}`, import.meta.url), 'utf8');
       for (const m of texto.matchAll(/\benv\??\.([A-Z][A-Z0-9_]*)\b/g)) lidas.add(m[1]);
       for (const m of texto.matchAll(/\benv\[\s*['"`]([A-Z][A-Z0-9_]*)['"`]\s*\]/g)) lidas.add(m[1]);
