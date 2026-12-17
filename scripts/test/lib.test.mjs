@@ -1245,3 +1245,48 @@ describe('rodarCli', () => {
     assert.equal(r.codigo, process.exitCode);
   });
 });
+
+describe('gh: texto cru e só o fim de um corpo grande (o log de um job)', () => {
+  /** Corpo em pedaços, como o fetch entrega. */
+  async function* pedacos(...textos) {
+    for (const t of textos) yield new TextEncoder().encode(t);
+  }
+
+  it('lerFim: os últimos bytes, por mais pedaços que venham', async () => {
+    assert.equal(await lib.lerFim(pedacos('abc', 'def', 'ghi'), 4), 'fghi');
+    assert.equal(await lib.lerFim(pedacos('abc', 'def', 'ghi'), 100), 'abcdefghi');
+    assert.equal(await lib.lerFim(pedacos('abcdefghij'), 3), 'hij');
+    assert.equal(await lib.lerFim(pedacos(), 3), '');
+  });
+
+  it('guardarFim: guarda só o fim, nunca mais que o limite e um pedaço, e o bastante para o limite', () => {
+    const pedacos = [];
+    let guardados = 0;
+    for (let i = 0; i < 100; i += 1) {
+      guardados = lib.guardarFim(pedacos, guardados, Buffer.alloc(10, i), 25);
+      assert.equal(guardados, pedacos.reduce((total, p) => total + p.length, 0), String(i));
+      assert.ok(guardados <= 25 + 10, `${i}: ${guardados}`);
+      assert.ok(guardados >= Math.min(25, (i + 1) * 10), `${i}: ${guardados}`);
+    }
+    assert.deepEqual(pedacos.map((p) => p[0]), [97, 98, 99]);
+    const um = [];
+    assert.equal(lib.guardarFim(um, 0, Buffer.alloc(100), 25), 100, 'um pedaço maior que o limite fica inteiro');
+  });
+
+  it('lerFim: corte no meio de um caractere vira o caractere de substituição, nunca lança', async () => {
+    const e = String.fromCodePoint(0xE9);
+    const texto = await lib.lerFim(pedacos(`x${e}${e}`), 3);
+    assert.equal(texto, `${String.fromCodePoint(0xFFFD)}${e}`);
+  });
+
+  it('gh com texto: devolve o corpo sem ler JSON; com fimBytes, só o fim', async () => {
+    const fetch = async () => new Response(`${'x'.repeat(50)}FIM`);
+    assert.equal(await lib.gh('GET', '/repos/a/b/actions/jobs/1/logs', undefined, { fetch, token: 't', texto: true }), `${'x'.repeat(50)}FIM`);
+    assert.equal(await lib.gh('GET', '/repos/a/b/actions/jobs/1/logs', undefined, { fetch, token: 't', texto: true, fimBytes: 3 }), 'FIM');
+  });
+
+  it('gh com texto e erro HTTP: lança como sempre, com o status', async () => {
+    const fetch = async () => new Response('sumiu', { status: 410 });
+    await assert.rejects(lib.gh('GET', '/x', undefined, { fetch, token: 't', texto: true, fimBytes: 3 }), (erro) => erro.status === 410);
+  });
+});
