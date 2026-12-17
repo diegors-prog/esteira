@@ -24,6 +24,7 @@ export const LIMPAR = Object.freeze([
   'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY', 'NODE_TEST_CONTEXT', 'NODE_OPTIONS',
   'CHAMADOR', 'WORKFLOW_REF', 'CREDENCIAL', 'CHAVE_APP', 'ESTEIRA_DESLIGADA', 'ESTEIRA_CONFIG',
   'ISSUE', 'MODELO', 'NUCLEO', 'PROPOSTA_HASH', 'RODADA', 'RUNNER_TEMP', 'SHA',
+  'BRANCH', 'BASE', 'ONDE', 'PR', 'RUN_ID',
 ]);
 
 /**
@@ -112,13 +113,21 @@ export async function subirGitHubFalso(rotas) {
       const rota = rotas[`${pedido.method} ${pedido.url}`];
       let status = 200;
       let dados = rota;
+      let texto;
+      let cabecalhos = {};
       if (rota === undefined) {
         status = 404;
         dados = { message: 'Not Found' };
       } else if (typeof rota === 'function') {
-        ({ status = 200, corpo: dados } = rota(chamada));
+        // texto: corpo cru (o log de um job); cabecalhos: por exemplo o Location de um redirecionamento.
+        ({ status = 200, corpo: dados, texto, cabecalhos = {} } = rota(chamada, pedido.headers));
       }
-      resposta.writeHead(status, { 'Content-Type': 'application/json' });
+      if (texto !== undefined) {
+        resposta.writeHead(status, { 'Content-Type': 'text/plain', ...cabecalhos });
+        resposta.end(texto);
+        return;
+      }
+      resposta.writeHead(status, { 'Content-Type': 'application/json', ...cabecalhos });
       resposta.end(dados === undefined ? '' : JSON.stringify(dados));
     });
   });

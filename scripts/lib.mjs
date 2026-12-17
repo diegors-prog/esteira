@@ -240,6 +240,9 @@ export function urlRun() {
 /**
  * Chamada REST. Token: opcoes.token > ESTEIRA_TOKEN > GITHUB_TOKEN.
  * Erro HTTP vira exceção com .status e .corpo (quem chama decide o que é esperado, ex.: 404 ou 422).
+ * opcoes.texto: devolve o corpo como texto, sem ler JSON (o log de um job vem assim, depois de um redirecionamento
+ * para uma URL assinada de outro servidor, que o fetch segue sem levar o Authorization). Com opcoes.fimBytes, guarda
+ * só os últimos fimBytes bytes do corpo, lendo aos pedaços (um log pode ter centenas de MB).
  */
 export async function gh(metodo, caminho, corpo, opcoes = {}) {
   const token = opcoes.token || process.env.ESTEIRA_TOKEN || process.env.GITHUB_TOKEN;
@@ -257,6 +260,7 @@ export async function gh(metodo, caminho, corpo, opcoes = {}) {
     init.body = JSON.stringify(corpo);
   }
   const resposta = await (opcoes.fetch ?? fetch)(url, init);
+  if (resposta.ok && opcoes.texto && opcoes.fimBytes > 0 && resposta.body) return lerFim(resposta.body, opcoes.fimBytes);
   const texto = await resposta.text();
   if (!resposta.ok) {
     const erro = new Error(`GitHub ${metodo} ${caminho} -> ${resposta.status}: ${texto.slice(0, 400)}`);
@@ -264,8 +268,32 @@ export async function gh(metodo, caminho, corpo, opcoes = {}) {
     erro.corpo = texto;
     throw erro;
   }
+  if (opcoes.texto) return texto;
   if (!texto) return null;
   return JSON.parse(texto);
+}
+
+/**
+ * Guarda um pedaço e solta do começo os que já não fazem parte dos últimos `limite` bytes: a memória fica em `limite`
+ * mais um pedaço, por maior que seja o corpo. Devolve o total guardado.
+ */
+export function guardarFim(pedacos, guardados, pedaco, limite) {
+  pedacos.push(pedaco);
+  let total = guardados + pedaco.length;
+  while (pedacos.length > 1 && total - pedacos[0].length >= limite) total -= pedacos.shift().length;
+  return total;
+}
+
+/**
+ * Os últimos `limite` bytes de um corpo, lidos aos pedaços: a memória fica perto do limite, seja qual for o tamanho.
+ * O corte pode cair no meio de um caractere; o decodificador troca o pedaço pelo caractere de substituição.
+ */
+export async function lerFim(corpo, limite) {
+  const pedacos = [];
+  let guardados = 0;
+  for await (const pedaco of corpo) guardados = guardarFim(pedacos, guardados, Buffer.from(pedaco), limite);
+  const junto = Buffer.concat(pedacos);
+  return new TextDecoder('utf-8').decode(junto.length > limite ? junto.subarray(junto.length - limite) : junto);
 }
 
 /** GET paginado de listas (per_page=100). */
