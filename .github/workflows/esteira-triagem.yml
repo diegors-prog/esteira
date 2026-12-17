@@ -2,7 +2,8 @@ name: Esteira · triagem (núcleo)
 
 # Workflow reutilizável, chamado pelo .github/workflows/esteira-triagem.yml do repositório alvo (o chamador, que
 # filtra o evento e põe a corrida na fila esteira-conversa). Três jobs:
-#   decidir  → portão, sem Claude: config da branch padrão, pessoa, estado, contrato e credencial; devolve o commit.
+#   decidir  → portão, sem Claude: freio, config da branch padrão, pessoa, estado, contrato e credencial; devolve o
+#              commit.
 #   claude   → o único job com o Claude, só leitura: baixa o commit conferido, monta o pedido e roda o PO.
 #   concluir → runner novo, sem a credencial do Claude: confere se o Claude rodou, aplica a triagem, pausa e avisa.
 # Texto de issue e comentário entra só como dado, por env: (nenhum ${{ }} dentro de run:).
@@ -68,13 +69,15 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
-      # A credencial do Claude só aparece aqui dentro desta expressão, que devolve ok, falta ou quebra.
-      - name: Portão (pessoa, estado, contrato, credencial)
+      # A credencial do Claude só aparece aqui dentro desta expressão, que devolve ok, falta ou quebra. O freio é a
+      # variável ESTEIRA_DESLIGADA do repositório que chamou: o portão a confere antes de tudo.
+      - name: Portão (freio, pessoa, estado, contrato, credencial)
         id: portao
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CHAMADOR: ${{ inputs.chamador }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
+          ESTEIRA_DESLIGADA: ${{ vars.ESTEIRA_DESLIGADA }}
           CREDENCIAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && 'falta' || (contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('"\n"')) || contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('"\r"'))) && 'quebra' || 'ok' }}
         run: node "$NUCLEO/scripts/autorizar.mjs" triagem
 
