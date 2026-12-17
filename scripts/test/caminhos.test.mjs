@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  REGEX_REF, argumentosDasBases, argumentosDoDiff, lerListaDeArquivos, motivoBranchAusente, motivoDasBases,
-  motivoDaConferencia, motivoNaoConseguiu,
+  REGEX_REF, REGEX_SHA, argumentosDasBases, argumentosDoDiff, argumentosDoDiffDesde, foraDaListaBranca,
+  lerListaDeArquivos, motivoBranchAusente, motivoDasBases, motivoDaConferencia, motivoDoDesde, motivoNaoConseguiu,
 } from '../caminhos.mjs';
 import { topoMudou } from '../ajuste.mjs';
 import { CONFIG } from './fixtures.mjs';
@@ -24,12 +24,12 @@ describe('caminhos: motivo quando a branch não chegou ao GitHub', () => {
   });
   it('o Claude disse que não conseguiu: vale o resumo dele', () => {
     const saida = JSON.stringify({ status: 'nao_consegui', resumo: 'Os testes não rodam\nporque falta X.' });
-    assert.equal(motivoBranchAusente('esteira/2-x', saida), 'o Claude não conseguiu implementar: Os testes não rodam porque falta X.');
+    assert.equal(motivoBranchAusente('esteira/2-x', saida), 'o Claude não conseguiu terminar a obra: Os testes não rodam porque falta X.');
   });
   it('resumo com cara de segredo não vai para o comentário (mas o "não consegui" continua valendo)', () => {
     const saida = JSON.stringify({ status: 'nao_consegui', resumo: `token ${TOKEN_FALSO}` });
     const m = motivoBranchAusente('esteira/2-x', saida);
-    assert.equal(m, 'o Claude disse que não conseguiu implementar (veja o resumo da execução, na aba Summary)');
+    assert.equal(m, 'o Claude disse que não conseguiu terminar a obra (veja o resumo da execução, na aba Summary)');
     assert.doesNotMatch(m, /ghp_/);
   });
   it('status pronto não troca o motivo, e saída estragada não quebra', () => {
@@ -41,8 +41,8 @@ describe('caminhos: motivo quando a branch não chegou ao GitHub', () => {
 describe('caminhos: a resposta do Claude', () => {
   it('"nao_consegui" vira o motivo; qualquer outra coisa não', () => {
     assert.match(motivoNaoConseguiu(JSON.stringify({ status: 'nao_consegui', resumo: 'faltou acesso ao X' })),
-      /^o Claude não conseguiu implementar: faltou acesso ao X$/);
-    assert.equal(motivoNaoConseguiu(JSON.stringify({ status: 'nao_consegui' })), 'o Claude disse que não conseguiu implementar (veja o resumo da execução, na aba Summary)');
+      /^o Claude não conseguiu terminar a obra: faltou acesso ao X$/);
+    assert.equal(motivoNaoConseguiu(JSON.stringify({ status: 'nao_consegui' })), 'o Claude disse que não conseguiu terminar a obra (veja o resumo da execução, na aba Summary)');
     for (const outra of ['', '{estragado', 'null', '[]', JSON.stringify({ status: 'pronto' }), JSON.stringify({ status: 'parcial', resumo: 'x' })]) {
       assert.equal(motivoNaoConseguiu(outra), '', outra);
     }
@@ -61,7 +61,7 @@ describe('caminhos: decisão depois do diff', () => {
   });
   it('caminho protegido vence e o alerta nunca some, mesmo com "nao_consegui"', () => {
     const m = motivoDaConferencia({ branch: 'b', proibidos: ['.github/workflows/ci.yml'], saidaTexto: naoConseguiu });
-    assert.equal(m, 'a branch b mexeu em caminho protegido: .github/workflows/ci.yml; o Claude não conseguiu implementar: faltou X');
+    assert.equal(m, 'a branch b mexeu em caminho protegido: .github/workflows/ci.yml; o Claude não conseguiu terminar a obra: faltou X');
   });
   it('lista longa resume e o texto cabe em 300', () => {
     const proibidos = Array.from({ length: 6 }, (_, i) => `.github/${'x'.repeat(80)}${i}.yml`);
@@ -83,7 +83,7 @@ describe('caminhos: decisão depois do diff', () => {
     assert.ok(!m.includes('\n') && !m.includes('<') && !m.includes('>') && !m.includes('@'), m);
   });
   it('sem caminho protegido, o "nao_consegui" do Claude vira o motivo', () => {
-    assert.equal(motivoDaConferencia({ branch: 'b', proibidos: [], saidaTexto: naoConseguiu }), 'o Claude não conseguiu implementar: faltou X');
+    assert.equal(motivoDaConferencia({ branch: 'b', proibidos: [], saidaTexto: naoConseguiu }), 'o Claude não conseguiu terminar a obra: faltou X');
   });
 });
 
@@ -234,11 +234,39 @@ describe('caminhos pelo CLI de verdade (git real, remoto local)', () => {
   });
 
   it('nomes com acento, aspas, tabulação e quebra de linha fora dos protegidos: sai 0 e conta cada nome uma vez', () => {
-    const r = rodar(['trunk', 'esteira/3-y']);
+    const config = JSON.stringify({ ...CONFIG, caminhos: { editaveis: ['src/**', 'docs/*.md'], protegidos: [] } });
+    const r = rodar(['trunk', 'esteira/3-y'], { config });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.saidas.proibidos, '');
+    assert.equal(r.saidas.fora, '');
     assert.equal(r.saidas.motivo, undefined);
-    assert.ok(r.stdout.includes('4 arquivo(s) alterado(s) em esteira/3-y; nenhum caminho protegido'), r.stdout);
+    assert.ok(r.stdout.includes('4 arquivo(s) alterado(s) em esteira/3-y; nenhum caminho protegido nem fora da lista'), r.stdout);
+  });
+
+  it('a mesma branch com os editáveis do fixture (lib/** e README.md): sai 1, e cada nome fora sai por nomeSeguro', () => {
+    const r = rodar(['trunk', 'esteira/3-y']);
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.saidas.proibidos, '');
+    assert.equal(r.saidas.fora, '"docs/notas de uso.md","src/a\\u0022b\\tc.js","src/ação.js","src/linha\\nnova.js"');
+    assert.equal(r.saidas.motivo,
+      'a branch esteira/3-y mexeu fora dos caminhos editáveis do config: "docs/notas de uso.md", "src/a\\u0022b\\tc.js", "src/ação.js" (+1)');
+  });
+
+  it('protegido e fora ao mesmo tempo: o motivo é o do protegido, e as duas listas saem', () => {
+    const r = rodar(['trunk', 'esteira/2-x']);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.saidas.motivo, /mexeu em caminho protegido/);
+    assert.equal(r.saidas.fora, '".claude/é/x",".github/a\\nb.yml",package.json,"src/ação.js",src/ok.js');
+  });
+
+  it('argumentos errados: um <desde> que não é sha completo, ou um quarto argumento, nem chegam ao git', () => {
+    for (const args of [['trunk', 'esteira/3-y', 'abc'], ['trunk', 'esteira/3-y', 'A'.repeat(40)], ['trunk', 'esteira/3-y', 'HEAD~1'],
+      ['trunk', 'esteira/3-y', 'a'.repeat(40), 'x']]) {
+      const r = rodar(args);
+      assert.equal(r.status, 1, JSON.stringify(args));
+      assert.match(r.stderr, /uso: node caminhos\.mjs <base> <branch> \[<desde>\]/, JSON.stringify(args));
+      assert.deepEqual(r.saidas, {}, JSON.stringify(args));
+    }
   });
 
   it('os extras vêm do ESTEIRA_CONFIG: "docs/**" protegido barra a mesma branch', () => {
@@ -371,5 +399,191 @@ describe('ajuste: o topo da branch mudou?', () => {
     assert.equal(topoMudou(a, a), false);
     assert.equal(topoMudou('', b), false);
     assert.equal(topoMudou(a, undefined), false);
+  });
+});
+
+describe('caminhos: a lista branca dos editáveis', () => {
+  it('"*" fica numa pasta, "**" desce; "docs/" é a pasta inteira; nome solto é só na raiz', () => {
+    const editaveis = ['lib/*.js', 'src/**', 'docs/', 'README.md'];
+    const arquivos = ['lib/a.js', 'lib/x/b.js', 'lib/a.ts', 'src/a/b/c.ts', 'docs/x/y.md', 'docs', 'README.md', 'pkg/README.md'];
+    assert.deepEqual(foraDaListaBranca(arquivos, editaveis), ['lib/x/b.js', 'lib/a.ts', 'docs', 'pkg/README.md']);
+  });
+
+  it('diferencia maiúsculas: "Lib/a.js" e "readme.md" ficam fora', () => {
+    assert.deepEqual(foraDaListaBranca(['Lib/a.js', 'readme.md', 'lib/a.js'], ['lib/**', 'README.md']), ['Lib/a.js', 'readme.md']);
+  });
+
+  it('sem editáveis (ou lista que não é lista), tudo fica fora; sem arquivos, nada', () => {
+    assert.deepEqual(foraDaListaBranca(['a', 'b/c'], []), ['a', 'b/c']);
+    assert.deepEqual(foraDaListaBranca(['a'], undefined), ['a']);
+    assert.deepEqual(foraDaListaBranca(['a'], 'a'), ['a']);
+    assert.deepEqual(foraDaListaBranca([], ['lib/**']), []);
+    assert.deepEqual(foraDaListaBranca(undefined, ['lib/**']), []);
+  });
+
+  it('o diff da rodada: de <desde> até o topo, com as mesmas regras do diff do PR', () => {
+    const desde = 'c'.repeat(40);
+    assert.deepEqual(argumentosDoDiffDesde(desde, 'esteira/7-x'), ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z',
+      '--no-renames', '--ignore-submodules=none', desde, 'origin/esteira/7-x', '--']);
+    assert.deepEqual(argumentosDoDiffDesde(desde, 'b').slice(0, 7), argumentosDoDiff('a', 'b').slice(0, 7));
+  });
+
+  it('REGEX_SHA: só sha completo em minúsculas', () => {
+    assert.ok(REGEX_SHA.test('0123456789abcdef0123456789abcdef01234567'));
+    for (const ruim of ['', 'abc', 'abcdef0', 'a'.repeat(39), 'A'.repeat(40), `${'a'.repeat(40)}\n`, 'a'.repeat(41), 'HEAD',
+      '-a'.repeat(20)]) {
+      assert.ok(!REGEX_SHA.test(ruim), JSON.stringify(ruim));
+    }
+  });
+
+  it('motivo do <desde> fora da história: sha curto e branch por nomeSeguro', () => {
+    assert.equal(motivoDoDesde('esteira/7-x', 'abcdef0123456789'.repeat(2) + '01234567'),
+      'o topo que o portão conferiu (abcdef012345) não está na história de esteira/7-x; a branch foi reescrita durante a rodada');
+    assert.doesNotMatch(motivoDoDesde('esteira/7-x\n@alguem', 'a'.repeat(40)), /\n/);
+  });
+});
+
+describe('caminhos: a ordem dos motivos (protegido, fora da lista, nao_consegui)', () => {
+  const naoConsegui = JSON.stringify({ status: 'nao_consegui', resumo: 'faltou contexto' });
+
+  it('fora da lista sem protegido: o motivo do fora, com o resumo do Claude junto', () => {
+    assert.equal(motivoDaConferencia({ branch: 'esteira/1-a', fora: ['src/a.js'], saidaTexto: '' }),
+      'a branch esteira/1-a mexeu fora dos caminhos editáveis do config: src/a.js');
+    assert.equal(motivoDaConferencia({ branch: 'esteira/1-a', fora: ['src/a.js'], saidaTexto: naoConsegui }),
+      'a branch esteira/1-a mexeu fora dos caminhos editáveis do config: src/a.js; o Claude não conseguiu terminar a obra: faltou contexto');
+  });
+
+  it('protegido vence o fora; fora vence o nao_consegui; sem nada, o nao_consegui', () => {
+    assert.match(motivoDaConferencia({ branch: 'esteira/1-a', proibidos: ['.github/x'], fora: ['src/a.js'], saidaTexto: '' }),
+      /^a branch esteira\/1-a mexeu em caminho protegido: \.github\/x$/);
+    assert.match(motivoDaConferencia({ branch: 'esteira/1-a', fora: ['src/a.js'], saidaTexto: naoConsegui }), /^a branch .* fora dos/);
+    assert.equal(motivoDaConferencia({ branch: 'esteira/1-a', fora: [], saidaTexto: naoConsegui }), 'o Claude não conseguiu terminar a obra: faltou contexto');
+  });
+
+  it('fora com mais de 3 nomes: os 3 primeiros e quantos mais; nunca passa de 300', () => {
+    assert.equal(motivoDaConferencia({ branch: 'b', fora: ['a', 'b', 'c', 'd', 'e'], saidaTexto: '' }),
+      'a branch b mexeu fora dos caminhos editáveis do config: a, b, c (+2)');
+    const longo = motivoDaConferencia({ branch: 'b', fora: ['x'.repeat(400)], saidaTexto: naoConsegui });
+    assert.ok(Array.from(longo).length <= 300);
+    assert.doesNotMatch(longo, /faltou contexto/);
+  });
+});
+
+describe('caminhos pelo CLI de verdade: a lista branca só da rodada (<desde>)', () => {
+  // esteira/5-r: um ajuste à mão fora da lista (manual/), depois a rodada da esteira (D = o topo conferido antes dela).
+  let raiz;
+  let repo;
+  const sha = {};
+
+  before(() => {
+    raiz = mkdtempSync(join(tmpdir(), 'esteira-desde-'));
+    const remoto = join(raiz, 'remoto.git');
+    repo = join(raiz, 'repo');
+    execFileSync('git', ['init', '--quiet', '--bare', remoto]);
+    execFileSync('git', ['init', '--quiet', '--initial-branch=trunk', repo]);
+    const git = (args) => execFileSync('git', [...IDENTIDADE, ...args], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const escrever = (nomes) => {
+      for (const nome of nomes) {
+        mkdirSync(dirname(join(repo, nome)), { recursive: true });
+        writeFileSync(join(repo, nome), `${nome}\n`);
+      }
+    };
+    const commitar = (mensagem) => {
+      git(['add', '-A']);
+      git(['commit', '--quiet', '-m', mensagem]);
+      return git(['rev-parse', 'HEAD']);
+    };
+    escrever(['README.md', 'outra/velho.txt', 'lib/mover.js']);
+    commitar('base');
+    git(['checkout', '--quiet', '-b', 'esteira/5-r']);
+    escrever(['lib/a.js', 'manual/fora.txt']);
+    sha.D = commitar('ajuste à mão');
+    // Rodada que só mexe na lista.
+    git(['checkout', '--quiet', '-b', 'esteira/6-ok', sha.D]);
+    escrever(['lib/b.js']);
+    commitar('rodada ok');
+    // Rodada que apaga um arquivo fora da lista.
+    git(['checkout', '--quiet', '-b', 'esteira/7-apaga', sha.D]);
+    git(['rm', '--quiet', 'outra/velho.txt']);
+    commitar('apaga');
+    // Rodada que renomeia de dentro para fora da lista.
+    git(['checkout', '--quiet', '-b', 'esteira/8-move', sha.D]);
+    mkdirSync(join(repo, 'src'));
+    git(['mv', 'lib/mover.js', 'src/mover.js']);
+    commitar('move');
+    // Rodada que renomeia de fora para dentro da lista.
+    git(['checkout', '--quiet', '-b', 'esteira/11-traz', sha.D]);
+    git(['mv', 'outra/velho.txt', 'lib/velho.txt']);
+    commitar('traz');
+    // Rodada com maiúscula trocada.
+    git(['checkout', '--quiet', '-b', 'esteira/9-caixa', sha.D]);
+    // Pelo índice, sem passar pelo disco: num disco que não diferencia maiúsculas (o do macOS), Lib/ cairia em lib/.
+    const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repo, input: 'Lib/c.js\n', encoding: 'utf8' }).trim();
+    git(['-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob},Lib/c.js`]);
+    git(['commit', '--quiet', '-m', 'caixa']);
+    // Um protegido antes de <desde>: vale o PR inteiro.
+    git(['checkout', '--quiet', '-b', 'esteira/10-prot', 'trunk']);
+    escrever(['.github/workflows/x.yml']);
+    sha.P = commitar('protegido');
+    escrever(['lib/d.js']);
+    commitar('rodada');
+    // Um commit que não é da história da 5-r.
+    git(['checkout', '--quiet', '-b', 'lado', 'trunk']);
+    escrever(['lib/lado.js']);
+    sha.L = commitar('lado');
+    git(['checkout', '--quiet', 'trunk']);
+    git(['remote', 'add', 'origin', remoto]);
+    git(['push', '--quiet', 'origin', 'trunk', 'esteira/5-r', 'esteira/6-ok', 'esteira/7-apaga', 'esteira/8-move', 'esteira/9-caixa',
+      'esteira/10-prot', 'esteira/11-traz', 'lado']);
+  });
+  after(() => { rmSync(raiz, { recursive: true, force: true }); });
+
+  const rodar = (args) => rodarCaminhos(['trunk', ...args], { cwd: repo, pasta: raiz });
+
+  it('sem <desde> (implementar), o ajuste à mão fora da lista conta; com <desde>, a rodada que só mexe na lista segue', () => {
+    const sem = rodar(['esteira/6-ok']);
+    assert.equal(sem.status, 1, sem.stderr);
+    assert.equal(sem.saidas.fora, 'manual/fora.txt');
+    const com = rodar(['esteira/6-ok', sha.D]);
+    assert.equal(com.status, 0, com.stderr);
+    assert.equal(com.saidas.fora, '');
+    assert.equal(com.saidas.proibidos, '');
+    assert.ok(com.stdout.includes('3 arquivo(s) alterado(s) em esteira/6-ok (1 nesta rodada); nenhum caminho protegido nem fora da lista'),
+      com.stdout);
+  });
+
+  it('a rodada sem mudança nenhuma: segue', () => {
+    const r = rodar(['esteira/5-r', sha.D]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes('(0 nesta rodada)'), r.stdout);
+  });
+
+  it('apagar fora da lista conta; renomear conta pelo nome que fica fora (o novo ou o antigo); maiúscula trocada conta', () => {
+    const casos = [['esteira/7-apaga', 'outra/velho.txt'], ['esteira/8-move', 'src/mover.js'], ['esteira/11-traz', 'outra/velho.txt'],
+      ['esteira/9-caixa', 'Lib/c.js']];
+    for (const [branch, fora] of casos) {
+      const r = rodar([branch, sha.D]);
+      assert.equal(r.status, 1, `${branch}: ${r.stderr}`);
+      assert.equal(r.saidas.fora, fora, branch);
+      assert.equal(r.saidas.motivo, `a branch ${branch} mexeu fora dos caminhos editáveis do config: ${fora}`, branch);
+    }
+  });
+
+  it('protegido de antes de <desde> ainda barra: os protegidos valem para o PR inteiro', () => {
+    const r = rodar(['esteira/10-prot', sha.P]);
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.saidas.proibidos, '.github/workflows/x.yml');
+    assert.equal(r.saidas.fora, '');
+    assert.equal(r.saidas.motivo, 'a branch esteira/10-prot mexeu em caminho protegido: .github/workflows/x.yml');
+  });
+
+  it('<desde> fora da história da branch, ou que nem existe aqui: falha fechado, sem as listas', () => {
+    for (const desde of [sha.L, 'e'.repeat(40)]) {
+      const r = rodar(['esteira/6-ok', desde]);
+      assert.equal(r.status, 1, r.stderr);
+      assert.equal(r.saidas.motivo, motivoDoDesde('esteira/6-ok', desde));
+      assert.equal(r.saidas.proibidos, undefined);
+      assert.equal(r.saidas.fora, undefined);
+    }
   });
 });
