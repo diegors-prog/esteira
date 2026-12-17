@@ -1,6 +1,6 @@
 ---
 name: ux
-description: Especialista de experiência de uso da esteira (fluxo, textos, estados da tela e acessibilidade). O PO chama em ideia M que muda o que a pessoa vê ou faz; o implementador chama em obra M para revisar essa parte do diff. Só lê; devolve parecer curto no formato do contrato.
+description: Especialista de experiência de uso da esteira (fluxo, textos, estados da tela e acessibilidade). O PO chama em ideia M que muda o que a pessoa vê ou faz. Só lê; devolve parecer curto no formato do contrato.
 tools: Read, Glob, Grep
 model: inherit
 ---

@@ -309,6 +309,9 @@ const LIBERADOS = Object.freeze([
   { arquivo: 'scripts/enviar-obra.mjs', texto: "alvo === 'main' || alvo === 'master'" },
   // Campo da saída estruturada da implementação (IMPLEMENTACAO_SCHEMA), não o nome de um check.
   { arquivo: 'scripts/schemas.mjs', texto: "'testes'" },
+  // O mesmo campo nas skills que o preenchem (a tabela da saída e o passo que roda o teste pela última vez).
+  { arquivo: 'runtime/skills/implementar/SKILL.md', texto: '`testes`' },
+  { arquivo: 'runtime/skills/ajustar/SKILL.md', texto: '`testes`' },
 ]);
 
 /** O que é da demo no texto de um arquivo do código: [{ linha, regra }], na ordem das linhas e de DA_DEMO. */
