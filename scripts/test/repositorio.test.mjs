@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { montarSettings } from '../montar-args.mjs';
 import {
   RAIZ, acoes, chaveDoJob, corposRun, donoDoNucleo, existe, jobs, ler, passos, usos, valorNoPasso, workflows,
 } from './yaml-texto.mjs';
@@ -127,13 +128,32 @@ describe('acoes/isolamento', () => {
     assert.doesNotMatch(corpo, /^\s*exit 1\b/m, 'a action não derruba o passo: quem chama decide');
   });
 
+  /** A lista do for do exclude, nome a nome (aceita a quebra de linha com barra invertida). */
+  function ancorasDoExclude() {
+    const m = /for ancora in ((?:[^;\\]|\\\n)+); do/.exec(corpo);
+    assert.ok(m, 'o for das âncoras');
+    return m[1].replace(/\\\n/g, ' ').trim().split(/\s+/);
+  }
+
   it('as âncoras do isolamento e a pasta de contexto vão para o exclude, só as que não existem no checkout', () => {
+    const ancoras = ancorasDoExclude();
     for (const ancora of ['/.bash_profile', '/.bashrc', '/.gitconfig', '/.idea', '/.mcp.json', '/.profile', '/.ripgreprc',
       '/.vscode', '/.zprofile', '/.zshrc', '/scripts']) {
-      assert.ok(corpo.includes(` ${ancora}`), ancora);
+      assert.ok(ancoras.includes(ancora), ancora);
     }
     assert.match(corpo, /\[ ! -e "\.\$ancora" \]/);
     assert.match(corpo, /printf '%s\\n' \/\.esteira\/saida\/ >> \.git\/info\/exclude/);
+  });
+
+  it('cada negação de escrita do --settings tem a âncora no exclude (sem o arquivo, vira máscara vazia)', () => {
+    const ancoras = ancorasDoExclude();
+    const regras = montarSettings('/home/runner/work/_temp').permissions.deny.filter((r) => r.startsWith('Edit('));
+    assert.ok(regras.length >= 5, 'as instruções da raiz e o .esteira');
+    for (const regra of regras) {
+      const m = /^Edit\(\.\/([^/*?)]+)(?:\/\*\*)?\)$/.exec(regra);
+      assert.ok(m, `${regra}: só um nome da raiz, com /** no fim se for pasta`);
+      assert.ok(ancoras.includes(`/${m[1]}`), `${regra}: falta /${m[1]} no exclude do acoes/isolamento`);
+    }
   });
 
   it('o gancho vem do núcleo e vai para $RUNNER_TEMP/esteira-gancho, nunca do workspace', () => {

@@ -81,7 +81,10 @@ export function chavesDoTopo(recorte) {
   return [...chaves];
 }
 
-/** Algum recorte do CLI tem hooks ou mcpServers entre as chaves do primeiro nível (pela leitura simples)? */
+/** As chaves do frontmatter que a esteira recusa: o CLI as usaria antes de qualquer permissão. */
+export const CHAVES_RECUSADAS = Object.freeze(['hooks', 'mcpServers', 'permissionMode']);
+
+/** Algum recorte do CLI tem hooks, mcpServers ou permissionMode entre as chaves do primeiro nível (leitura simples)? */
 export function cliLeriaHooks(texto) {
-  return recortesDoCli(texto).some((r) => chavesDoTopo(r.texto).some((c) => c === 'hooks' || c === 'mcpServers'));
+  return recortesDoCli(texto).some((r) => chavesDoTopo(r.texto).some((c) => CHAVES_RECUSADAS.includes(c)));
 }

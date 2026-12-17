@@ -6,13 +6,14 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { PROTEGIDOS_EM_QUALQUER_PASTA, PROTEGIDOS_RAIZ } from '../lib.mjs';
-import { FLUXOS } from '../montar-args.mjs';
+import { FLUXOS, SKILL } from '../montar-args.mjs';
 import { TRIAGEM_SCHEMA } from '../schemas.mjs';
 import { CONFIG } from './fixtures.mjs';
 import { RAIZ, existe, ler } from './yaml-texto.mjs';
 
 const ESPECIALISTAS = Object.freeze(['arquiteto', 'back-end', 'front-web', 'seguranca', 'ux']);
-const SKILL_DO_FLUXO = Object.freeze({ triagem: 'triar' });
+/** As skills das obras chegam no passo 6; até lá o montar-args já as cita e o teste exige que ainda não existam. */
+const SKILLS_DO_PASSO_6 = Object.freeze(['implementar', 'ajustar', 'corrigir-ci']);
 
 /** Frontmatter de um .md: Map chave → valor (só a primeira linha de cada chave). */
 function frontmatter(texto) {
@@ -49,10 +50,14 @@ describe('runtime', () => {
     }
   });
 
-  it('a skill de cada fluxo que o montar-args chama existe, com o mesmo nome', () => {
+  it('a skill de cada fluxo que o montar-args chama existe, com o mesmo nome (as das obras, no passo 6)', () => {
+    assert.deepEqual(Object.keys(SKILL), [...FLUXOS]);
     for (const fluxo of FLUXOS) {
-      const skill = SKILL_DO_FLUXO[fluxo];
-      assert.ok(skill, `fluxo ${fluxo} sem skill conhecida`);
+      const skill = SKILL[fluxo];
+      if (SKILLS_DO_PASSO_6.includes(skill)) {
+        assert.ok(!existe(`runtime/skills/${skill}`), `${skill} chegou: tire-a de SKILLS_DO_PASSO_6`);
+        continue;
+      }
       const fm = frontmatter(ler(`runtime/skills/${skill}/SKILL.md`));
       assert.equal(fm.get('name'), skill);
     }

@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   LIMITE_ARQUIVOS_MD, LIMITE_BYTES_MD, LIMITE_DESTINO, LIMITE_TOTAL_MD, MOTIVOS, PROIBIDOS_POR_NOME, achadosNoFrontmatter,
-  classificar, conferirAlvo, decodificarEscapes, lerEntradasDaArvore, motivoDaMencao, motivoDoAlvo, motivoDoLink,
-  problemaDoConteudo, regiaoDoFrontmatter, resumoDoAlvo, temExotico,
+  PALAVRA, classificar, conferirAlvo, decodificarEscapes, lerEntradasDaArvore, motivoDaMencao, motivoDoAlvo,
+  motivoDoLink, problemaDoConteudo, regiaoDoFrontmatter, resumoDoAlvo, temExotico,
 } from '../alvo.mjs';
 import { nomeSeguro } from '../lib.mjs';
 import { criarRepositorio, gitSemConfig, montarAmbiente } from './cli-decidir.mjs';
@@ -153,6 +153,22 @@ describe('alvo: frontmatter pela regra ampla', () => {
     assert.equal(achadosNoFrontmatter('\uFEFF\n\n---\r\nname: a\r\nhooks: x\r\n---\r\n')[0].linha, 5);
   });
 
+  it('permissionMode no cabeçalho é recusado: um agente do projeto rodaria no modo que pede (acceptEdits fura a lista)', () => {
+    assert.equal(String(PALAVRA), '/hooks|mcpservers|permissionmode/i');
+    assert.deepEqual(achadosNoFrontmatter('---\nname: solto\npermissionMode: acceptEdits\n---\ncorpo\n')[0], { vista: 'crua', linha: 3 });
+    for (const chave of ['PERMISSIONMODE', 'permissionmode', 'PermissionMode']) assert.ok(recusa(`---\n${chave}: x\n---\n`), chave);
+    const barra = String.fromCharCode(92);
+    assert.deepEqual(achadosNoFrontmatter(`---\n"permission${barra}x4dode": acceptEdits\n---\n`).map((a) => a.vista),
+      ['decodificada', 'sem invisíveis']);
+    const invisivel = String.fromCodePoint(0x200B);
+    assert.deepEqual(achadosNoFrontmatter(`---\npermission${invisivel}Mode: acceptEdits\n---\n`).map((a) => a.vista),
+      ['sem invisíveis']);
+    assert.ok(!recusa('---\nname: a\n---\npermissionMode no corpo passa\n'));
+    assert.equal(problemaDoConteudo(Buffer.from('---\npermissionMode: acceptEdits\n---\n')), motivoDaMencao(2));
+    assert.match(motivoDaMencao(2), /permissionMode/);
+    assert.match(MOTIVOS.escondido, /permissionMode/);
+  });
+
   it('uma menção inocente no cabeçalho também é recusada (falso positivo aceito: a regra é ampla de propósito)', () => {
     assert.ok(recusa('---\nname: revisor\ndescription: fala de hooks do React\n---\n'));
   });
@@ -251,13 +267,14 @@ describe('alvo: a região contém o recorte de cada um dos 5 jeitos do CLI', () 
     assert.deepEqual(chavesDoTopo('name: a\n"\\x68ooks": 1\n? mcpServers\n{x: 1, hooks: 2}\n  sub: 3\n--- outra: 4'), ['name', 'hooks', 'mcpServers', 'x', 'outra']);
   });
 
-  it('num fuzz com semente fixa (2 mil casos), 0 furos: todo recorte cabe na região e todo hooks lido pelo oráculo é recusado', () => {
+  it('num fuzz com semente fixa (2 mil casos), 0 furos: todo recorte cabe na região e toda chave recusada que o oráculo lê é recusada', () => {
     let semente = 12345;
     const proximo = () => { semente = (semente * 1103515245 + 12345) & 0x7fffffff; return semente / 0x7fffffff; };
     const um = (lista) => lista[Math.floor(proximo() * lista.length)];
     const prefixos = ['', '\uFEFF', '\n', '  \n', '\uFEFF\n\t\n', ' '];
     const aberturas = ['---', '---  ', '---\t', '--- x', '----'];
-    const nomes = ['hooks', 'mcpServers', '"hooks"', "'hooks'", '"\\x68ooks"', '"mcp\\u0053ervers"', 'Hooks', 'hook', 'hooksx', '"hoo\\\n  ks"'];
+    const nomes = ['hooks', 'mcpServers', '"hooks"', "'hooks'", '"\\x68ooks"', '"mcp\\u0053ervers"', 'Hooks', 'hook', 'hooksx', '"hoo\\\n  ks"',
+      'permissionMode', '"permission\\x4dode"'];
     const formas = [
       (k) => `${k}: {Stop: []}`, (k) => `${k}:\n  Stop: []`, (k) => `{a: 1, ${k}: {Stop: []}}`, (k) => `? ${k}\n: {Stop: []}`,
       (k) => `desc: fala de ${k} aqui`, () => '? !!binary aG9va3M=\n: {Stop: []}', (k) => `--- ${k}: {Stop: []}`,
@@ -368,6 +385,7 @@ describe('alvo: conferirAlvo com git de verdade', () => {
       '.mcp.json': '{}\n',
       '.claude/settings.json': '{}\n',
       '.claude/agents/a.md': '---\nhooks: x\n---\n',
+      '.claude/agents/solto.md': '---\nname: solto\npermissionMode: acceptEdits\n---\n',
       '.claude/agents/b.md': '\uFEFF---\nname: b\n---\n',
       '.claude/commands/c.md': Buffer.from([0xFF, 0xFE, 0x2D, 0x00]),
       '.claude/link.md': { link: '../CLAUDE.md' },
@@ -381,6 +399,7 @@ describe('alvo: conferirAlvo com git de verdade', () => {
       { caminho: 'CLAUDE.md', motivo: MOTIVOS.linkFora },
       { caminho: 'docs/fora', motivo: MOTIVOS.linkFora },
       { caminho: '.claude/agents/a.md', motivo: motivoDaMencao(2) },
+      { caminho: '.claude/agents/solto.md', motivo: motivoDaMencao(3) },
       { caminho: '.claude/commands/c.md', motivo: MOTIVOS.utf16 },
     ]);
   });
