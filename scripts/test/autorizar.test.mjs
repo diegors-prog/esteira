@@ -1,9 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   CONTRATO,
@@ -22,7 +19,8 @@ import {
   saidasDoConfig,
 } from '../autorizar.mjs';
 import { ErroDeConfig, resumoDosErros, validarConfig } from '../config.mjs';
-import { marcadorBot } from '../lib.mjs';
+import { ehPrDaEsteira, marcadorBot, motivoForaDaEsteira, unicoPrDaEsteira } from '../lib.mjs';
+import { montarCorpoPR } from '../mensagens.mjs';
 import {
   BOT_ACTIONS,
   CONFIG,
@@ -36,7 +34,10 @@ import {
   eventoComentario,
   eventoDispatch,
   eventoLabel,
+  prCru,
+  saidaImplementacao,
 } from './fixtures.mjs';
+import { LIMPAR, montarAmbiente, PREFIXOS_LIMPOS, rodarDecidir, vaiLimpo } from './cli-decidir.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../autorizar.mjs', import.meta.url));
 
@@ -186,29 +187,147 @@ describe('decidir · implementar', () => {
 });
 
 describe('decidir · ajustar', () => {
-  const pr = { numero: 9, estado: 'open', branch: 'esteira/7-filtro', mesmoRepo: true, corpo: 'texto\n\nCloses #7' };
   const evento = (body, user = TITULAR) => eventoComentario(body, { user, numero: 9, pr: true });
-  const ajustar = (ev, prDados = pr) => decidir({ modo: 'ajustar', evento: ev, config: CONFIG, ator: TITULAR.login, pr: prDados });
+  const ajustar = (ev, pr = prCru()) => decidir({ modo: 'ajustar', evento: ev, config: CONFIG, ator: TITULAR.login, pr });
+  const comHead = (extra) => prCru({ head: { ...prCru().head, ...extra } });
 
-  it('@claude de quem pode responder num PR da esteira (esteira/<n>-<slug>) → roda e acha a issue', () => {
+  it('@claude de quem pode responder num PR da esteira → roda, com o PR, a issue da branch e a branch', () => {
     const r = ajustar(evento('@claude troca o texto do botão'));
-    assert.equal(r.rodar, true);
-    assert.equal(r.pr, 9);
-    assert.equal(r.issue, 7);
+    assert.deepEqual(
+      { rodar: r.rodar, acao: r.acao, pr: r.pr, issue: r.issue, branch: r.branch },
+      { rodar: true, acao: 'ajustar', pr: 9, issue: 7, branch: 'esteira/7-filtro' },
+    );
   });
-  it('sem @claude, estranho, bot, fork ou branch de fora → não roda', () => {
-    assert.equal(ajustar(evento('troca o texto')).rodar, false);
-    assert.equal(ajustar(evento('@claude oi', ESTRANHO)).rodar, false);
-    assert.equal(ajustar(evento('@claude oi', BOT_ACTIONS)).rodar, false);
-    assert.equal(ajustar(evento('@claude oi'), { ...pr, mesmoRepo: false }).rodar, false);
-    assert.equal(ajustar(evento('@claude oi'), { ...pr, branch: 'main' }).rodar, false);
+  it('o gatilho não diferencia maiúsculas: @Claude e @CLAUDE rodam', () => {
+    for (const texto of ['@Claude troca o texto', 'oi\n@CLAUDE.', '@claude: troca']) {
+      assert.equal(ajustar(evento(texto)).rodar, true, texto);
+    }
+  });
+  it('sem o gatilho da regra (e-mail, @claudebot, só citado, entre crases) → não roda, "sem @claude"', () => {
+    for (const texto of ['troca o texto', 'fulano@claude.invalid', '@claudebot faz', '> @claude antigo\n\nvaleu', 'use `@claude`']) {
+      const r = ajustar(evento(texto));
+      assert.equal(r.rodar, false, texto);
+      assert.equal(r.motivo, 'sem @claude', texto);
+    }
+  });
+  it('estranho, bot e marcador da esteira → não roda', () => {
+    assert.equal(ajustar(evento('@claude oi', ESTRANHO)).motivo, 'pessoa não autorizada');
+    assert.equal(ajustar(evento('@claude oi', BOT_ACTIONS)).motivo, 'autor é bot');
+    assert.equal(ajustar(evento('<!-- esteira:bot tipo=pr -->\n@claude oi')).motivo, 'comentário da esteira');
+  });
+  it('comentário numa linha do código e comentário numa issue → não roda, sem chegar ao contrato', () => {
+    const revisao = { nome: 'pull_request_review_comment', payload: { ...evento('@claude oi').payload } };
+    assert.equal(ajustar(revisao).motivo, 'evento não tratado: pull_request_review_comment');
+    assert.equal(ajustar(eventoComentario('@claude oi')).motivo, 'comentário não é em PR');
+  });
+  it('PR que não é da esteira → não roda, com o motivo de motivoForaDaEsteira, e sem branch nem issue', () => {
+    const casos = [
+      [null, 'PR não encontrado'],
+      [prCru({ state: 'closed' }), 'PR não está aberto'],
+      [comHead({ repo: { full_name: 'outra/app-exemplo' } }), 'PR de fork'],
+      [prCru({ user: { ...TITULAR } }), 'PR não foi aberto pela esteira'],
+      [prCru({ body: 'Closes #7' }), 'PR sem o marcador da esteira'],
+      [comHead({ ref: 'feature/7-filtro' }), 'branch não é da esteira (esteira/<n>-<slug>)'],
+      [prCru({ base: { ...prCru().base, ref: 'outra' } }), 'PR não é para a base do config (trunk)'],
+      [prCru({ body: '<!-- esteira:bot tipo=pr -->\nCloses #8' }), 'o PR não fecha a issue da branch (falta "Closes #7")'],
+    ];
+    for (const [pr, motivo] of casos) {
+      const r = ajustar(evento('@claude oi'), pr);
+      assert.equal(r.rodar, false, motivo);
+      assert.equal(r.motivo, motivo);
+      assert.equal(r.branch, undefined, motivo);
+      assert.equal(r.issue, null, motivo);
+    }
   });
   it('branch que não é esteira/<n>-<slug> (as feature/ e fix/ de antes, a base) → não roda, com o motivo', () => {
-    for (const branch of ['feature/7-filtro', 'fix/7-filtro', 'main', 'trunk', 'esteira/x', '']) {
-      const r = ajustar(evento('@claude oi'), { ...pr, branch });
-      assert.equal(r.rodar, false, branch);
-      assert.equal(r.motivo, 'branch não é da esteira (esteira/<n>-<slug>)', branch);
+    for (const ref of ['feature/7-filtro', 'fix/7-filtro', 'main', 'trunk', 'esteira/x', '']) {
+      const r = ajustar(evento('@claude oi'), comHead({ ref }));
+      assert.equal(r.rodar, false, ref);
+      assert.equal(r.motivo, 'branch não é da esteira (esteira/<n>-<slug>)', ref);
     }
+  });
+});
+
+describe('ehPrDaEsteira (ajustar e corrigir-ci)', () => {
+  const comHead = (extra) => prCru({ head: { ...prCru().head, ...extra } });
+
+  it('o PR que o abrir-pr monta (corpo de montarCorpoPR) é da esteira e devolve a issue da branch', () => {
+    const corpo = montarCorpoPR(saidaImplementacao(), 7);
+    assert.equal(ehPrDaEsteira(prCru({ body: corpo }), CONFIG), 7);
+    assert.equal(motivoForaDaEsteira(prCru({ body: corpo }), CONFIG), '');
+  });
+  it('fechamentos no texto do Claude não mudam a issue: chegam neutralizados, antes do "Closes #n"', () => {
+    const corpo = montarCorpoPR(saidaImplementacao({ resumo: 'Fixes #99, closes: #98.', como: 'Resolves #97' }), 7);
+    assert.equal(ehPrDaEsteira(prCru({ body: corpo }), CONFIG), 7);
+  });
+  it('branch com -tN, corpo com CRLF (editado na web) e PR em rascunho continuam da esteira', () => {
+    assert.equal(ehPrDaEsteira(comHead({ ref: 'esteira/7-filtro-t2' }), CONFIG), 7);
+    assert.equal(ehPrDaEsteira(prCru({ body: prCru().body.replace(/\n/g, '\r\n') }), CONFIG), 7);
+    assert.equal(ehPrDaEsteira(prCru({ draft: true }), CONFIG), 7);
+  });
+  it('autor: só o github-actions[bot] do tipo Bot', () => {
+    for (const user of [{ ...TITULAR }, { login: 'claude[bot]', type: 'Bot' }, { login: 'github-actions[bot]', type: 'User' }, null]) {
+      assert.equal(ehPrDaEsteira(prCru({ user }), CONFIG), null, JSON.stringify(user));
+    }
+  });
+  it('marcador tipo=pr na 1ª linha (outro tipo ou mais abaixo não vale)', () => {
+    for (const body of ['Closes #7', `${marcadorBot('ci')}\nCloses #7`, `oi\n${marcadorBot('pr')}\nCloses #7`, null]) {
+      assert.equal(motivoForaDaEsteira(prCru({ body }), CONFIG), 'PR sem o marcador da esteira', String(body));
+    }
+  });
+  it('fork (outro repositório ou o fork apagado) e fechado', () => {
+    assert.equal(ehPrDaEsteira(comHead({ repo: { full_name: 'outra/app-exemplo' } }), CONFIG), null);
+    assert.equal(ehPrDaEsteira(comHead({ repo: null }), CONFIG), null);
+    assert.equal(motivoForaDaEsteira(prCru({ head: { ...prCru().head, repo: null }, base: { ref: CONFIG.branches.base, repo: null } }), CONFIG), 'PR de fork');
+    assert.equal(ehPrDaEsteira(prCru({ state: 'closed' }), CONFIG), null);
+  });
+  it('prefixo + número: esteira/<n>-<slug> inteiro', () => {
+    for (const ref of ['esteira/07-filtro', 'esteira/7-Filtro', 'esteira/7', 'esteira/7-', 'esteira/0-x', 'x/esteira/7-filtro', undefined]) {
+      assert.equal(ehPrDaEsteira(comHead({ ref }), CONFIG), null, String(ref));
+    }
+  });
+  it('Closes: o primeiro fechamento do corpo é o da issue da branch', () => {
+    const marcador = marcadorBot('pr');
+    assert.equal(ehPrDaEsteira(prCru({ body: `${marcador}\nCloses #8` }), CONFIG), null);
+    assert.equal(ehPrDaEsteira(prCru({ body: `${marcador}\nTexto.` }), CONFIG), null);
+    // Um fechamento escrito à mão antes do da esteira tira o PR da esteira (falha fechada, com o motivo).
+    assert.equal(ehPrDaEsteira(prCru({ body: `${marcador}\nFixes #12\nCloses #7` }), CONFIG), null);
+    assert.equal(ehPrDaEsteira(prCru({ body: `${marcador}\nCloses #9, closes #7` }), CONFIG), null);
+    assert.equal(ehPrDaEsteira(prCru({ body: `${marcador}\nfixes: #7` }), CONFIG), 7);
+  });
+  it('base diferente da do config', () => {
+    assert.equal(ehPrDaEsteira(prCru({ base: { ...prCru().base, ref: 'main' } }), CONFIG), null);
+  });
+  it('sem config (ou sem branches.base), lança: o PR nunca é aceito por falta de config', () => {
+    for (const config of [undefined, null, {}, { branches: {} }, { branches: { base: '' } }]) {
+      assert.throws(() => ehPrDaEsteira(prCru(), config), /falta o config \(branches\.base\)/, JSON.stringify(config));
+    }
+  });
+});
+
+describe('unicoPrDaEsteira (o PR da issue e o PR da branch)', () => {
+  const daIssue = (n, numeroPR, ref) => prCru({
+    number: numeroPR, body: `${marcadorBot('pr')}\nCloses #${n}`, head: { ...prCru().head, ref },
+  });
+  const doDono = prCru({ number: 20, user: { ...TITULAR }, head: { ...prCru().head, ref: 'feature/7-x' } });
+
+  it('um só PR da esteira para a issue: ele, entre PRs de outras issues e do dono', () => {
+    const r = unicoPrDaEsteira([daIssue(8, 10, 'esteira/8-x'), prCru(), doDono], CONFIG, { issue: 7 });
+    assert.equal(r.pr.number, 9);
+    assert.equal(r.issue, 7);
+    assert.equal(r.motivo, '');
+  });
+  it('nenhum ou dois PRs da esteira para a issue: não escolhe, e diz por quê', () => {
+    assert.equal(unicoPrDaEsteira([doDono, prCru({ state: 'closed' })], CONFIG, { issue: 7 }).motivo,
+      'nenhum PR da esteira aberto para a issue #7');
+    assert.equal(unicoPrDaEsteira([prCru(), daIssue(7, 11, 'esteira/7-filtro-t2')], CONFIG, { issue: 7 }).motivo,
+      'mais de um PR da esteira aberto para a issue #7 (#9, #11): feche os que sobram');
+    assert.equal(unicoPrDaEsteira(undefined, CONFIG, { issue: 7 }).pr, null);
+  });
+  it('pela branch: só o PR daquela branch', () => {
+    const lista = [prCru(), daIssue(7, 11, 'esteira/7-filtro-t2')];
+    assert.equal(unicoPrDaEsteira(lista, CONFIG, { branch: 'esteira/7-filtro-t2' }).pr.number, 11);
+    assert.equal(unicoPrDaEsteira(lista, CONFIG, { branch: 'esteira/9-y' }).motivo, 'nenhum PR da esteira aberto para a branch');
   });
 });
 
@@ -230,26 +349,38 @@ describe('decidir · corrigir-ci', () => {
       },
     },
   });
-  const pr = { numero: 9, estado: 'open', branch: 'esteira/7-filtro', mesmoRepo: true, corpo: 'Closes #7' };
-  const corrigir = (evento, extra = {}) => decidir({ modo: 'corrigir-ci', evento, config: CONFIG, pr, topoAtual: 'abc', comentarios: [], ...extra });
+  const corrigir = (evento, extra = {}) => decidir({ modo: 'corrigir-ci', evento, config: CONFIG, prs: [prCru()], topoAtual: 'abc', comentarios: [], ...extra });
 
   it('falha de push do app do Claude numa branch da esteira → corrige', () => {
     const r = corrigir(wr());
     assert.equal(r.rodar, true);
     assert.equal(r.acao, 'corrigir');
     assert.equal(r.pr, 9);
+    assert.equal(r.issue, 7);
   });
   it('trailer Esteira-Correcao: ci no topo → só avisa', () => {
     const r = corrigir(wr({ head_commit: { message: 'fix: teste\n\nEsteira-Correcao: ci' } }));
     assert.equal(r.rodar, false);
     assert.equal(r.acao, 'avisar_de_novo');
   });
-  it('fork, sucesso, push de estranho ou commit antigo → ignora', () => {
+  it('fork, sucesso, push de estranho, commit antigo ou nenhum PR → ignora', () => {
     assert.equal(corrigir(wr({ head_repository: { full_name: 'outro/repo' } })).rodar, false);
     assert.equal(corrigir(wr({ conclusion: 'success' })).rodar, false);
     assert.equal(corrigir(wr({ actor: ESTRANHO })).rodar, false);
     assert.equal(corrigir(wr(), { topoAtual: 'def' }).rodar, false);
-    assert.equal(corrigir(wr(), { pr: null }).rodar, false);
+    assert.equal(corrigir(wr(), { prs: [] }).motivo, 'nenhum PR da esteira aberto para a branch');
+  });
+  it('só o PR da esteira da branch conta: o do dono primeiro na lista não é escolhido, e dois PRs da esteira → ignora', () => {
+    const doDono = prCru({ number: 20, user: { ...TITULAR } });
+    assert.equal(corrigir(wr(), { prs: [doDono] }).motivo, 'nenhum PR da esteira aberto para a branch');
+    const outraBranch = prCru({ head: { ...prCru().head, ref: 'esteira/7-filtro-t2' } });
+    assert.equal(corrigir(wr(), { prs: [outraBranch] }).motivo, 'nenhum PR da esteira aberto para a branch');
+    const r = corrigir(wr(), { prs: [doDono, prCru()] });
+    assert.equal(r.rodar, true);
+    assert.equal(r.pr, 9);
+    const dois = corrigir(wr(), { prs: [prCru(), prCru({ number: 11 })] });
+    assert.equal(dois.rodar, false);
+    assert.equal(dois.motivo, 'mais de um PR da esteira aberto para a branch (#9, #11): feche os que sobram');
   });
   it('CI de branch que não é esteira/<n>-<slug> → ignora, com o motivo', () => {
     for (const branch of ['feature/7-filtro', 'fix/7-filtro', 'main', 'trunk', undefined]) {
@@ -572,65 +703,17 @@ describe('relatorioDeConfigInvalida', () => {
   });
 });
 
-/** Saídas gravadas no GITHUB_OUTPUT (nome<<DELIMITADOR, valor, DELIMITADOR). */
-function lerSaidas(texto) {
-  const saidas = {};
-  const linhas = texto.split('\n');
-  for (let i = 0; i < linhas.length; i++) {
-    const m = /^([A-Za-z_][A-Za-z0-9_-]*)<<(ESTEIRA_[0-9a-f-]+)$/.exec(linhas[i]);
-    if (!m) continue;
-    const valor = [];
-    for (i += 1; i < linhas.length && linhas[i] !== m[2]; i++) valor.push(linhas[i]);
-    saidas[m[1]] = valor.join('\n');
-  }
-  return saidas;
-}
-
 describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
-  // Sem token e sem rede. O config é lido antes do evento e da API: um inválido falha antes de tudo (nem há
-  // GITHUB_EVENT_PATH), e um válido com uma pessoa de fora para no filtro barato, sem chamar a API.
-  /** conteudo: o texto do .esteira/config.json; undefined = sem o arquivo; null = uma pasta no lugar dele. */
-  function rodarDecidir(conteudo, evento) {
-    const pasta = mkdtempSync(join(tmpdir(), 'esteira-decidir-'));
-    try {
-      if (conteudo === null) mkdirSync(join(pasta, '.esteira', 'config.json'), { recursive: true });
-      else if (conteudo !== undefined) {
-        mkdirSync(join(pasta, '.esteira'));
-        writeFileSync(join(pasta, '.esteira', 'config.json'), conteudo);
-      }
-      const resumo = join(pasta, 'resumo.md');
-      const saida = join(pasta, 'saida.txt');
-      const env = { ...process.env, GITHUB_STEP_SUMMARY: resumo, GITHUB_OUTPUT: saida, GITHUB_REPOSITORY: REPOSITORIO };
-      for (const nome of ['GITHUB_EVENT_PATH', 'GITHUB_EVENT_NAME', 'GITHUB_ACTOR', 'GITHUB_TOKEN', 'ESTEIRA_TOKEN', 'NODE_TEST_CONTEXT']) {
-        delete env[nome];
-      }
-      if (evento) {
-        env.GITHUB_EVENT_PATH = join(pasta, 'evento.json');
-        env.GITHUB_EVENT_NAME = evento.nome;
-        writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify(evento.payload));
-      }
-      const r = spawnSync(process.execPath, [SCRIPT, 'triagem'], { cwd: pasta, env, encoding: 'utf8' });
-      const conteudoDe = (arquivo) => (existsSync(arquivo) ? readFileSync(arquivo, 'utf8') : '');
-      const anotacoes = (texto) => String(texto ?? '').split('\n').filter((linha) => linha.startsWith('::error::'));
-      return {
-        status: r.status,
-        stderr: String(r.stderr ?? ''),
-        erros: anotacoes(r.stderr),
-        total: anotacoes(r.stdout).length + anotacoes(r.stderr).length,
-        resumo: conteudoDe(resumo),
-        output: conteudoDe(saida),
-      };
-    } finally {
-      rmSync(pasta, { recursive: true, force: true });
-    }
-  }
+  // Com o GitHub falso do cli-decidir.mjs e sem rede. O config é lido antes do evento e da API: um inválido falha
+  // antes de tudo (nem há GITHUB_EVENT_PATH), e um válido com uma pessoa de fora para no filtro barato, sem chamar a API.
 
-  it('config válido e pessoa de fora: não roda, sem API, e as saídas do config vão para o GITHUB_OUTPUT', () => {
-    const r = rodarDecidir(JSON.stringify(CONFIG), eventoComentario('oi', { user: ESTRANHO }));
+  it('config válido e pessoa de fora: não roda, sem API, e as saídas do config vão para o GITHUB_OUTPUT', async () => {
+    const r = await rodarDecidir({ evento: eventoComentario('oi', { user: ESTRANHO }) });
     assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.chamadas, []);
     assert.deepEqual(r.erros, []);
     assert.equal(r.resumo, '');
-    const saidas = lerSaidas(r.output);
+    const { saidas } = r;
     assert.equal(saidas.rodar, 'false');
     assert.equal(saidas.motivo, 'pessoa não autorizada');
     assert.equal(saidas.pessoas_responder, 'pessoa-a');
@@ -639,9 +722,128 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     assert.equal(saidas.canal, 'nenhum');
   });
 
-  it('12 erros: sai 1 com 10 ::error:: (9 erros e a frase final), o resumo traz todos e nenhuma saída é gravada', () => {
+  // Um ajuste e um corrigir-ci que rodam até o fim: contrato certo, credencial ok e a base protegida.
+  const API = `/repos/${REPOSITORIO}`;
+  const REGRAS_OK = [
+    { type: 'pull_request', parameters: { required_approving_review_count: 1, require_code_owner_review: true, dismiss_stale_reviews_on_push: true } },
+    { type: 'non_fast_forward' },
+    { type: 'required_status_checks', parameters: { required_status_checks: CONFIG.ci.checks.map((context) => ({ context })) } },
+  ];
+  const contrato = (fluxo) => ({
+    GITHUB_ACTOR: TITULAR.login,
+    CHAMADOR: CONTRATO,
+    WORKFLOW_REF: `${REPOSITORIO}/.github/workflows/esteira-${fluxo}.yml@refs/heads/${CONFIG.branches.base}`,
+    CREDENCIAL: 'ok',
+  });
+  const comRepositorio = (evento) => ({
+    ...evento,
+    payload: { ...evento.payload, repository: { full_name: REPOSITORIO, default_branch: CONFIG.branches.base } },
+  });
+  const comentarioNoPR = (texto, user = TITULAR) => comRepositorio(eventoComentario(texto, { user, numero: 9, pr: true }));
+
+  it('ajustar: lê o PR cru (GET pulls/9), confere que é da esteira e roda com a branch e a issue dele', async () => {
+    const r = await rodarDecidir({
+      modo: 'ajustar',
+      evento: comentarioNoPR('@Claude troca o texto do botão'),
+      env: contrato('ajustar'),
+      rotas: {
+        [`GET ${API}/pulls/9`]: prCru(),
+        [`GET ${API}/rules/branches/trunk`]: REGRAS_OK,
+        [`GET ${API}/issues/7`]: { number: 7, title: 'Filtro de concluídas' },
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.chamadas.map((c) => `${c.metodo} ${c.caminho}`), [
+      `GET ${API}/pulls/9`, `GET ${API}/issues/7`, `GET ${API}/rules/branches/trunk`,
+    ]);
+    assert.deepEqual(
+      { rodar: r.saidas.rodar, acao: r.saidas.acao, pr: r.saidas.pr, branch: r.saidas.branch, issue: r.saidas.issue },
+      { rodar: 'true', acao: 'ajustar', pr: '9', branch: 'esteira/7-filtro', issue: '7' },
+    );
+    assert.match(r.saidas.linha, / #7 Filtro de concluídas$/);
+  });
+
+  it('ajustar: PR que não é da esteira (aberto por uma pessoa) fica verde, com o motivo, sem contrato nem base', async () => {
+    const r = await rodarDecidir({
+      modo: 'ajustar',
+      evento: comentarioNoPR('@claude troca'),
+      rotas: { [`GET ${API}/pulls/9`]: prCru({ user: { ...TITULAR } }) },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.chamadas.map((c) => c.caminho), [`${API}/pulls/9`]);
+    assert.equal(r.saidas.rodar, 'false');
+    assert.equal(r.saidas.motivo, 'PR não foi aberto pela esteira');
+    assert.equal(r.saidas.branch, '');
+    assert.deepEqual(r.avisos, ['::notice::ajustar: não roda (ignorar: PR não foi aberto pela esteira)']);
+  });
+
+  it('ajustar: sem o gatilho da regra, ou comentário numa linha do código, para no filtro, sem API', async () => {
+    const revisao = comentarioNoPR('@claude troca');
+    for (const [evento, motivo] of [
+      [comentarioNoPR('fulano@claude.invalid'), 'sem @claude'],
+      [comentarioNoPR('> @claude troca\n\nvaleu'), 'sem @claude'],
+      [{ ...revisao, nome: 'pull_request_review_comment' }, 'evento não tratado: pull_request_review_comment'],
+    ]) {
+      const r = await rodarDecidir({ modo: 'ajustar', evento });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(r.chamadas, [], motivo);
+      assert.equal(r.saidas.motivo, motivo);
+    }
+  });
+
+  const ciQueFalhou = () => comRepositorio({
+    nome: 'workflow_run',
+    payload: {
+      action: 'completed',
+      workflow_run: {
+        conclusion: 'failure',
+        event: 'push',
+        head_branch: 'esteira/7-filtro',
+        head_sha: 'b'.repeat(40),
+        head_repository: { full_name: REPOSITORIO },
+        head_commit: { message: 'feat: filtro' },
+        actor: { ...TITULAR },
+      },
+    },
+  });
+  const PRS_DA_BRANCH = `GET ${API}/pulls?state=open&head=${encodeURIComponent('pessoa-a:esteira/7-filtro')}`;
+
+  it('corrigir-ci: com o PR de uma pessoa primeiro na lista, escolhe o PR da esteira (antes era o primeiro)', async () => {
+    const r = await rodarDecidir({
+      modo: 'corrigir-ci',
+      evento: ciQueFalhou(),
+      env: contrato('corrigir-ci'),
+      rotas: {
+        [PRS_DA_BRANCH]: [prCru({ number: 20, user: { ...TITULAR } }), prCru()],
+        [`GET ${API}/git/matching-refs/heads/esteira/7-filtro`]: [{ ref: 'refs/heads/esteira/7-filtro', object: { sha: 'b'.repeat(40) } }],
+        [`GET ${API}/issues/9/comments?per_page=100&page=1`]: [],
+        [`GET ${API}/rules/branches/trunk`]: REGRAS_OK,
+        [`GET ${API}/issues/7`]: { number: 7, title: 'Filtro de concluídas' },
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.saidas.rodar, 'true');
+    assert.equal(r.saidas.acao, 'corrigir');
+    assert.equal(r.saidas.pr, '9');
+    assert.equal(r.saidas.issue, '7');
+    assert.ok(!r.chamadas.some((c) => c.caminho.includes('/issues/20/')), 'leu o PR da pessoa');
+  });
+
+  it('corrigir-ci: dois PRs da esteira na branch fica verde, com o motivo, sem ler a branch nem os comentários', async () => {
+    const r = await rodarDecidir({
+      modo: 'corrigir-ci',
+      evento: ciQueFalhou(),
+      rotas: { [PRS_DA_BRANCH]: [prCru(), prCru({ number: 11 })] },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.chamadas.map((c) => `${c.metodo} ${c.caminho}`), [PRS_DA_BRANCH]);
+    assert.equal(r.saidas.rodar, 'false');
+    assert.equal(r.saidas.motivo, 'mais de um PR da esteira aberto para a branch (#9, #11): feche os que sobram');
+  });
+
+  it('12 erros: sai 1 com 10 ::error:: (9 erros e a frase final), o resumo traz todos e nenhuma saída é gravada', async () => {
     const extras = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`extra${i + 1}`, i]));
-    const r = rodarDecidir(JSON.stringify({ ...CONFIG, ...extras }));
+    const r = await rodarDecidir({ config: JSON.stringify({ ...CONFIG, ...extras }) });
     assert.equal(r.status, 1);
     assert.equal(r.total, MAX_ANOTACOES_CONFIG);
     assert.deepEqual(r.erros, [
@@ -653,8 +855,8 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     assert.equal(r.output, '');
   });
 
-  it('config da v1, ou sem o arquivo: 1 erro, que diz o que fazer, e nenhuma saída', () => {
-    const v1 = rodarDecidir(JSON.stringify({ versao: 1, pessoas: {}, branch_base: 'trunk', max_rodadas_perguntas: 2 }));
+  it('config da v1, ou sem o arquivo: 1 erro, que diz o que fazer, e nenhuma saída', async () => {
+    const v1 = await rodarDecidir({ config: JSON.stringify({ versao: 1, pessoas: {}, branch_base: 'trunk', max_rodadas_perguntas: 2 }) });
     assert.equal(v1.status, 1);
     assert.deepEqual(v1.erros, [
       '::error::config inválida: versao: a versão 1 não é aceita; veja o exemplo da v2 em modelos/config.json do núcleo',
@@ -663,7 +865,7 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     assert.match(v1.resumo, /veja o exemplo da v2 em modelos\/config\.json/);
     assert.equal(v1.output, '');
 
-    const sem = rodarDecidir(undefined);
+    const sem = await rodarDecidir({ config: false });
     assert.equal(sem.status, 1);
     assert.deepEqual(sem.erros, [
       '::error::config inválida: falta o .esteira/config.json na branch padrão',
@@ -672,12 +874,53 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     assert.equal(sem.output, '');
   });
 
-  it('erro que não é de config (uma pasta no lugar do arquivo) sobe como está: sem resumo e sem saída', () => {
-    const r = rodarDecidir(null);
+  it('erro que não é de config (uma pasta no lugar do arquivo) sobe como está: sem resumo e sem saída', async () => {
+    const r = await rodarDecidir({ config: null });
     assert.equal(r.status, 1);
     assert.equal(r.erros.length, 1, r.erros.join('\n'));
     assert.match(r.erros[0], /^::error::EISDIR/);
     assert.equal(r.resumo, '');
     assert.equal(r.output, '');
+  });
+});
+
+describe('ambiente dos testes de CLI (cli-decidir.mjs)', () => {
+  it('nada do processo pai vaza para o filho: o runner do GitHub define variáveis que o Mac não tem', () => {
+    const pai = {
+      PATH: '/bin',
+      GITHUB_TRIGGERING_ACTOR: 'alguem-de-fora',
+      GITHUB_RUN_ATTEMPT: '2',
+      ESTEIRA_DESLIGADA: 'true',
+      CREDENCIAL: 'ok',
+      CHAVE_APP: 'ok',
+      GITHUB_TOKEN: 'x',
+      NODE_OPTIONS: '--require ./x.cjs',
+      // Fora da lista, pelos prefixos: um nome novo do runner, o git de um gancho, uma variável nova da esteira.
+      GITHUB_QUALQUER_COISA: 'x',
+      RUNNER_TEMP: '/tmp/x',
+      RUNNER_DEBUG: '1',
+      GIT_DIR: '/outro/.git',
+      GIT_INDEX_FILE: '/outro/index',
+      GIT_CONFIG_COUNT: '1',
+      ESTEIRA_QUALQUER: 'x',
+    };
+    assert.deepEqual(montarAmbiente(pai, { CHAMADOR: '1', GITHUB_ACTOR: undefined }), { PATH: '/bin', CHAMADOR: '1' });
+    // O que o teste pede entra, mesmo com um dos prefixos.
+    assert.deepEqual(montarAmbiente(pai, { GIT_CONFIG_NOSYSTEM: '1' }), { PATH: '/bin', GIT_CONFIG_NOSYSTEM: '1' });
+    assert.deepEqual(PREFIXOS_LIMPOS, ['GITHUB_', 'RUNNER_', 'GIT_', 'ESTEIRA_']);
+  });
+
+  it('toda variável que os scripts do portão leem está na lista LIMPAR ou num dos prefixos', () => {
+    const lidas = new Set();
+    // Também os módulos que o preparar-claude importa: eles leem pelo `env` que recebem por parâmetro.
+    for (const arquivo of ['autorizar.mjs', 'preparar-claude.mjs', 'lib.mjs', 'config.mjs', 'contexto.mjs', 'montar-args.mjs']) {
+      const texto = readFileSync(new URL(`../${arquivo}`, import.meta.url), 'utf8');
+      for (const m of texto.matchAll(/\benv\??\.([A-Z][A-Z0-9_]*)\b/g)) lidas.add(m[1]);
+      for (const m of texto.matchAll(/\benv\[\s*['"`]([A-Z][A-Z0-9_]*)['"`]\s*\]/g)) lidas.add(m[1]);
+    }
+    assert.ok(lidas.has('GITHUB_EVENT_NAME') && lidas.has('ESTEIRA_TOKEN'), 'a varredura não achou o que já se sabe');
+    assert.deepEqual([...lidas].filter((nome) => !vaiLimpo(nome)), []);
+    // A lista não depende só dos prefixos: os nomes que o portão já lê estão nela, um por um.
+    assert.deepEqual([...lidas].filter((nome) => !LIMPAR.includes(nome)), []);
   });
 });

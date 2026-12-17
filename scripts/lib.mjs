@@ -657,6 +657,82 @@ export function ehBranchDaEsteira(branch) {
 }
 
 // ---------------------------------------------------------------------------
+// Gatilho do ajuste e PR da esteira (portões do ajustar e do corrigir-ci)
+// ---------------------------------------------------------------------------
+
+/**
+ * A regra do claude-code-action para a frase num comentário (checkContainsTrigger, no pin do núcleo): "@claude" sem
+ * diferenciar maiúsculas, com o começo ou um espaço antes, e um espaço, [.,!?;:] ou o fim depois. Constante do
+ * contrato. Sem "g" (o .test não guarda estado) e sem "m" (o começo e o fim são os da linha que recebe).
+ */
+export const REGRA_GATILHO = /(^|\s)@claude([\s.,!?;:]|$)/i;
+
+/** Linha citada (a resposta com "> "): a mesma regra do normalizarComando. */
+const LINHA_CITADA = /^\s*>/;
+
+/**
+ * O comentário pede o ajuste? A regra do gatilho em cada linha do corpo CRU que não é citada. Em modo agente o action
+ * não confere o gatilho, então este é o único portão do "@claude".
+ * - Casar numa linha implica casar no corpo inteiro (o começo e o fim de uma linha são o começo do corpo ou um \r ou
+ *   \n, que estão no \s da regra): o portão nunca diz sim onde o action diria não.
+ * - Citada é a linha que o normalizarComando corta (separada por \n ou \r\n) e também cada pedaço dela separado por
+ *   um \r sozinho, que o Markdown mostra como outra linha: as duas regras juntas, o lado seguro.
+ * - Não tira os comentários HTML antes: em "foo <!-- -->@claude", tirar criaria um gatilho que o corpo cru não tem.
+ * Fora de string: false.
+ */
+export function contemGatilho(corpo) {
+  if (typeof corpo !== 'string') return false;
+  return corpo.split(/\r?\n/).some((linha) => !LINHA_CITADA.test(linha)
+    && linha.split('\r').some((pedaco) => !LINHA_CITADA.test(pedaco) && REGRA_GATILHO.test(pedaco)));
+}
+
+/** Motivo quando o PR ou a CI é de uma branch que não é da esteira (ehBranchDaEsteira). */
+export const MOTIVO_BRANCH_DE_FORA = 'branch não é da esteira (esteira/<n>-<slug>)';
+
+/**
+ * Por que o PR (o objeto cru da API) não é da esteira, ou '' quando é. O primeiro teste que falha dá o motivo. O PR
+ * da esteira é o que o abrir-pr abre: aberto, do próprio repositório, do github-actions[bot] (tipo Bot), com o
+ * marcador tipo=pr na 1ª linha, de esteira/<n>-<slug> para a base do config e com o "Closes #<n>" da mesma issue (o
+ * primeiro fechamento do corpo: o texto do Claude chega com os fechamentos neutralizados). Sem config, lança.
+ */
+export function motivoForaDaEsteira(pr, config) {
+  const base = config?.branches?.base;
+  if (typeof base !== 'string' || !REGEX_BASE.test(base)) throw new Error('ehPrDaEsteira: falta o config (branches.base)');
+  if (!pr || typeof pr !== 'object') return 'PR não encontrado';
+  if (pr.state !== 'open') return 'PR não está aberto';
+  const cabeca = pr.head?.repo?.full_name;
+  if (typeof cabeca !== 'string' || !cabeca || cabeca !== pr.base?.repo?.full_name) return 'PR de fork';
+  if (!ehAutorDaEsteira(pr.user)) return 'PR não foi aberto pela esteira';
+  if (lerMarcadorBot(pr.body)?.tipo !== 'pr') return 'PR sem o marcador da esteira';
+  const numero = numeroDaBranch(pr.head?.ref);
+  if (numero === null) return MOTIVO_BRANCH_DE_FORA;
+  if (pr.base?.ref !== base) return `PR não é para a base do config (${base})`;
+  if (extrairCloses(pr.body) !== numero) return `o PR não fecha a issue da branch (falta "Closes #${numero}")`;
+  return '';
+}
+
+/** Número da issue do PR da esteira (o da branch), ou null. Sem config, lança. */
+export function ehPrDaEsteira(pr, config) {
+  return motivoForaDaEsteira(pr, config) ? null : numeroDaBranch(pr.head.ref);
+}
+
+/**
+ * O único PR da esteira numa lista de PRs abertos (crus), filtrado pela issue ou pela branch:
+ * { pr, issue, motivo: '' }. Nenhum, ou mais de um: { pr: null, issue: null, motivo }.
+ */
+export function unicoPrDaEsteira(prs, config, { issue = null, branch = null } = {}) {
+  const achados = (Array.isArray(prs) ? prs : []).filter((pr) => {
+    const numero = ehPrDaEsteira(pr, config);
+    return numero !== null && (issue === null || numero === issue) && (branch === null || pr.head.ref === branch);
+  });
+  if (achados.length === 1) return { pr: achados[0], issue: numeroDaBranch(achados[0].head.ref), motivo: '' };
+  const alvo = issue !== null ? `a issue #${issue}` : 'a branch';
+  if (!achados.length) return { pr: null, issue: null, motivo: `nenhum PR da esteira aberto para ${alvo}` };
+  const numeros = achados.slice(0, 5).map((pr) => `#${pr.number}`).join(', ');
+  return { pr: null, issue: null, motivo: `mais de um PR da esteira aberto para ${alvo} (${numeros}): feche os que sobram` };
+}
+
+// ---------------------------------------------------------------------------
 // Consultas compostas
 // ---------------------------------------------------------------------------
 
