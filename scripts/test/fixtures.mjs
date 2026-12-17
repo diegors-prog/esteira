@@ -87,6 +87,25 @@ export function eventoDispatch(issue, sender = TITULAR) {
 
 export const ISSUE_ABERTA = Object.freeze({ numero: 7, estado: 'open', ehPR: false });
 
+/**
+ * Um PR da esteira como a API devolve (GET pulls/{n} ou um item de GET pulls): o #9 da issue #7, aberto pelo
+ * github-actions[bot] na branch esteira/7-filtro, para a base do CONFIG, com o marcador e o "Closes #7" que o abrir-pr
+ * escreve. extra troca campos inteiros (head, base, user...).
+ */
+export function prCru(extra = {}) {
+  return {
+    number: 9,
+    state: 'open',
+    title: 'feat: filtro de concluídas (#7)',
+    user: { ...BOT_ACTIONS },
+    body: '<!-- esteira:bot tipo=pr -->\n## O que mudou\nFiltro.\n\nCloses #7\n',
+    head: { ref: 'esteira/7-filtro', sha: 'a'.repeat(40), repo: { full_name: REPOSITORIO } },
+    base: { ref: CONFIG.branches.base, repo: { full_name: REPOSITORIO } },
+    html_url: `https://github.com/${REPOSITORIO}/pull/9`,
+    ...extra,
+  };
+}
+
 export function saidaTriagemProposta(extra = {}) {
   return {
     acao: 'propor',

@@ -14,11 +14,13 @@
 import { execFileSync } from 'node:child_process';
 import { ErroDeConfig, lerConfigDoArquivo, resumoDosErros, validarConfig } from './config.mjs';
 import {
+  MOTIVO_BRANCH_DE_FORA,
   REGEX_BASE,
   anexarResumo,
   caminhoRepo,
   comandoAnotacao,
   contarMarcadores,
+  contemGatilho,
   ehBot,
   ehBranchDaEsteira,
   ehComando,
@@ -29,13 +31,16 @@ import {
   lerEvento,
   linhaAviso,
   linhaAvisoPR,
+  motivoForaDaEsteira,
   nomesLabels,
+  numeroDaBranch,
   paginar,
   pode,
   regrasFaltandoNaBase,
   repo,
   rodarCli,
   ultimaPausa,
+  unicoPrDaEsteira,
 } from './lib.mjs';
 
 export const MODOS = Object.freeze(['triagem', 'implementar', 'ajustar', 'corrigir-ci']);
@@ -43,8 +48,6 @@ export const MODOS = Object.freeze(['triagem', 'implementar', 'ajustar', 'corrig
 export const BOT_DISPATCH = 'github-actions[bot]';
 /** Quem faz push nas branches da esteira (app do Claude). */
 export const BOTS_CI = Object.freeze(['claude[bot]']);
-/** Motivo quando o PR ou a CI é de uma branch que não é da esteira (ehBranchDaEsteira, do lib). */
-const MOTIVO_BRANCH_DE_FORA = 'branch não é da esteira (esteira/<n>-<slug>)';
 /** Teto de correções automáticas de CI por PR (cinto de segurança além do trailer). */
 export const MAX_CORRECOES_CI = 3;
 export const TRAILER_CI = /^Esteira-Correcao:\s*ci\s*$/im;
@@ -121,12 +124,15 @@ export function filtroInicial({ modo, evento, config, ator }) {
   }
 
   if (modo === 'ajustar') {
-    if (nome !== 'issue_comment' && nome !== 'pull_request_review_comment') return ignorar(`evento não tratado: ${nome}`);
+    // Só issue_comment: o comentário numa linha do código (pull_request_review_comment) roda de refs/pull/N/merge, que
+    // o contrato sempre recusaria, e fica de fora (desenho 1.2).
+    if (nome !== 'issue_comment') return ignorar(`evento não tratado: ${nome}`);
     if (p.action !== 'created') return ignorar('ação de comentário não tratada');
-    if (nome === 'issue_comment' && !p.issue?.pull_request) return ignorar('comentário não é em PR');
+    if (!p.issue?.pull_request) return ignorar('comentário não é em PR');
     if (ehBot(p.comment?.user)) return ignorar('autor é bot');
     if (temMarcadorBot(p.comment?.body)) return ignorar('comentário da esteira');
-    if (!String(p.comment?.body ?? '').includes('@claude')) return ignorar('sem @claude');
+    // Em modo agente o action não confere o gatilho: este é o único portão do "@claude" (contemGatilho, do lib).
+    if (!contemGatilho(p.comment?.body)) return ignorar('sem @claude');
     if (!pode(config, p.comment?.user?.login, 'responder')) return ignorar('pessoa não autorizada');
     return null;
   }
@@ -227,20 +233,20 @@ function decidirImplementar({ evento, config, labels, comentarios, ator, issue: 
   return ignorar(`evento não tratado: ${evento.nome}`, base);
 }
 
-function decidirAjustar({ pr }) {
-  if (!pr?.numero) return ignorar('PR não encontrado');
-  const base = { pr: pr.numero, branch: pr.branch ?? '', issue: extrairCloses(pr.corpo) };
-  if (pr.estado !== 'open') return ignorar('PR não está aberto', base);
-  if (!pr.mesmoRepo) return ignorar('PR de fork', base);
-  if (!ehBranchDaEsteira(pr.branch)) return ignorar(MOTIVO_BRANCH_DE_FORA, base);
-  return rodar('ajustar', base);
+/** O PR cru da API (GET pulls/{n}). A branch e a issue só saem de um PR da esteira (motivoForaDaEsteira, do lib). */
+function decidirAjustar({ config, pr }) {
+  const motivo = motivoForaDaEsteira(pr, config);
+  if (motivo) return ignorar(motivo, { pr: Number.isInteger(pr?.number) ? pr.number : null });
+  return rodar('ajustar', { pr: pr.number, branch: pr.head.ref, issue: numeroDaBranch(pr.head.ref) });
 }
 
-function decidirCorrigirCi({ evento, pr, topoAtual, comentarios }) {
+/** prs: os PRs abertos da branch, crus (GET pulls?state=open&head=...). Só o único PR da esteira da branch conta. */
+function decidirCorrigirCi({ evento, config, prs, topoAtual, comentarios }) {
   const wr = evento.payload?.workflow_run ?? {};
   const base = { branch: wr.head_branch ?? '' };
-  if (!pr?.numero) return ignorar('sem PR aberto para a branch', base);
-  Object.assign(base, { pr: pr.numero, issue: extrairCloses(pr.corpo) });
+  const escolha = unicoPrDaEsteira(prs, config, { branch: wr.head_branch });
+  if (!escolha.pr) return ignorar(escolha.motivo, base);
+  Object.assign(base, { pr: escolha.pr.number, issue: escolha.issue });
   if (!topoAtual) return ignorar('a branch não existe mais', base);
   if (topoAtual !== wr.head_sha) return ignorar('há commit mais novo na branch; a próxima CI decide', base);
   if (TRAILER_CI.test(String(wr.head_commit?.message ?? ''))) {
@@ -260,7 +266,8 @@ function decidirCorrigirCi({ evento, pr, topoAtual, comentarios }) {
  *  - labels, comentarios: da issue (frescos da API)
  *  - ator: github.actor
  *  - issue (opcional): { numero, estado, ehPR }
- *  - pr (ajustar/corrigir-ci): { numero, estado, branch, mesmoRepo, corpo }
+ *  - pr (ajustar): o PR cru da API (GET pulls/{n})
+ *  - prs (corrigir-ci): os PRs abertos da branch, crus (GET pulls?state=open&head=...)
  *  - topoAtual (corrigir-ci): sha atual da branch
  * Saída: { rodar, issue, motivo, acao, rodada, ... }
  */
@@ -464,15 +471,16 @@ async function main() {
       saidas.titulo = contexto.issue.titulo ?? '';
       saidas.linha = linhaAviso(repo(), numero, saidas.titulo);
     } else if (modo === 'ajustar') {
-      const numeroPR = evento.payload.issue?.number ?? evento.payload.pull_request?.number;
-      const pr = resumirPR(await gh('GET', `${caminhoRepo()}/pulls/${numeroPR}`));
+      // O filtro garante um issue_comment num PR: o número da issue é o do PR.
+      const pr = await gh('GET', `${caminhoRepo()}/pulls/${numeroDoEvento(evento)}`);
       resultado = decidir({ modo, evento, config, ator, pr });
-      if (resultado.rodar) saidas.linha = await linhaPara(pr);
+      if (resultado.rodar) saidas.linha = await linhaPara(resumirPR(pr));
     } else {
       const wr = evento.payload.workflow_run;
       const dono = repo().split('/')[0];
       const abertos = await gh('GET', `${caminhoRepo()}/pulls?state=open&head=${encodeURIComponent(`${dono}:${wr.head_branch}`)}`);
-      const pr = Array.isArray(abertos) && abertos[0] ? resumirPR(abertos[0]) : null;
+      const escolhido = unicoPrDaEsteira(abertos, config, { branch: wr.head_branch }).pr;
+      const pr = escolhido ? resumirPR(escolhido) : null;
       let topoAtual = null;
       let comentarios = [];
       if (pr) {
@@ -481,7 +489,7 @@ async function main() {
         topoAtual = (refs ?? []).find((r) => r.ref === `refs/heads/${wr.head_branch}`)?.object?.sha ?? null;
         comentarios = await paginar(`${caminhoRepo()}/issues/${pr.numero}/comments`);
       }
-      resultado = decidir({ modo, evento, config, ator, pr, topoAtual, comentarios });
+      resultado = decidir({ modo, evento, config, ator, prs: abertos, topoAtual, comentarios });
       if (pr && (resultado.rodar || resultado.acao === 'avisar_de_novo')) saidas.linha = await linhaPara(pr);
     }
   }
