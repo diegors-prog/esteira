@@ -6,8 +6,12 @@
 // o decidir e este job executaria ganchos e servidores MCP da branch fora do isolamento. Por isso o checkout é pelo
 // SHA, nunca pelo nome da branch.
 //
+// O freio e a reexecução por quem não é o titular são conferidos de novo aqui: no "Re-run failed jobs" o GitHub não roda
+// o decidir outra vez e reaproveita as saídas dele.
+//
 // CLI: node preparar-claude.mjs triagem
-//   env: ESTEIRA_CONFIG, SHA, ISSUE, RODADA, MODELO, NUCLEO, RUNNER_TEMP, GITHUB_TOKEN (leitura)
+//   env: ESTEIRA_DESLIGADA (o freio), ESTEIRA_CONFIG, SHA, ISSUE, RODADA, MODELO, NUCLEO, RUNNER_TEMP, GITHUB_TOKEN
+//        (leitura), GITHUB_ACTOR e GITHUB_TRIGGERING_ACTOR (do runner)
 //   saídas: pronto, motivo, prompt, claude_args
 
 import { execFileSync } from 'node:child_process';
@@ -15,7 +19,9 @@ import { copyFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { lerConfig } from './config.mjs';
 import { gravarContextoDaIssue } from './contexto.mjs';
-import { ehExecucaoDireta, escreverSaida, inteiroPositivo, rodarCli, truncar } from './lib.mjs';
+import {
+  ehExecucaoDireta, escreverSaida, freioLigado, inteiroPositivo, MOTIVO_FREIO, motivoDaReexecucao, rodarCli, truncar,
+} from './lib.mjs';
 import { montarArgs } from './montar-args.mjs';
 
 export const PASTA_SAIDA = '.esteira/saida';
@@ -36,10 +42,14 @@ export function motivoDoCheckout(head, sha) {
 
 async function preparar(fluxo, env) {
   if (fluxo !== 'triagem') throw new Error(`fluxo ainda não suportado: ${fluxo}`);
+  // O freio antes de tudo, como no decidir.
+  if (freioLigado(env.ESTEIRA_DESLIGADA)) return { pronto: false, motivo: MOTIVO_FREIO };
   const motivoCheckout = motivoDoCheckout(git(['rev-parse', 'HEAD']), env.SHA);
   if (motivoCheckout) return { pronto: false, motivo: motivoCheckout };
 
   const config = lerConfig(env);
+  const reexecucao = motivoDaReexecucao({ config, ator: env.GITHUB_ACTOR, disparador: env.GITHUB_TRIGGERING_ACTOR });
+  if (reexecucao) return { pronto: false, motivo: reexecucao };
   mkdirSync(PASTA_SAIDA, { recursive: true });
   copyFileSync(join(env.NUCLEO, 'runtime', 'contrato-especialista.md'), join(PASTA_SAIDA, 'contrato-especialista.md'));
 

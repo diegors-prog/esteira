@@ -69,8 +69,8 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
-      # A credencial do Claude só aparece aqui dentro desta expressão, que devolve ok, falta ou quebra. O freio é a
-      # variável ESTEIRA_DESLIGADA do repositório que chamou: o portão a confere antes de tudo.
+      # A credencial do Claude só aparece aqui dentro desta expressão, que devolve ok, falta, quebra ou espaco. O
+      # freio é a variável ESTEIRA_DESLIGADA do repositório que chamou: o portão a confere antes de tudo.
       - name: Portão (freio, pessoa, estado, contrato, credencial)
         id: portao
         env:
@@ -78,7 +78,7 @@ jobs:
           CHAMADOR: ${{ inputs.chamador }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
           ESTEIRA_DESLIGADA: ${{ vars.ESTEIRA_DESLIGADA }}
-          CREDENCIAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && 'falta' || (contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('"\n"')) || contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('"\r"'))) && 'quebra' || 'ok' }}
+          CREDENCIAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && 'falta' || (contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('"\n"')) || contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('"\r"'))) && 'quebra' || (contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, ' ') || contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('"\t"'))) && 'espaco' || 'ok' }}
         run: node "$NUCLEO/scripts/autorizar.mjs" triagem
 
   claude:
@@ -130,6 +130,8 @@ jobs:
           ISSUE: ${{ needs.decidir.outputs.issue }}
           RODADA: ${{ needs.decidir.outputs.rodada }}
           MODELO: ${{ needs.decidir.outputs.modelo }}
+          # O freio de novo: o "Re-run failed jobs" roda este job com as saídas antigas do decidir, sem rodá-lo.
+          ESTEIRA_DESLIGADA: ${{ vars.ESTEIRA_DESLIGADA }}
         run: node "$NUCLEO/scripts/preparar-claude.mjs" triagem
 
       - name: Isolamento e gancho

@@ -163,6 +163,37 @@ export function pode(config, login, permissao) {
   return false;
 }
 
+/** O login é o titular da credencial (auth.titular do config)? Sem diferenciar maiúsculas. */
+export function ehTitular(config, login) {
+  const titular = config?.auth?.titular;
+  return typeof login === 'string' && login !== '' && typeof titular === 'string' && titular.toLowerCase() === login.toLowerCase();
+}
+
+/**
+ * Login de bot do GitHub: <nome>[bot], com o nome de letras, números e hífens (sem começar nem acabar em hífen). Só
+ * um login assim entra na lista de bots de envio: uma pessoa ali passaria por cima das permissões.
+ */
+export const REGEX_LOGIN_DE_BOT = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?\[bot\]$/;
+
+export function ehLoginDeBot(login) {
+  return typeof login === 'string' && REGEX_LOGIN_DE_BOT.test(login);
+}
+
+/** Motivo quando alguém de fora reexecuta (Re-run) um run: quem reexecuta não é quem disparou nem o titular. */
+export const MOTIVO_REEXECUCAO = 'reexecução por quem não é o titular';
+
+/**
+ * Por que a reexecução não vale, ou '' quando vale. disparador é o GITHUB_TRIGGERING_ACTOR: num run normal é o próprio
+ * ator; num Re-run, quem clicou. Vale sem disparador, com o disparador igual ao ator (sem diferenciar maiúsculas) e
+ * com o titular reexecutando (até o run que o github-actions[bot] disparou, no desbloquear).
+ */
+export function motivoDaReexecucao({ config, ator, disparador }) {
+  if (typeof disparador !== 'string' || disparador === '') return '';
+  if (typeof ator === 'string' && ator.toLowerCase() === disparador.toLowerCase()) return '';
+  if (ehTitular(config, disparador)) return '';
+  return MOTIVO_REEXECUCAO;
+}
+
 /** Pessoa listada na config (qualquer permissão). */
 export function ehPessoaDaConfig(config, login) {
   if (typeof login !== 'string' || !login) return false;
