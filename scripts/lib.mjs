@@ -137,6 +137,22 @@ export function lerEvento(caminho = process.env.GITHUB_EVENT_PATH) {
   return JSON.parse(readFileSync(caminho, 'utf8'));
 }
 
+/**
+ * O freio (desenho 2.1): a variável do repositório alvo que desliga a esteira. O chamador a confere no if: e o portão
+ * de novo, antes de tudo, até do config. Só impede de COMEÇAR: o run que já passou do portão termina (para parar na
+ * hora, cancele o run).
+ */
+export const FREIO = 'ESTEIRA_DESLIGADA';
+export const MOTIVO_FREIO = `freio ligado (variável ${FREIO})`;
+
+/**
+ * O freio está ligado? "true" sem diferenciar maiúsculas (como a comparação do if: do chamador) e sem os brancos das
+ * pontas: " true " ou "TRUE" nunca soltam o freio. Qualquer outro valor, ou nenhum, deixa a esteira andar.
+ */
+export function freioLigado(valor) {
+  return typeof valor === 'string' && valor.trim().toLowerCase() === 'true';
+}
+
 /** Login com a permissão pedida na config? Comparação sem diferenciar maiúsculas (login do GitHub é assim). */
 export function pode(config, login, permissao) {
   if (typeof login !== 'string' || !login) return false;

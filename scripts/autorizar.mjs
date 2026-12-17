@@ -3,6 +3,8 @@
 // (anti-loop). Quando não roda, o motivo vira anotação do run: o log do job exige login, a anotação não.
 //
 // CLI: node autorizar.mjs triagem|implementar|ajustar|corrigir-ci
+// Freio primeiro: com ESTEIRA_DESLIGADA ligado, o portão só grava rodar, acao e motivo e sai verde, sem ler o config
+// nem chamar a API (o freio para tudo, até um repositório com o config quebrado).
 // Saídas: rodar, issue, motivo, acao, rodada, titulo, linha, pr, branch, pessoas_responder, sha e, do config v2
 // (saidasDoConfig), base, max_rodadas, config, node, modelo e canal.
 // O decidir é um dos leitores do .esteira/config.json (lido da branch padrão, antes do evento e da API). Config
@@ -14,7 +16,9 @@
 import { execFileSync } from 'node:child_process';
 import { ErroDeConfig, lerConfigDoArquivo, resumoDosErros, validarConfig } from './config.mjs';
 import {
+  FREIO,
   MOTIVO_BRANCH_DE_FORA,
+  MOTIVO_FREIO,
   REGEX_BASE,
   anexarResumo,
   caminhoRepo,
@@ -27,11 +31,13 @@ import {
   ehExecucaoDireta,
   escreverSaida,
   extrairCloses,
+  freioLigado,
   gh,
   lerEvento,
   linhaAviso,
   linhaAvisoPR,
   motivoForaDaEsteira,
+  nomeSeguro,
   nomesLabels,
   numeroDaBranch,
   paginar,
@@ -342,24 +348,46 @@ export function relatorioDeConfigInvalida(erros) {
 /** Versão do contrato que os chamadores deste núcleo passam em `with: { chamador: '1' }`. */
 export const CONTRATO = '1';
 
+/** Os fluxos com um chamador no repositório alvo: os 4 modos do portão e a guarda da base. */
+export const FLUXOS = Object.freeze([...MODOS, 'guarda']);
+
+/** O nome fixo do chamador de um fluxo, em .github/workflows/ do repositório alvo. Fluxo desconhecido lança. */
+export function arquivoDoChamador(fluxo) {
+  if (!FLUXOS.includes(fluxo)) throw new Error(`fluxo desconhecido: ${String(fluxo).slice(0, 20)}`);
+  return `esteira-${fluxo}.yml`;
+}
+
 const ATUALIZAR = 'rode /esteira:atualizar';
 
 /**
- * Erros do contrato (lista vazia = ok). O workflow_ref do chamador precisa ser o arquivo de nome fixo, na branch
- * padrão: isso barra um chamador editado noutra branch (workflow_dispatch) e o pull_request_review_comment, que roda
- * de refs/pull/N/merge.
+ * Erros do contrato (lista vazia = ok), uma frase por causa, e o "rode /esteira:atualizar" só quando atualizar
+ * resolve. O workflow_ref (<dono>/<repo>/<caminho>@<ref>) precisa ser o chamador de nome fixo deste repositório (o
+ * dono/repo sem diferenciar maiúsculas, o caminho exato), rodando da branch padrão: isso barra um chamador editado
+ * noutra branch (Run workflow) e o que roda de refs/pull/N/merge. Sem a branch padrão no evento, falha fechada. Os
+ * nomes que vêm de fora passam por nomeSeguro.
  */
 export function errosDoContrato({ modo, chamador, workflowRef, repositorio, base, padrao }) {
   const erros = [];
   if (chamador !== CONTRATO) {
     erros.push(`chamador desatualizado (contrato "${String(chamador ?? '').slice(0, 10)}", este núcleo usa "${CONTRATO}"): ${ATUALIZAR}`);
   }
-  const esperado = `${repositorio}/.github/workflows/esteira-${modo}.yml@refs/heads/${base}`;
-  if (workflowRef !== esperado) {
-    erros.push(`chamador com nome errado ou fora da branch padrão (esperava ${esperado}): ${ATUALIZAR}`);
+  const arquivo = `.github/workflows/${arquivoDoChamador(modo)}`;
+  const texto = typeof workflowRef === 'string' ? workflowRef : '';
+  const arroba = texto.indexOf('@');
+  const caminho = arroba === -1 ? texto : texto.slice(0, arroba);
+  const ref = arroba === -1 ? '' : texto.slice(arroba + 1);
+  const prefixo = `${repositorio}/`;
+  const desteRepositorio = caminho.length > prefixo.length && caminho.slice(0, prefixo.length).toLowerCase() === prefixo.toLowerCase();
+  if (!desteRepositorio || caminho.slice(prefixo.length) !== arquivo) {
+    erros.push(`o chamador precisa ser o ${arquivo} deste repositório (veio ${caminho ? nomeSeguro(caminho) : 'nenhum'}): ${ATUALIZAR}`);
+  } else if (ref !== `refs/heads/${base}`) {
+    erros.push(`o chamador rodou de ${ref ? nomeSeguro(ref) : 'lugar nenhum'}; a esteira só roda pelo chamador da branch padrão `
+      + `(${base}). No Run workflow, use a branch ${base}`);
   }
-  if (padrao && base !== padrao) {
-    erros.push(`a branch base do config (${base}) não é a branch padrão do repositório (${padrao})`);
+  if (typeof padrao !== 'string' || !padrao) {
+    erros.push('o evento não trouxe a branch padrão do repositório');
+  } else if (base !== padrao) {
+    erros.push(`a branch base do config (${base}) não é a branch padrão do repositório (${nomeSeguro(padrao)})`);
   }
   return erros;
 }
@@ -454,6 +482,14 @@ function lerConfigDoDecidir() {
 async function main() {
   const modo = process.argv[2];
   if (!MODOS.includes(modo)) throw new Error(`uso: node autorizar.mjs ${MODOS.join('|')}`);
+  // O freio vem antes de tudo: com ele ligado, nada é lido e nada roda (desenho 2.1).
+  if (freioLigado(process.env[FREIO])) {
+    console.log(linhaDaDecisao(modo, ignorar(MOTIVO_FREIO)));
+    escreverSaida('rodar', 'false');
+    escreverSaida('acao', 'ignorar');
+    escreverSaida('motivo', MOTIVO_FREIO);
+    return;
+  }
   // O config vem antes do evento e da API: config inválida falha aqui, sem saída nenhuma.
   const config = lerConfigDoDecidir();
   const doConfig = saidasDoConfig(config, modo);

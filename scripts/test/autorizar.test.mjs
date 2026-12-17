@@ -4,8 +4,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   CONTRATO,
+  FLUXOS,
   MAX_ANOTACOES_CONFIG,
   MODOS,
+  arquivoDoChamador,
   decidir,
   erroDaCredencial,
   errosDoContrato,
@@ -19,7 +21,10 @@ import {
   saidasDoConfig,
 } from '../autorizar.mjs';
 import { ErroDeConfig, resumoDosErros, validarConfig } from '../config.mjs';
-import { ehPrDaEsteira, marcadorBot, motivoForaDaEsteira, unicoPrDaEsteira } from '../lib.mjs';
+import { WORKFLOW_IMPLEMENTAR } from '../desbloquear.mjs';
+import {
+  FREIO, MOTIVO_FREIO, ehPrDaEsteira, freioLigado, marcadorBot, motivoForaDaEsteira, nomeSeguro, unicoPrDaEsteira,
+} from '../lib.mjs';
 import { montarCorpoPR } from '../mensagens.mjs';
 import {
   BOT_ACTIONS,
@@ -481,6 +486,22 @@ describe('pessoasCom', () => {
   });
 });
 
+describe('freio (ESTEIRA_DESLIGADA)', () => {
+  it('liga com "true" sem diferenciar maiúsculas e sem os brancos das pontas', () => {
+    for (const valor of ['true', 'TRUE', 'True', ' true ', 'true\n', '\ttrue']) assert.equal(freioLigado(valor), true, JSON.stringify(valor));
+  });
+  it('qualquer outra coisa, ou nada, deixa andar', () => {
+    for (const valor of ['', undefined, null, 'false', '1', 'sim', 'yes', 'truee', 'tru e', true, ['true']]) {
+      assert.equal(freioLigado(valor), false, JSON.stringify(valor));
+    }
+  });
+  it('o nome e o motivo', () => {
+    assert.equal(FREIO, 'ESTEIRA_DESLIGADA');
+    assert.equal(MOTIVO_FREIO, 'freio ligado (variável ESTEIRA_DESLIGADA)');
+    assert.ok(LIMPAR.includes(FREIO), 'o freio do pai vazaria para os testes de CLI');
+  });
+});
+
 describe('contrato do chamador', () => {
   const certo = {
     modo: 'triagem',
@@ -504,27 +525,118 @@ describe('contrato do chamador', () => {
     }
   });
 
-  it('chamador de outra branch, com outro nome, de outro fluxo ou de refs/pull', () => {
-    for (const workflowRef of [
-      'dono/repo/.github/workflows/esteira-triagem.yml@refs/heads/teste',
-      'dono/repo/.github/workflows/triagem.yml@refs/heads/main',
-      'dono/repo/.github/workflows/esteira-implementar.yml@refs/heads/main',
-      'dono/repo/.github/workflows/esteira-triagem.yml@refs/pull/3/merge',
-      'outro/repo/.github/workflows/esteira-triagem.yml@refs/heads/main',
-      '',
+  it('chamador certo rodando de outro lugar (outra branch, tag, refs/pull, outra caixa, sem ref): diz onde rodou e qual branch usar, sem mandar atualizar', () => {
+    const arquivo = 'dono/repo/.github/workflows/esteira-triagem.yml';
+    for (const [ref, mostrado] of [
+      ['@refs/heads/teste', 'refs/heads/teste'],
+      ['@refs/tags/v1', 'refs/tags/v1'],
+      ['@refs/pull/3/merge', 'refs/pull/3/merge'],
+      ['@refs/heads/Main', 'refs/heads/Main'],
+      ['@', 'lugar nenhum'],
+      ['', 'lugar nenhum'],
     ]) {
-      const erros = errosDoContrato({ ...certo, workflowRef });
-      assert.equal(erros.length, 1, workflowRef);
-      assert.match(erros[0], /fora da branch padrão/);
+      const erros = errosDoContrato({ ...certo, workflowRef: `${arquivo}${ref}` });
+      assert.deepEqual(erros, [
+        `o chamador rodou de ${mostrado}; a esteira só roda pelo chamador da branch padrão (main). No Run workflow, use a branch main`,
+      ], ref);
     }
+  });
+
+  it('outro arquivo (outro nome, .yaml, outro fluxo, outra pasta) ou outro repositório: manda atualizar, com o que veio', () => {
+    for (const workflowRef of [
+      'dono/repo/.github/workflows/triagem.yml@refs/heads/main',
+      'dono/repo/.github/workflows/esteira-triagem.yaml@refs/heads/main',
+      'dono/repo/.github/workflows/esteira-implementar.yml@refs/heads/main',
+      'dono/repo/.github/workflows/Esteira-Triagem.yml@refs/heads/main',
+      'dono/repo/outra/.github/workflows/esteira-triagem.yml@refs/heads/main',
+      'outro/repo/.github/workflows/esteira-triagem.yml@refs/heads/main',
+      'dono/repo-x/.github/workflows/esteira-triagem.yml@refs/heads/main',
+      // Outro repositório com o nome do mesmo tamanho: o corte por posição sozinho não o recusaria.
+      'dona/repo/.github/workflows/esteira-triagem.yml@refs/heads/main',
+      'dono/repx/.github/workflows/esteira-triagem.yml@refs/heads/main',
+      'dono/repo/@refs/heads/main',
+    ]) {
+      const [caminho] = workflowRef.split('@');
+      assert.deepEqual(errosDoContrato({ ...certo, workflowRef }), [
+        `o chamador precisa ser o .github/workflows/esteira-triagem.yml deste repositório (veio ${caminho}): rode /esteira:atualizar`,
+      ], workflowRef);
+    }
+    for (const workflowRef of ['', undefined, null, 42]) {
+      assert.deepEqual(errosDoContrato({ ...certo, workflowRef }), [
+        'o chamador precisa ser o .github/workflows/esteira-triagem.yml deste repositório (veio nenhum): rode /esteira:atualizar',
+      ], String(workflowRef));
+    }
+  });
+
+  it('o caminho e a ref se separam no PRIMEIRO "@": uma branch com "@" no nome é a ref, não outro arquivo', () => {
+    const [erro] = errosDoContrato({ ...certo, workflowRef: 'dono/repo/.github/workflows/esteira-triagem.yml@refs/heads/x@y' });
+    assert.ok(erro.startsWith(`o chamador rodou de ${nomeSeguro('refs/heads/x@y')}; `), erro);
+  });
+
+  it('uma base com "@" no nome (a@b) passa: o corte no primeiro "@" deixa a ref inteira', () => {
+    const comArroba = { ...certo, base: 'a@b', padrao: 'a@b' };
+    assert.deepEqual(errosDoContrato({ ...comArroba, workflowRef: 'dono/repo/.github/workflows/esteira-triagem.yml@refs/heads/a@b' }), []);
+    // A mesma base, rodando da parte de antes do "@": outro lugar.
+    const [erro] = errosDoContrato({ ...comArroba, workflowRef: 'dono/repo/.github/workflows/esteira-triagem.yml@refs/heads/a' });
+    assert.ok(erro.startsWith('o chamador rodou de refs/heads/a; '), erro);
+  });
+
+  it('dono/repo com outra caixa é o mesmo repositório (o GitHub não diferencia)', () => {
+    assert.deepEqual(errosDoContrato({ ...certo, workflowRef: 'Dono/Repo/.github/workflows/esteira-triagem.yml@refs/heads/main' }), []);
+  });
+
+  it('o arquivo é o do fluxo: esteira-<fluxo>.yml para cada modo', () => {
+    for (const modo of MODOS) {
+      const workflowRef = `dono/repo/.github/workflows/esteira-${modo}.yml@refs/heads/main`;
+      assert.deepEqual(errosDoContrato({ ...certo, modo, workflowRef }), [], modo);
+    }
+    assert.throws(() => errosDoContrato({ ...certo, modo: 'outro' }), /fluxo desconhecido: outro/);
+  });
+
+  it('nome com caractere de controle ou bidi sai escapado pelo nomeSeguro, nunca cru', () => {
+    const [erro] = errosDoContrato({ ...certo, workflowRef: 'dono/repo/.github/workflows/esteira-triagem.yml@refs/heads/x\u202Ey' });
+    assert.ok(!erro.includes('\u202E'), erro);
+    assert.match(erro, /^o chamador rodou de "refs\/heads\/x\\u202[eE]y"; /);
+    const [outro] = errosDoContrato({ ...certo, workflowRef: 'dono/repo/.github/workflows/esteira-\u0007triagem.yml@refs/heads/main' });
+    assert.ok(!outro.includes('\u0007'), outro);
+  });
+
+  it('a branch padrão do evento também sai pelo nomeSeguro', () => {
+    const [erro] = errosDoContrato({ ...certo, padrao: 'x\u202Ey' });
+    assert.equal(erro, `a branch base do config (main) não é a branch padrão do repositório (${nomeSeguro('x\u202Ey')})`);
+    assert.ok(!erro.includes('\u202E'), erro);
+  });
+
+  it('sem a branch padrão no evento: falha fechada, com a frase (antes passava sem conferir)', () => {
+    for (const padrao of [undefined, null, '', 7]) {
+      assert.deepEqual(errosDoContrato({ ...certo, padrao }), ['o evento não trouxe a branch padrão do repositório'], String(padrao));
+    }
+  });
+
+  it('cada causa tem a sua frase, e todas saem juntas', () => {
+    const erros = errosDoContrato({ ...certo, chamador: '0', workflowRef: 'dono/repo/.github/workflows/esteira-triagem.yml@refs/heads/teste', padrao: undefined });
+    assert.equal(erros.length, 3);
+    assert.match(erros[0], /^chamador desatualizado/);
+    assert.match(erros[1], /^o chamador rodou de refs\/heads\/teste;/);
+    assert.equal(erros[2], 'o evento não trouxe a branch padrão do repositório');
+  });
+
+  it('FLUXOS são os modos e a guarda; arquivoDoChamador dá o nome fixo e recusa o resto', () => {
+    assert.deepEqual(FLUXOS, [...MODOS, 'guarda']);
+    assert.ok(Object.isFrozen(FLUXOS));
+    for (const fluxo of FLUXOS) assert.equal(arquivoDoChamador(fluxo), `esteira-${fluxo}.yml`);
+    for (const fluxo of ['', 'outro', undefined, 'triagem ', 'TRIAGEM']) {
+      assert.throws(() => arquivoDoChamador(fluxo), /fluxo desconhecido/, String(fluxo));
+    }
+    // O desbloquear dispara o implementar por este nome: tem de ser o mesmo arquivo.
+    assert.equal(WORKFLOW_IMPLEMENTAR, arquivoDoChamador('implementar'));
   });
 
   it('base do config diferente da branch padrão do repositório', () => {
     const erros = errosDoContrato({
       ...certo, base: 'develop', workflowRef: 'dono/repo/.github/workflows/esteira-triagem.yml@refs/heads/develop',
     });
-    assert.equal(erros.length, 1);
-    assert.match(erros[0], /não é a branch padrão do repositório \(main\)/);
+    assert.deepEqual(erros, ['a branch base do config (develop) não é a branch padrão do repositório (main)']);
   });
 
   it('o número do chamador é cortado na mensagem', () => {
@@ -839,6 +951,57 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     assert.deepEqual(r.chamadas.map((c) => `${c.metodo} ${c.caminho}`), [PRS_DA_BRANCH]);
     assert.equal(r.saidas.rodar, 'false');
     assert.equal(r.saidas.motivo, 'mais de um PR da esteira aberto para a branch (#9, #11): feche os que sobram');
+  });
+
+  it('freio ligado, nos 4 modos: verde, só rodar/acao/motivo, a anotação e nenhuma chamada, mesmo com o config ausente ou quebrado', async () => {
+    for (const modo of MODOS) {
+      for (const [config, freio] of [[JSON.stringify(CONFIG), 'true'], [false, ' TRUE '], ['{quebrado', 'True']]) {
+        const r = await rodarDecidir({ modo, config, env: { ESTEIRA_DESLIGADA: freio } });
+        const caso = `${modo} ${JSON.stringify(freio)}`;
+        assert.equal(r.status, 0, `${caso}: ${r.stderr}`);
+        assert.deepEqual(r.saidas, { rodar: 'false', acao: 'ignorar', motivo: MOTIVO_FREIO }, caso);
+        assert.deepEqual(r.avisos, [`::notice::${modo}: não roda (ignorar: ${MOTIVO_FREIO})`], caso);
+        assert.deepEqual(r.chamadas, [], caso);
+        assert.equal(r.resumo, '', caso);
+      }
+    }
+  });
+
+  it('freio com "false" (ou outro valor): o portão segue o caminho de sempre', async () => {
+    for (const freio of ['false', '1', '']) {
+      const r = await rodarDecidir({ evento: eventoComentario('oi', { user: ESTRANHO }), env: { ESTEIRA_DESLIGADA: freio } });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.saidas.motivo, 'pessoa não autorizada', freio);
+      assert.equal(r.saidas.canal, 'nenhum', freio);
+    }
+  });
+
+  // Uma triagem pelo Run workflow que passa pela pessoa e pelo estado e para no contrato.
+  const triagemManual = (repository) => ({ ...eventoDispatch(7), payload: { ...eventoDispatch(7).payload, repository } });
+  const ROTAS_DA_ISSUE = {
+    [`GET ${API}/issues/7`]: { number: 7, state: 'open', labels: [], title: 'Ideia' },
+    [`GET ${API}/issues/7/comments?per_page=100&page=1`]: [],
+  };
+
+  it('contrato, caso A: Run workflow de outra branch fica vermelho com onde rodou e qual branch usar (antes mandava atualizar)', async () => {
+    const r = await rodarDecidir({
+      evento: triagemManual({ full_name: REPOSITORIO, default_branch: 'trunk' }),
+      env: { ...contrato('triagem'), WORKFLOW_REF: `${REPOSITORIO}/.github/workflows/esteira-triagem.yml@refs/heads/teste` },
+      rotas: ROTAS_DA_ISSUE,
+    });
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.erros, [
+      '::error::o chamador rodou de refs/heads/teste; a esteira só roda pelo chamador da branch padrão (trunk). No Run workflow, use a branch trunk',
+    ]);
+    assert.ok(!r.stderr.includes('/esteira:atualizar'));
+    assert.equal(r.output, '');
+  });
+
+  it('contrato, caso D: evento sem a branch padrão fica vermelho (antes rodava sem conferir)', async () => {
+    const r = await rodarDecidir({ evento: triagemManual({ full_name: REPOSITORIO }), env: contrato('triagem'), rotas: ROTAS_DA_ISSUE });
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.erros, ['::error::o evento não trouxe a branch padrão do repositório']);
+    assert.equal(r.output, '');
   });
 
   it('12 erros: sai 1 com 10 ::error:: (9 erros e a frase final), o resumo traz todos e nenhuma saída é gravada', async () => {

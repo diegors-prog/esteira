@@ -23,6 +23,7 @@ import {
   workflows,
 } from './yaml-texto.mjs';
 import { SEGREDOS } from './constantes.mjs';
+import { FREIO } from '../lib.mjs';
 
 const EXPRESSAO_CREDENCIAL = "CREDENCIAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && 'falta' || "
   + "(contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('\"\\n\"')) || contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, "
@@ -115,6 +116,18 @@ describe('workflows do núcleo', () => {
       it('todo segredo usado está declarado; nenhum secrets: inherit', () => {
         for (const m of texto.matchAll(/secrets\.([A-Za-z_]+)/g)) assert.ok(SEGREDOS.includes(m[1]), m[1]);
         assert.doesNotMatch(texto, /secrets:\s*inherit/);
+      });
+
+      it('vars só aparece como o freio (ESTEIRA_DESLIGADA no env) num passo que roda o autorizar.mjs: nunca em if:, run: ou outro nome', () => {
+        for (const linha of texto.split('\n').filter((l) => /\bvars\./.test(l))) {
+          assert.match(linha, new RegExp(`^ {10}${FREIO}: \\$\\{\\{ vars\\.${FREIO} \\}\\}$`), linha);
+        }
+        for (const [nome, linhas] of lista) {
+          for (const passo of passos(linhas).filter((p) => p.some((l) => /\bvars\./.test(l)))) {
+            assert.match(valorNoPasso(passo, 'run') ?? '', /^node "\$NUCLEO\/scripts\/autorizar\.mjs" /, nome);
+            assert.equal(Object.fromEntries(paresDoBloco(chaveDoPasso(passo, 'env')))[FREIO], `\${{ vars.${FREIO} }}`, nome);
+          }
+        }
       });
 
       it('nada de id-token (B+: o action recebe o GITHUB_TOKEN de leitura) nem concurrency (a fila é do chamador)', () => {
@@ -302,6 +315,12 @@ describe('esteira-triagem.yml', () => {
     assert.match(portao, /run: node "\$NUCLEO\/scripts\/autorizar\.mjs" triagem$/m);
     assert.match(portao, /CHAMADOR: \$\{\{ inputs\.chamador \}\}/);
     assert.match(portao, /WORKFLOW_REF: \$\{\{ github\.workflow_ref \}\}/);
+  });
+
+  it('o Portão recebe exatamente o token, o contrato, a credencial e o freio do repositório que chamou', () => {
+    const env = paresDoBloco(chaveDoPasso(passoPorId(lista.get('decidir'), 'portao'), 'env'));
+    assert.deepEqual([...env.keys()], ['GITHUB_TOKEN', 'CHAMADOR', 'WORKFLOW_REF', FREIO, 'CREDENCIAL']);
+    assert.equal(env.get(FREIO), `\${{ vars.${FREIO} }}`);
   });
 
   it('o isolamento da triagem: sem bubblewrap (não há Bash) e com o gancho (para o StopFailure)', () => {

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONTRATO } from '../autorizar.mjs';
+import { FREIO } from '../lib.mjs';
 import { RAIZ, chaveDoJob, existe, jobs, ler, paresDoBloco, permissoesDoJob } from './yaml-texto.mjs';
 import { SEGREDOS } from './constantes.mjs';
 
@@ -53,9 +54,13 @@ describe('modelos de chamador', () => {
 
       const job = lista.get('esteira');
 
-      it('o freio é a primeira condição do if:', () => {
+      it('o freio é a primeira condição do if:, com o nome do FREIO do lib', () => {
         const se = chaveDoJob(job, 'if').join('\n');
-        assert.match(se, /^ {4}if: >-\n {6}vars\.ESTEIRA_DESLIGADA != 'true' && /);
+        assert.ok(se.startsWith(`    if: >-\n      vars.${FREIO} != 'true' && `), se.slice(0, 80));
+      });
+
+      it('o freio não vai por with: (o núcleo lê vars do repositório que chamou)', () => {
+        assert.doesNotMatch((chaveDoJob(job, 'with') ?? []).join('\n'), new RegExp(`${FREIO}|vars\\.`, 'i'));
       });
 
       it('a fila do fluxo, sem cancelar e sem perder corrida', () => {
