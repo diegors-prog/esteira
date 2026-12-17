@@ -12,8 +12,9 @@ inputs:
     required: true
   gancho:
     description: >-
-      sim: copia $NUCLEO/scripts/enviar-obra.mjs para $RUNNER_TEMP/esteira-gancho/, pasta que o isolamento esconde do
-      código dos testes. Precisa do acoes/localizar antes. nao: não copia.
+      sim: copia $NUCLEO/scripts/enviar-obra.mjs e o segredos.mjs (que o gancho importa) para
+      $RUNNER_TEMP/esteira-gancho/, pasta que o isolamento esconde do código dos testes. Precisa do acoes/localizar
+      antes. nao: não copia.
     required: true
   trailer:
     description: >-
@@ -89,13 +90,15 @@ runs:
           printf '%s\n' /.esteira/saida/ >> .git/info/exclude
         fi
 
+        # O gancho importa o segredos.mjs pelo próprio caminho: os dois vão juntos, ou o gancho nem carrega.
         if [ "$GANCHO" = sim ]; then
-          origem="${NUCLEO:-}/scripts/enviar-obra.mjs"
-          if [ -z "${NUCLEO:-}" ] || [ ! -f "$origem" ]; then
+          origem="${NUCLEO:-}/scripts"
+          if [ -z "${NUCLEO:-}" ] || [ ! -f "$origem/enviar-obra.mjs" ] || [ ! -f "$origem/segredos.mjs" ]; then
             falha "o gancho de envio do núcleo não foi achado (o acoes/localizar rodou antes?)"
           fi
           destino="$RUNNER_TEMP/esteira-gancho"
-          if ! { mkdir -p "$destino" && chmod 700 "$destino" && cp "$origem" "$destino/enviar-obra.mjs"; }; then
+          if ! { mkdir -p "$destino" && chmod 700 "$destino" \
+            && cp "$origem/enviar-obra.mjs" "$origem/segredos.mjs" "$destino/"; }; then
             falha "não consegui copiar o gancho de envio para fora do workspace"
           fi
         fi

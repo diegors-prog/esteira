@@ -3,7 +3,9 @@
 // importável.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { montarSettings } from '../montar-args.mjs';
@@ -157,9 +159,40 @@ describe('acoes/isolamento', () => {
   });
 
   it('o gancho vem do núcleo e vai para $RUNNER_TEMP/esteira-gancho, nunca do workspace', () => {
-    assert.match(corpo, /origem="\$\{NUCLEO:-\}\/scripts\/enviar-obra\.mjs"/);
+    assert.match(corpo, /origem="\$\{NUCLEO:-\}\/scripts"/);
     assert.match(corpo, /destino="\$RUNNER_TEMP\/esteira-gancho"/);
     assert.match(corpo, /chmod 700 "\$destino"/);
+  });
+
+  it('o bloco do gancho, no bash: copia o enviar-obra.mjs e o segredos.mjs; sem um deles, falha e não copia nada', () => {
+    const bloco = /^( *)if \[ "\$GANCHO" = sim \]; then\n[\s\S]*?^\1fi$/m.exec(corpo);
+    assert.ok(bloco, 'o bloco do gancho');
+    const raiz = mkdtempSync(join(tmpdir(), 'esteira-isolamento-'));
+    try {
+      const temp = join(raiz, 'temp');
+      const rodar = (nucleo) => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c',
+        `set -u\nfalha() { echo "falha: $1"; exit 0; }\n${bloco[0]}\necho copiado`], {
+        encoding: 'utf8', env: { PATH: process.env.PATH, GANCHO: 'sim', NUCLEO: nucleo, RUNNER_TEMP: temp },
+      });
+      let r = rodar(RAIZ);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /^copiado$/m);
+      assert.deepEqual(readdirSync(join(temp, 'esteira-gancho')).sort(), ['enviar-obra.mjs', 'segredos.mjs']);
+      for (const falta of ['segredos.mjs', 'enviar-obra.mjs']) {
+        const nucleo = join(raiz, `sem-${falta}`);
+        mkdirSync(join(nucleo, 'scripts'), { recursive: true });
+        for (const nome of ['enviar-obra.mjs', 'segredos.mjs'].filter((x) => x !== falta)) {
+          copyFileSync(join(RAIZ, 'scripts', nome), join(nucleo, 'scripts', nome));
+        }
+        rmSync(temp, { recursive: true, force: true });
+        r = rodar(nucleo);
+        assert.match(r.stdout, /^falha: o gancho de envio do núcleo não foi achado/m, falta);
+        assert.doesNotMatch(r.stdout, /^copiado$/m, falta);
+        assert.equal(existsSync(join(temp, 'esteira-gancho')), false, falta);
+      }
+    } finally {
+      rmSync(raiz, { recursive: true, force: true });
+    }
   });
 
   it('o trailer é validado antes de virar hook', () => {

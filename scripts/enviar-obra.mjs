@@ -2,13 +2,15 @@
 // eventos Stop e StopFailure. Roda de uma CÓPIA em $RUNNER_TEMP/esteira-gancho, chamada por caminho absoluto:
 // o diretório atual da sessão acompanha os "cd" do Claude (um `cd test` deixaria um caminho relativo sem achar
 // o script) e, no ajustar, o workspace vira a branch do PR, que o action trata como não confiável. Por isso
-// este arquivo não importa nada do repositório.
+// este arquivo só importa o segredos.mjs, que o acoes/isolamento copia junto e que não importa nada.
 //
 // Stop (o Claude terminou): envia a branch da obra para o GitHub, ainda dentro do passo do claude-code-action
 // (o action revoga o token do app do Claude no fim do passo; nenhum passo depois consegue enviar). Em 12/12/2026
 // duas implementações terminaram "com sucesso" sem a branch no GitHub: o envio era do Claude e a permissão só
 // aceitava o texto exato `git push origin HEAD`. Envia mesmo sem commit novo: a branch existir separa "o Claude
-// não mudou nada" (o job concluir lê a resposta dele) de "o envio falhou".
+// não mudou nada" (o job concluir lê a resposta dele) de "o envio falhou". Antes do envio, a varredura
+// (varrerEnvio) lê cada commit desde o que o portão conferiu (ESTEIRA_OBRA_SHA): com cara de segredo, nada é
+// enviado.
 // StopFailure (a vez acabou por erro da API: limite, login, instabilidade): não envia; registra o tipo do erro.
 //
 // O resultado vai para o resumo da execução (GITHUB_STEP_SUMMARY, aba Summary do run), porque o log de
@@ -19,17 +21,21 @@
 // $RUNNER_TEMP no JSON do --settings (negacoesDeDisco, em montar-args.mjs: negação do settings vira regra do sistema
 // dentro do isolamento). Já o .git que este gancho lê é gravável pelo código dos testes que o Claude roda no
 // implementar e no corrigir-ci (é o que deixa o Claude commitar): por isso todo git daqui é blindado (gitBlindado:
-// pasta do repositório fixa, sem fsmonitor, sem hooks, sem descer em submódulo). A defesa contra uma obra maliciosa é
-// a conferência de caminhos no job sem Claude (caminhos.mjs), o CODEOWNERS e a revisão de quem aprova o PR.
+// pasta do repositório fixa, sem fsmonitor, sem hooks, sem descer em submódulo, e a história de verdade, sem os
+// atalhos que um .git plantado usaria para esconder um commit da varredura). A varredura pega o segredo posto por
+// descuido, não o disfarçado de propósito (em base64, por exemplo): a defesa contra uma obra maliciosa é a
+// conferência de caminhos no job sem Claude (caminhos.mjs), o CODEOWNERS e a revisão de quem aprova o PR.
 //
 // Ambiente: ESTEIRA_OBRA_BRANCH (branch da obra; sem ela não faz nada), ESTEIRA_OBRA_BASE (a base do config,
-// obrigatória nas obras: sem ela, nada é enviado), CLAUDE_PROJECT_DIR ou GITHUB_WORKSPACE (raiz do repositório),
+// obrigatória nas obras: sem ela, nada é enviado), ESTEIRA_OBRA_SHA (o commit que o portão conferiu, de onde a
+// varredura começa: sem ele, nada é enviado), CLAUDE_PROJECT_DIR ou GITHUB_WORKSPACE (raiz do repositório),
 // GITHUB_STEP_SUMMARY. Sai sempre com 0.
 
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { acharSegredos } from './segredos.mjs';
 
 /** Igual ao REGEX_REF de caminhos.mjs (o teste confere): sem espaço, sem "..", sem começar com "-". */
 export const REGEX_REF = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/;
@@ -37,6 +43,9 @@ export const REGEX_REF = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/;
 /** Iguais ao PREFIXO_BRANCH e ao REGEX_BRANCH_ESTEIRA de lib.mjs (o teste confere): só se envia esteira/<n>-<slug>. */
 export const PREFIXO_BRANCH = 'esteira/';
 export const REGEX_BRANCH_ESTEIRA = /^esteira\/([1-9][0-9]{0,9})-[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/** Igual ao REGEX_SHA de caminhos.mjs (o teste confere): um sha completo, em minúsculas. */
+export const REGEX_SHA = /^[0-9a-f]{40}$/;
 
 /** Tipos de erro que o Claude Code informa no StopFailure (e no campo error das mensagens do SDK). */
 export const ERROS_DA_API = Object.freeze({
@@ -59,6 +68,8 @@ export const ERROS_DA_API = Object.freeze({
  * cujo core.fsmonitor é um comando, e um `git status` comum o executaria aqui fora, com as credenciais do job.
  * Sem fsmonitor e sem hooks (a configuração da linha de comando vale também para os git filhos, inclusive nos
  * submódulos), sem descer em submódulo e só os protocolos pedidos (em produção, só https: nada de file, ssh nem ext::).
+ * Sem commit-graph (um plantado troca o pai de um commit, e o git log pula o commit do meio, com o que ele trazia) e
+ * sem bitmap (um plantado junta ao pacote do envio objetos que nenhum commit lido pela varredura usa).
  */
 export function configBlindada(protocolos = ['https']) {
   return [
@@ -66,6 +77,8 @@ export function configBlindada(protocolos = ['https']) {
     '-c', 'core.hooksPath=/dev/null',
     '-c', 'submodule.recurse=false',
     '-c', 'push.recurseSubmodules=no',
+    '-c', 'core.commitGraph=false',
+    '-c', 'pack.useBitmaps=false',
     '-c', 'protocol.allow=never',
     ...protocolos.flatMap((p) => ['-c', `protocol.${p}.allow=always`]),
   ];
@@ -77,16 +90,29 @@ export function protocolosDoAmbiente(env = process.env) {
   return pedidos.length ? pedidos : ['https'];
 }
 
+/** Um caminho que nunca existe (/dev/null não é pasta): no GIT_GRAFT_FILE, o git não lê nenhum info/grafts. */
+export const SEM_GRAFTS = '/dev/null/esteira-sem-grafts';
+
+/** O teto da saída de um git do gancho, o mesmo padrão do Node; a varredura pede o dela (TETO_DA_VARREDURA). */
+const SAIDA_PADRAO = 1024 * 1024;
+
 /**
  * git preso ao repositório em `raiz`: GIT_DIR e GIT_COMMON_DIR fixos (um .git/commondir plantado não redireciona a
- * configuração para uma pasta dos testes) e configBlindada em toda chamada. execFile com lista: nada passa por shell.
+ * configuração para uma pasta dos testes) e configBlindada em toda chamada. E a história de verdade: sem refs/replace
+ * (GIT_NO_REPLACE_OBJECTS: o git log mostraria o commit trocado, e o push manda o de verdade) e sem info/grafts
+ * (GIT_GRAFT_FILE: um grafts plantado tira um commit do git log). execFile com lista: nada passa por shell. O teto
+ * da saída vai por chamada; acima dele, o execFileSync falha com ENOBUFS.
  */
 export function gitBlindado(raiz, { protocolos = ['https'] } = {}) {
   const pastaGit = join(raiz, '.git');
-  const env = { ...process.env, GIT_DIR: pastaGit, GIT_COMMON_DIR: pastaGit, GIT_WORK_TREE: raiz };
+  const env = {
+    ...process.env, GIT_DIR: pastaGit, GIT_COMMON_DIR: pastaGit, GIT_WORK_TREE: raiz,
+    GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: SEM_GRAFTS,
+  };
   const config = configBlindada(protocolos);
-  return (args, extra = {}) => execFileSync('git', [...config, ...args], {
+  return (args, extra = {}, { maxBuffer = SAIDA_PADRAO } = {}) => execFileSync('git', [...config, ...args], {
     cwd: raiz, env: { ...env, ...extra }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 150_000,
+    maxBuffer,
   }).trim();
 }
 
@@ -118,7 +144,10 @@ export const ENVIOS = Object.freeze({
   falhou: 'o envio da branch falhou',
   recusado_base: 'a base da obra não veio ou não é válida',
   recusado_branch: 'a branch da obra não é uma branch da esteira (no formato esteira/12-titulo)',
+  recusado_sha: 'o commit que o portão conferiu não veio ou não está na história da branch; nada foi enviado',
   recusado_git: 'o .git da obra não é uma pasta do repositório',
+  recusado_merge: 'a obra tem um commit de merge, que a esteira nunca faz; nada foi enviado',
+  recusado_grande: 'a obra ficou grande demais para a conferência de segredos (mais de 64 MiB); nada foi enviado',
   recusado_segredo: 'o que a obra ia enviar tem cara de segredo; nada foi enviado',
   saiu_da_branch: 'o Claude saiu da branch da obra',
 });
@@ -150,13 +179,60 @@ export function baseValida(base) {
   return minusculas !== PREFIXO_BRANCH.slice(0, -1) && !minusculas.startsWith(PREFIXO_BRANCH);
 }
 
+/** O teto de cada leitura da varredura (os commits; os diffs): acima dele, a obra é grande demais para conferir. */
+export const TETO_DA_VARREDURA = 64 * 1024 * 1024;
+
+/** As linhas que entram num diff (começam com "+"), inclusive o "+++ b/<nome>" de cada arquivo. */
+export function linhasQueEntram(diff) {
+  return String(diff ?? '').split('\n').filter((linha) => linha.startsWith('+')).join('\n');
+}
+
 /**
- * Envia HEAD para refs/heads/<branch>, só com a base válida, a branch da esteira (esteira/<n>-<slug>, que nunca é a
- * base) e o HEAD ainda nela. gitFn é trocável nos testes; envPush entra só no ambiente do `git push` (o token de
- * envio da App).
+ * Confere o que o envio vai levar: do sha que o portão conferiu até o topo, commit a commit (um segredo posto num
+ * commit e tirado no seguinte continua na história enviada). O sha precisa ser ancestral do topo, e merge na faixa é
+ * recusado (a esteira nunca faz merge, e o git log -p não mostra o que um merge traz de seu). Duas leituras: os
+ * commits crus (--format=raw: autor, mensagem e até um cabeçalho inventado) e as linhas que entram em cada diff, sem
+ * driver externo, sem textconv, sem cor (com cor, nenhuma linha começaria com "+") e com binário como texto.
+ * Devolve null quando pode enviar; senão { status, codigo, motivo }, que nunca traz o trecho achado, só o formato.
+ */
+export function varrerEnvio({ sha, topo, gitFn, teto = TETO_DA_VARREDURA }) {
+  try {
+    gitFn(['merge-base', '--is-ancestor', sha, topo]);
+  } catch (erro) {
+    // 1: não é ancestral; 128: o commit nem existe aqui. Qualquer outra falha não diz nada sobre o sha.
+    if (erro?.status === 1 || erro?.status === 128) {
+      return { status: 'recusado', codigo: 'recusado_sha', motivo: ENVIOS.recusado_sha };
+    }
+    return { status: 'falhou', codigo: 'falhou', motivo: 'não consegui conferir o commit da obra' };
+  }
+  const faixa = `${sha}..${topo}`;
+  let commits;
+  let diffs;
+  try {
+    if (gitFn(['rev-list', '--merges', faixa])) {
+      return { status: 'recusado', codigo: 'recusado_merge', motivo: ENVIOS.recusado_merge };
+    }
+    const leitura = { maxBuffer: teto };
+    commits = gitFn(['log', '--format=raw', '--no-patch', '--no-color', '--no-show-signature', faixa], {}, leitura);
+    // core.quotePath=false: o nome de arquivo com acento ou com invisível sai como é, e não em escapes octais.
+    diffs = gitFn(['-c', 'core.quotePath=false', 'log', '--format=', '-p', '--no-color', '--no-ext-diff', '--no-textconv',
+      '--text', '--no-renames', '--submodule=short', '--no-show-signature', '-U0', faixa], {}, leitura);
+  } catch (erro) {
+    if (erro?.code === 'ENOBUFS') return { status: 'recusado', codigo: 'recusado_grande', motivo: ENVIOS.recusado_grande };
+    return { status: 'falhou', codigo: 'falhou', motivo: 'não consegui ler o que a obra ia enviar' };
+  }
+  const formatos = [...new Set([...acharSegredos(commits), ...acharSegredos(linhasQueEntram(diffs))])];
+  if (!formatos.length) return null;
+  return { status: 'recusado', codigo: 'recusado_segredo', motivo: `${ENVIOS.recusado_segredo} (formato: ${formatos.join(', ')})` };
+}
+
+/**
+ * Envia o topo da branch para refs/heads/<branch>, só com a base válida, a branch da esteira (esteira/<n>-<slug>, que
+ * nunca é a base), o sha conferido pelo portão, o HEAD ainda na branch e a varredura limpa. gitFn é trocável nos
+ * testes; envPush entra só no ambiente do `git push` (o token de envio da App).
  * Devolve { status: nao_se_aplica | recusado | enviado | falhou, codigo, motivo? }.
  */
-export function enviarObra({ branch, base, gitFn = gitBlindado(process.cwd()), envPush = {} } = {}) {
+export function enviarObra({ branch, base, sha, gitFn = gitBlindado(process.cwd()), envPush = {} } = {}) {
   const alvo = String(branch ?? '').trim();
   if (!alvo) return { status: 'nao_se_aplica', codigo: '' };
   if (!baseValida(base)) return { status: 'recusado', codigo: 'recusado_base', motivo: ENVIOS.recusado_base };
@@ -165,6 +241,10 @@ export function enviarObra({ branch, base, gitFn = gitBlindado(process.cwd()), e
   if (!daEsteira || alvo === base || alvo === 'main' || alvo === 'master') {
     return { status: 'recusado', codigo: 'recusado_branch', motivo: ENVIOS.recusado_branch };
   }
+  // Sem o sha conferido, a varredura não tem de onde começar: nada é enviado.
+  if (typeof sha !== 'string' || !REGEX_SHA.test(sha)) {
+    return { status: 'recusado', codigo: 'recusado_sha', motivo: ENVIOS.recusado_sha };
+  }
   let atual;
   try {
     atual = gitFn(['rev-parse', '--abbrev-ref', 'HEAD']);
@@ -172,9 +252,19 @@ export function enviarObra({ branch, base, gitFn = gitBlindado(process.cwd()), e
     return { status: 'falhou', codigo: 'falhou', motivo: 'não consegui ler a branch atual' };
   }
   if (atual !== alvo) return { status: 'recusado', codigo: 'saiu_da_branch', motivo: ENVIOS.saiu_da_branch };
+  // O topo é lido uma vez: a varredura e o envio usam o mesmo commit, mesmo que o HEAD mude no meio.
+  let topo = '';
+  try {
+    topo = gitFn(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+  } catch {
+    // fica vazio: cai na conferência abaixo
+  }
+  if (!REGEX_SHA.test(topo)) return { status: 'falhou', codigo: 'falhou', motivo: 'não consegui ler o commit do topo da branch' };
+  const recusa = varrerEnvio({ sha, topo, gitFn });
+  if (recusa) return recusa;
   try {
     // core.hooksPath=/dev/null: nenhum hook do repositório roda no envio.
-    gitFn(['-c', 'core.hooksPath=/dev/null', 'push', '--quiet', 'origin', `HEAD:refs/heads/${alvo}`], envPush);
+    gitFn(['-c', 'core.hooksPath=/dev/null', 'push', '--quiet', 'origin', `${topo}:refs/heads/${alvo}`], envPush);
     return { status: 'enviado', codigo: 'enviado' };
   } catch (erro) {
     // Só o stderr: a mensagem do execFileSync começa com a linha de comando, que tem o nome da branch.
@@ -270,6 +360,8 @@ function main() {
   process.chdir(raiz);
   // Sem padrão: a base ausente vira recusado_base no enviarObra, nunca um nome fixo.
   const base = (process.env.ESTEIRA_OBRA_BASE ?? '').trim();
+  // Também sem padrão: sem o sha conferido, recusado_sha.
+  const sha = (process.env.ESTEIRA_OBRA_SHA ?? '').trim();
   // O checkout do Actions cria o .git como pasta; outra coisa ali (arquivo ou link apontando para fora) não é desta obra.
   if (!ehPasta(join(raiz, '.git'))) {
     registrarCodigo('envio', 'recusado_git');
@@ -278,13 +370,28 @@ function main() {
   }
   const gitFn = gitBlindado(raiz, { protocolos: protocolosDoAmbiente() });
   const token = tokenDeEnvio();
-  const resultado = enviarObra({ branch, base, gitFn, envPush: token ? { GH_TOKEN: token, GITHUB_TOKEN: token } : {} });
+  const resultado = enviarObra({ branch, base, sha, gitFn, envPush: token ? { GH_TOKEN: token, GITHUB_TOKEN: token } : {} });
   registrarCodigo('envio', resultado.codigo || 'falhou');
   const pendentes = contarPendentes(gitFn);
   relatar(linhaDoResumo({ evento: 'Stop', branch, resultado, pendentes }));
 }
 
-const direto = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+/**
+ * Rodou direto (node enviar-obra.mjs), por qualquer caminho: o mesmo cuidado do ehExecucaoDireta do lib, que o gancho
+ * não importa. O Node resolve os links simbólicos só no endereço do módulo; comparado ao caminho cru, um atalho no
+ * caminho fazia o gancho sair sem rodar nada.
+ */
+function rodouDireto() {
+  const script = process.argv[1];
+  if (!script) return false;
+  try {
+    return realpathSync(script) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+const direto = rodouDireto();
 if (direto) {
   try {
     main();
