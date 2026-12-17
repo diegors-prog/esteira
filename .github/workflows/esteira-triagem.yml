@@ -2,8 +2,8 @@ name: Esteira · triagem (núcleo)
 
 # Workflow reutilizável, chamado pelo .github/workflows/esteira-triagem.yml do repositório alvo (o chamador, que
 # filtra o evento e põe a corrida na fila esteira-conversa). Três jobs:
-#   decidir  → portão, sem Claude: freio, config da branch padrão, pessoa, estado, contrato e credencial; devolve o
-#              commit.
+#   decidir  → portão, sem Claude: freio, config da branch padrão, pessoa, estado, contrato, credencial e repositório
+#              (nada que o Claude Code use antes das permissões); devolve o commit conferido.
 #   claude   → o único job com o Claude, só leitura: baixa o commit conferido, monta o pedido e roda o PO.
 #   concluir → runner novo, sem a credencial do Claude: confere se o Claude rodou, aplica a triagem, pausa e avisa.
 # Texto de issue e comentário entra só como dado, por env: (nenhum ${{ }} dentro de run:).
@@ -71,7 +71,7 @@ jobs:
 
       # A credencial do Claude só aparece aqui dentro desta expressão, que devolve ok, falta, quebra ou espaco. O
       # freio é a variável ESTEIRA_DESLIGADA do repositório que chamou: o portão a confere antes de tudo.
-      - name: Portão (freio, pessoa, estado, contrato, credencial)
+      - name: Portão (freio, pessoa, estado, contrato, credencial, repositório)
         id: portao
         env:
           GITHUB_TOKEN: ${{ github.token }}

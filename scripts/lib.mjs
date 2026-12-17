@@ -883,7 +883,7 @@ function casaParte(padrao, nome) {
 }
 
 /** Caminho que o git não lista assim, ou que outra ferramenta leria diferente: na dúvida, é protegido. */
-function caminhoEstranho(caminho) {
+export function caminhoEstranho(caminho) {
   return caminho === ''
     || caminho.startsWith('/')
     || caminho.startsWith('"')
