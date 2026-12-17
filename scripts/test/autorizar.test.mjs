@@ -8,6 +8,9 @@ import {
   MAX_ANOTACOES_CONFIG,
   MODOS,
   arquivoDoChamador,
+  erroDaChaveDaApp,
+  errosDeCredencial,
+  podeAcionar,
   decidir,
   erroDaCredencial,
   errosDoContrato,
@@ -23,7 +26,8 @@ import {
 import { ErroDeConfig, resumoDosErros, validarConfig } from '../config.mjs';
 import { WORKFLOW_IMPLEMENTAR } from '../desbloquear.mjs';
 import {
-  FREIO, MOTIVO_FREIO, ehPrDaEsteira, freioLigado, marcadorBot, motivoForaDaEsteira, nomeSeguro, unicoPrDaEsteira,
+  FREIO, MOTIVO_FREIO, MOTIVO_REEXECUCAO, ehLoginDeBot, ehPrDaEsteira, ehTitular, freioLigado, marcadorBot,
+  motivoDaReexecucao, motivoForaDaEsteira, nomeSeguro, unicoPrDaEsteira,
 } from '../lib.mjs';
 import { montarCorpoPR } from '../mensagens.mjs';
 import {
@@ -349,20 +353,37 @@ describe('decidir · corrigir-ci', () => {
         head_sha: 'abc',
         head_repository: { full_name: 'dono/repo' },
         head_commit: { message: 'feat: filtro' },
-        actor: { login: 'claude[bot]', type: 'Bot' },
+        actor: { login: 'app-de-envio[bot]', type: 'Bot' },
         ...extra,
       },
     },
   });
-  const corrigir = (evento, extra = {}) => decidir({ modo: 'corrigir-ci', evento, config: CONFIG, prs: [prCru()], topoAtual: 'abc', comentarios: [], ...extra });
+  const BOTS = ['app-de-envio[bot]'];
+  const corrigir = (evento, extra = {}) => decidir({
+    modo: 'corrigir-ci', evento, config: CONFIG, botsDeEnvio: BOTS, prs: [prCru()], topoAtual: 'abc', comentarios: [], ...extra,
+  });
 
-  it('falha de push do app do Claude numa branch da esteira → corrige', () => {
+  it('falha de push da App de envio numa branch da esteira → corrige', () => {
     const r = corrigir(wr());
     assert.equal(r.rodar, true);
     assert.equal(r.acao, 'corrigir');
     assert.equal(r.pr, 9);
     assert.equal(r.issue, 7);
   });
+  it('o app do Claude não é mais quem envia: claude[bot] é recusado, e sem a lista de bots de envio a App também', () => {
+    assert.equal(corrigir(wr({ actor: { login: 'claude[bot]', type: 'Bot' } })).motivo, 'push de pessoa não autorizada');
+    assert.equal(corrigir(wr(), { botsDeEnvio: undefined }).motivo, 'push de pessoa não autorizada');
+    assert.equal(corrigir(wr(), { botsDeEnvio: [] }).motivo, 'push de pessoa não autorizada');
+    assert.equal(corrigir(wr({ actor: { login: 'APP-DE-ENVIO[bot]', type: 'Bot' } })).rodar, true);
+  });
+  it('só login de bot conta na lista de bots de envio: uma pessoa ali não passa por cima das permissões', () => {
+    const r = corrigir(wr({ actor: { ...ESTRANHO } }), { botsDeEnvio: [ESTRANHO.login] });
+    assert.equal(r.motivo, 'push de pessoa não autorizada');
+  });
+  it('o titular também pode empurrar na branch da esteira (com a permissão aprovar)', () => {
+    assert.equal(corrigir(wr({ actor: { ...TITULAR } }), { botsDeEnvio: [] }).rodar, true);
+  });
+
   it('trailer Esteira-Correcao: ci no topo → só avisa', () => {
     const r = corrigir(wr({ head_commit: { message: 'fix: teste\n\nEsteira-Correcao: ci' } }));
     assert.equal(r.rodar, false);
@@ -653,6 +674,114 @@ describe('credencial do Claude', () => {
     assert.match(erroDaCredencial(undefined), /falta o segredo/);
     assert.match(erroDaCredencial('OK'), /falta o segredo/);
   });
+  it('espaco (espaço ou tabulação no segredo) diz para colar só o token', () => {
+    assert.equal(erroDaCredencial('espaco'), 'o segredo CLAUDE_CODE_OAUTH_TOKEN tem espaço ou tabulação: cole só o token, sem espaços nem texto em volta');
+  });
+  it('um estado estranho nunca é repetido na frase (nem um que pareça um token)', () => {
+    const parecido = ['sk', 'ant', 'oat01', 'x'.repeat(24)].join('-');
+    for (const estado of [parecido, `ok ${parecido}`, '<script>']) {
+      const frase = erroDaCredencial(estado);
+      assert.ok(!frase.includes(estado), frase);
+      assert.match(frase, /^falta o segredo/);
+    }
+  });
+});
+
+describe('chave da App de envio e os erros de credencial de cada modo', () => {
+  it('ok não tem erro; formato e falta dizem o que fazer; qualquer outro valor conta como falta', () => {
+    assert.equal(erroDaChaveDaApp('ok'), '');
+    assert.match(erroDaChaveDaApp('formato'), /não parece uma chave privada: cole o arquivo \.pem da App inteiro/);
+    assert.ok(!erroDaChaveDaApp('formato').includes('-----'), 'a frase não escreve o começo de uma chave');
+    for (const estado of ['falta', undefined, '', 'OK']) assert.match(erroDaChaveDaApp(estado), /^falta o segredo ESTEIRA_APP_PRIVATE_KEY/, String(estado));
+  });
+  it('a triagem nunca pede a chave da App; as obras pedem, depois da credencial do Claude', () => {
+    assert.deepEqual(errosDeCredencial({ modo: 'triagem', claude: 'ok', app: undefined }), []);
+    assert.deepEqual(errosDeCredencial({ modo: 'triagem', claude: 'quebra', app: 'formato' }), [erroDaCredencial('quebra')]);
+    for (const modo of ['implementar', 'ajustar', 'corrigir-ci']) {
+      assert.deepEqual(errosDeCredencial({ modo, claude: 'ok', app: 'ok' }), [], modo);
+      for (const app of ['falta', 'formato', undefined]) {
+        assert.deepEqual(errosDeCredencial({ modo, claude: 'ok', app }), [erroDaChaveDaApp(app)], `${modo} ${app}`);
+      }
+      assert.deepEqual(errosDeCredencial({ modo, claude: 'espaco', app: 'falta' }), [erroDaCredencial('espaco'), erroDaChaveDaApp('falta')], modo);
+    }
+  });
+});
+
+describe('titular: com a assinatura, só ele aciona', () => {
+  const COM_SEGUNDA = { ...CONFIG, pessoas: { ...CONFIG.pessoas, 'pessoa-b': { pode: ['pedir', 'responder', 'aprovar'] } } };
+
+  it('podeAcionar: o titular com a permissão pedida; uma 2ª pessoa num config montado à mão, não', () => {
+    for (const permissao of ['pedir', 'responder', 'aprovar']) {
+      assert.equal(podeAcionar(CONFIG, 'pessoa-a', permissao), true, permissao);
+      assert.equal(podeAcionar(CONFIG, 'PESSOA-A', permissao), true, permissao);
+      assert.equal(podeAcionar(COM_SEGUNDA, 'pessoa-b', permissao), false, permissao);
+    }
+    assert.equal(podeAcionar(CONFIG_SO_RESPONDE, 'pessoa-b', 'responder'), true);
+    assert.equal(podeAcionar(CONFIG_SO_RESPONDE, 'pessoa-b', 'aprovar'), false);
+    for (const login of [undefined, '', 'alguem-de-fora']) assert.equal(podeAcionar(CONFIG, login, 'pedir'), false, String(login));
+  });
+  it('a 2ª pessoa é ignorada no filtro, nos 3 jeitos de acionar', () => {
+    const b = { login: 'pessoa-b', type: 'User' };
+    assert.equal(decidir({ modo: 'triagem', evento: eventoLabel('esteira:ideia', { sender: b }), config: COM_SEGUNDA, labels: [], comentarios: [] }).motivo, 'pessoa não autorizada');
+    assert.equal(decidir({ modo: 'triagem', evento: eventoComentario('oi', { user: b }), config: COM_SEGUNDA, labels: [], comentarios: [] }).motivo, 'pessoa não autorizada');
+    assert.equal(decidir({ modo: 'implementar', evento: eventoDispatch(7, b), config: COM_SEGUNDA, ator: 'pessoa-b', labels: [], comentarios: [] }).motivo, 'pessoa não autorizada');
+    assert.equal(decidir({ modo: 'ajustar', evento: eventoComentario('@claude oi', { user: b, numero: 9, pr: true }), config: COM_SEGUNDA, pr: prCru() }).motivo, 'pessoa não autorizada');
+    const push = {
+      nome: 'workflow_run',
+      payload: {
+        action: 'completed',
+        repository: { full_name: REPOSITORIO },
+        workflow_run: {
+          conclusion: 'failure', event: 'push', head_branch: 'esteira/7-filtro', head_sha: 'abc',
+          head_repository: { full_name: REPOSITORIO }, actor: b,
+        },
+      },
+    };
+    assert.equal(decidir({ modo: 'corrigir-ci', evento: push, config: COM_SEGUNDA, prs: [prCru()], topoAtual: 'abc', comentarios: [] }).motivo, 'push de pessoa não autorizada');
+    assert.equal(decidir({ modo: 'corrigir-ci', evento: push, config: { ...COM_SEGUNDA, auth: { ...CONFIG.auth, titular: 'pessoa-b' } }, prs: [prCru()], topoAtual: 'abc', comentarios: [] }).rodar, true);
+  });
+  it('ehTitular sem diferenciar maiúsculas, e nunca sem login ou sem titular', () => {
+    assert.equal(ehTitular(CONFIG, 'Pessoa-A'), true);
+    for (const [config, login] of [[CONFIG, ''], [CONFIG, undefined], [CONFIG, 'pessoa-b'], [{}, 'pessoa-a'], [undefined, 'pessoa-a'], [{ auth: { titular: '' } }, '']]) {
+      assert.equal(ehTitular(config, login), false, `${JSON.stringify(config)} ${login}`);
+    }
+  });
+  it('ehLoginDeBot: <nome>[bot], e só isso', () => {
+    for (const login of ['github-actions[bot]', 'app-x[bot]', 'A1[bot]', 'x[bot]']) assert.equal(ehLoginDeBot(login), true, login);
+    for (const login of ['x[bot]x', '[bot]', 'pessoa-a', '-x[bot]', 'x-[bot]', 'x [bot]', 'x[Bot]', undefined, 7]) {
+      assert.equal(ehLoginDeBot(login), false, String(login));
+    }
+  });
+});
+
+describe('reexecução (Re-run) por quem não é o titular', () => {
+  it('motivoDaReexecucao: sem disparador, igual ao ator ou o titular, vale; alguém de fora, não', () => {
+    const r = (ator, disparador) => motivoDaReexecucao({ config: CONFIG, ator, disparador });
+    assert.equal(r('pessoa-a', undefined), '');
+    assert.equal(r('pessoa-a', ''), '');
+    assert.equal(r('pessoa-a', 'PESSOA-A'), '');
+    // A mesma pessoa com outra caixa, sem ser o titular: o ator é comparado sem diferenciar maiúsculas.
+    assert.equal(r('alguem-de-fora', 'ALGUEM-DE-FORA'), '');
+    assert.equal(r('github-actions[bot]', 'github-actions[bot]'), '');
+    assert.equal(r('github-actions[bot]', 'pessoa-a'), '', 'o titular reexecutando o run do desbloquear');
+    assert.equal(r('pessoa-a', 'alguem-de-fora'), MOTIVO_REEXECUCAO);
+    assert.equal(r(undefined, 'alguem-de-fora'), MOTIVO_REEXECUCAO);
+    assert.equal(MOTIVO_REEXECUCAO, 'reexecução por quem não é o titular');
+  });
+  it('o filtro ignora a reexecução de fora em todos os modos, antes de olhar o evento', () => {
+    const eventos = {
+      triagem: eventoLabel('esteira:ideia'),
+      implementar: eventoDispatch(7),
+      ajustar: eventoComentario('@claude oi', { numero: 9, pr: true }),
+      'corrigir-ci': { nome: 'workflow_run', payload: {} },
+    };
+    for (const modo of MODOS) {
+      const r = filtroInicial({ modo, evento: eventos[modo], config: CONFIG, ator: 'pessoa-a', disparador: 'alguem-de-fora' });
+      assert.deepEqual({ rodar: r?.rodar, motivo: r?.motivo }, { rodar: false, motivo: MOTIVO_REEXECUCAO }, modo);
+      // Sem evento nenhum, o mesmo: a reexecução vem antes de tudo.
+      assert.equal(filtroInicial({ modo, evento: undefined, config: CONFIG, ator: 'pessoa-a', disparador: 'alguem-de-fora' }).motivo, MOTIVO_REEXECUCAO, modo);
+    }
+  });
 });
 
 describe('exigirBaseProtegida (o ruleset da base, antes de uma obra)', () => {
@@ -846,6 +975,7 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     CHAMADOR: CONTRATO,
     WORKFLOW_REF: `${REPOSITORIO}/.github/workflows/esteira-${fluxo}.yml@refs/heads/${CONFIG.branches.base}`,
     CREDENCIAL: 'ok',
+    CHAVE_APP: 'ok',
   });
   const comRepositorio = (evento) => ({
     ...evento,
@@ -1001,6 +1131,29 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     const r = await rodarDecidir({ evento: triagemManual({ full_name: REPOSITORIO }), env: contrato('triagem'), rotas: ROTAS_DA_ISSUE });
     assert.equal(r.status, 1);
     assert.deepEqual(r.erros, ['::error::o evento não trouxe a branch padrão do repositório']);
+    assert.equal(r.output, '');
+  });
+
+  it('reexecução por alguém de fora (sonda s2): verde, ignorar, sem nenhuma chamada (antes acordava o Claude)', async () => {
+    const r = await rodarDecidir({
+      evento: comRepositorio(eventoComentario('oi', { numero: 7 })),
+      env: { ...contrato('triagem'), GITHUB_TRIGGERING_ACTOR: 'alguem-de-fora', GITHUB_RUN_ATTEMPT: '2' },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.chamadas, []);
+    assert.equal(r.saidas.rodar, 'false');
+    assert.equal(r.saidas.motivo, MOTIVO_REEXECUCAO);
+  });
+
+  it('obra com a chave da App faltando: vermelho, depois do contrato e da credencial do Claude', async () => {
+    const r = await rodarDecidir({
+      modo: 'ajustar',
+      evento: comentarioNoPR('@claude troca'),
+      env: { ...contrato('ajustar'), CREDENCIAL: 'espaco', CHAVE_APP: undefined },
+      rotas: { [`GET ${API}/pulls/9`]: prCru(), [`GET ${API}/issues/7`]: { number: 7, title: 'Filtro' } },
+    });
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.erros, [`::error::${erroDaCredencial('espaco')} · ${erroDaChaveDaApp(undefined)}`]);
     assert.equal(r.output, '');
   });
 

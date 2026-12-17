@@ -27,7 +27,8 @@ import { FREIO } from '../lib.mjs';
 
 const EXPRESSAO_CREDENCIAL = "CREDENCIAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && 'falta' || "
   + "(contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('\"\\n\"')) || contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, "
-  + "fromJSON('\"\\r\"'))) && 'quebra' || 'ok' }}";
+  + "fromJSON('\"\\r\"'))) && 'quebra' || (contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, ' ') || "
+  + "contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('\"\\t\"'))) && 'espaco' || 'ok' }}";
 
 const ACTION_CLAUDE = /^anthropics\/claude-code-action@/;
 
@@ -118,13 +119,13 @@ describe('workflows do núcleo', () => {
         assert.doesNotMatch(texto, /secrets:\s*inherit/);
       });
 
-      it('vars só aparece como o freio (ESTEIRA_DESLIGADA no env) num passo que roda o autorizar.mjs: nunca em if:, run: ou outro nome', () => {
+      it('vars só aparece como o freio (ESTEIRA_DESLIGADA no env) num passo que roda o autorizar.mjs ou o preparar-claude.mjs: nunca em if:, run: ou outro nome', () => {
         for (const linha of texto.split('\n').filter((l) => /\bvars\./.test(l))) {
           assert.match(linha, new RegExp(`^ {10}${FREIO}: \\$\\{\\{ vars\\.${FREIO} \\}\\}$`), linha);
         }
         for (const [nome, linhas] of lista) {
           for (const passo of passos(linhas).filter((p) => p.some((l) => /\bvars\./.test(l)))) {
-            assert.match(valorNoPasso(passo, 'run') ?? '', /^node "\$NUCLEO\/scripts\/autorizar\.mjs" /, nome);
+            assert.match(valorNoPasso(passo, 'run') ?? '', /^node "\$NUCLEO\/scripts\/(autorizar|preparar-claude)\.mjs" /, nome);
             assert.equal(Object.fromEntries(paresDoBloco(chaveDoPasso(passo, 'env')))[FREIO], `\${{ vars.${FREIO} }}`, nome);
           }
         }
@@ -208,6 +209,8 @@ describe('workflows do núcleo', () => {
         assert.deepEqual(idsDosPassos(claude).filter(Boolean), ['nucleo', 'preparar', 'isolamento', 'claude', 'fim']);
         const checkout = passos(claude).find((p) => /^actions\/checkout@/.test(valorNoPasso(p, 'uses') ?? ''));
         assert.equal(valorNoPasso(checkout, 'ref'), '${{ needs.decidir.outputs.sha }}');
+        // O preparo confere o freio de novo: o "Re-run failed jobs" pula o decidir e reaproveita as saídas dele.
+        assert.equal(paresDoBloco(chaveDoPasso(passoPorId(claude, 'preparar'), 'env')).get(FREIO), `\${{ vars.${FREIO} }}`);
         const iso = passoPorId(claude, 'isolamento');
         assert.equal(valorNoPasso(iso, 'uses'), '$/acoes/isolamento');
         assert.equal(valorNoPasso(iso, 'if'), "steps.preparar.outputs.pronto == 'true'");

@@ -29,6 +29,8 @@ import {
   ehBranchDaEsteira,
   ehComando,
   ehExecucaoDireta,
+  ehLoginDeBot,
+  ehTitular,
   escreverSaida,
   extrairCloses,
   freioLigado,
@@ -36,6 +38,7 @@ import {
   lerEvento,
   linhaAviso,
   linhaAvisoPR,
+  motivoDaReexecucao,
   motivoForaDaEsteira,
   nomeSeguro,
   nomesLabels,
@@ -52,8 +55,6 @@ import {
 export const MODOS = Object.freeze(['triagem', 'implementar', 'ajustar', 'corrigir-ci']);
 /** Quem dispara o implementar ao desbloquear (GITHUB_TOKEN do job desbloquear). */
 export const BOT_DISPATCH = 'github-actions[bot]';
-/** Quem faz push nas branches da esteira (app do Claude). */
-export const BOTS_CI = Object.freeze(['claude[bot]']);
 /** Teto de correções automáticas de CI por PR (cinto de segurança além do trailer). */
 export const MAX_CORRECOES_CI = 3;
 export const TRAILER_CI = /^Esteira-Correcao:\s*ci\s*$/im;
@@ -94,12 +95,28 @@ export function linhaDaDecisao(modo, resultado) {
 }
 
 /**
- * Filtro barato (sem API): tipo de evento, anti-loop e pessoa autorizada.
- * Devolve null quando passa, ou o resultado "ignorar".
+ * Pessoa que pode acionar: a permissão do config (pode) e, com a credencial "assinatura" (a conta de uma pessoa só),
+ * ser o titular (desenho 5.5). O config já recusa uma 2ª pessoa com a assinatura; o portão confere de novo, para não
+ * depender disso (a v0.2 traz a credencial api).
  */
-export function filtroInicial({ modo, evento, config, ator }) {
+export function podeAcionar(config, login, permissao) {
+  if (!pode(config, login, permissao)) return false;
+  return config?.auth?.credencial !== 'assinatura' || ehTitular(config, login);
+}
+
+/**
+ * Filtro barato (sem API): reexecução, tipo de evento, anti-loop e pessoa autorizada. Devolve null quando passa, ou o
+ * resultado "ignorar".
+ *  - disparador: o GITHUB_TRIGGERING_ACTOR (quem clicou no Re-run); a reexecução é conferida antes de tudo;
+ *  - botsDeEnvio: os bots que fazem push nas branches da esteira (a App de envio, que o passo das obras passa); só
+ *    logins de bot contam.
+ */
+export function filtroInicial({ modo, evento, config, ator, disparador, botsDeEnvio = [] }) {
   const nome = evento?.nome;
   const p = evento?.payload ?? {};
+
+  const reexecucao = motivoDaReexecucao({ config, ator, disparador });
+  if (reexecucao) return ignorar(reexecucao);
 
   if (modo === 'triagem' || modo === 'implementar') {
     const permissaoComentario = modo === 'triagem' ? 'responder' : 'aprovar';
@@ -108,7 +125,7 @@ export function filtroInicial({ modo, evento, config, ator }) {
       if (p.action !== 'labeled') return ignorar('ação de issue não tratada');
       if (p.label?.name !== 'esteira:ideia') return ignorar('label não é esteira:ideia');
       if (ehBot(p.sender)) return ignorar('autor é bot');
-      if (!pode(config, p.sender?.login, 'pedir')) return ignorar('pessoa não autorizada');
+      if (!podeAcionar(config, p.sender?.login, 'pedir')) return ignorar('pessoa não autorizada');
       return null;
     }
     if (nome === 'issue_comment') {
@@ -116,14 +133,14 @@ export function filtroInicial({ modo, evento, config, ator }) {
       if (p.issue?.pull_request) return ignorar('comentário em PR');
       if (ehBot(p.comment?.user)) return ignorar('autor é bot');
       if (temMarcadorBot(p.comment?.body)) return ignorar('comentário da esteira');
-      if (!pode(config, p.comment?.user?.login, permissaoComentario)) return ignorar('pessoa não autorizada');
+      if (!podeAcionar(config, p.comment?.user?.login, permissaoComentario)) return ignorar('pessoa não autorizada');
       return null;
     }
     if (nome === 'workflow_dispatch') {
       if (!numeroDoEvento(evento)) return ignorar('input issue inválido');
       const login = ator ?? p.sender?.login;
       if (modo === 'implementar' && login === BOT_DISPATCH) return null;
-      if (!pode(config, login, modo === 'triagem' ? 'pedir' : 'aprovar')) return ignorar('pessoa não autorizada');
+      if (!podeAcionar(config, login, modo === 'triagem' ? 'pedir' : 'aprovar')) return ignorar('pessoa não autorizada');
       return null;
     }
     return ignorar(`evento não tratado: ${nome}`);
@@ -139,7 +156,7 @@ export function filtroInicial({ modo, evento, config, ator }) {
     if (temMarcadorBot(p.comment?.body)) return ignorar('comentário da esteira');
     // Em modo agente o action não confere o gatilho: este é o único portão do "@claude" (contemGatilho, do lib).
     if (!contemGatilho(p.comment?.body)) return ignorar('sem @claude');
-    if (!pode(config, p.comment?.user?.login, 'responder')) return ignorar('pessoa não autorizada');
+    if (!podeAcionar(config, p.comment?.user?.login, 'responder')) return ignorar('pessoa não autorizada');
     return null;
   }
 
@@ -154,8 +171,9 @@ export function filtroInicial({ modo, evento, config, ator }) {
     }
     if (!ehBranchDaEsteira(wr.head_branch)) return ignorar(MOTIVO_BRANCH_DE_FORA);
     const login = wr.actor?.login ?? ator;
-    const ehBotCi = BOTS_CI.some((b) => b.toLowerCase() === String(login ?? '').toLowerCase());
-    if (!ehBotCi && !pode(config, login, 'aprovar')) return ignorar('push de pessoa não autorizada');
+    const doEnvio = (Array.isArray(botsDeEnvio) ? botsDeEnvio : [])
+      .some((bot) => ehLoginDeBot(bot) && typeof login === 'string' && bot.toLowerCase() === login.toLowerCase());
+    if (!doEnvio && !podeAcionar(config, login, 'aprovar')) return ignorar('push de pessoa não autorizada');
     return null;
   }
 
@@ -271,6 +289,7 @@ function decidirCorrigirCi({ evento, config, prs, topoAtual, comentarios }) {
  *  - config: o config v2 normalizado (config.mjs)
  *  - labels, comentarios: da issue (frescos da API)
  *  - ator: github.actor
+ *  - disparador: GITHUB_TRIGGERING_ACTOR; botsDeEnvio (corrigir-ci): os bots de envio (veja filtroInicial)
  *  - issue (opcional): { numero, estado, ehPR }
  *  - pr (ajustar): o PR cru da API (GET pulls/{n})
  *  - prs (corrigir-ci): os PRs abertos da branch, crus (GET pulls?state=open&head=...)
@@ -392,11 +411,35 @@ export function errosDoContrato({ modo, chamador, workflowRef, repositorio, base
   return erros;
 }
 
-/** Frase para o estado da credencial do Claude (ok, falta, quebra), ou '' quando está ok. */
+/**
+ * Frase para o estado da credencial do Claude (ok, falta, quebra, espaco), ou '' quando está ok. O estado vem de uma
+ * expressão do workflow, que olha o segredo sem nunca o mostrar; um estado desconhecido vale como falta e nunca é
+ * repetido na frase.
+ */
 export function erroDaCredencial(estado) {
   if (estado === 'ok') return '';
   if (estado === 'quebra') return 'o segredo CLAUDE_CODE_OAUTH_TOKEN tem uma quebra de linha: cole o token de novo, sem o Enter do fim';
+  if (estado === 'espaco') return 'o segredo CLAUDE_CODE_OAUTH_TOKEN tem espaço ou tabulação: cole só o token, sem espaços nem texto em volta';
   return 'falta o segredo CLAUDE_CODE_OAUTH_TOKEN (gere com claude setup-token e salve nos segredos do repositório)';
+}
+
+/**
+ * Frase para o estado da chave da App de envio (ok, falta, formato), ou '' quando está ok. Só as obras usam a App: a
+ * triagem nunca a pede. Um estado desconhecido vale como falta.
+ */
+export function erroDaChaveDaApp(estado) {
+  if (estado === 'ok') return '';
+  if (estado === 'formato') {
+    return 'o segredo ESTEIRA_APP_PRIVATE_KEY não parece uma chave privada: cole o arquivo .pem da App inteiro, da primeira à última linha';
+  }
+  return 'falta o segredo ESTEIRA_APP_PRIVATE_KEY (a chave privada da App de envio, que faz o push das obras)';
+}
+
+/** Os erros de credencial de um modo, na ordem: o Claude e, nas obras, a chave da App. */
+export function errosDeCredencial({ modo, claude, app }) {
+  const erros = [erroDaCredencial(claude)];
+  if (MODOS_OBRA.includes(modo)) erros.push(erroDaChaveDaApp(app));
+  return erros.filter(Boolean);
 }
 
 // ---------------------------------------------------------------------------
@@ -495,21 +538,23 @@ async function main() {
   const doConfig = saidasDoConfig(config, modo);
   const evento = { nome: process.env.GITHUB_EVENT_NAME, payload: lerEvento() };
   const ator = process.env.GITHUB_ACTOR || evento.payload.sender?.login;
+  // Num Re-run, quem clicou (o ator continua o do evento): a reexecução é conferida antes da API.
+  const disparador = process.env.GITHUB_TRIGGERING_ACTOR;
   const saidas = { titulo: '', linha: '' };
 
-  let resultado = filtroInicial({ modo, evento, config, ator });
+  let resultado = filtroInicial({ modo, evento, config, ator, disparador });
   if (!resultado) {
     // Só agora (pessoa autorizada) busca o estado fresco na API.
     if (modo === 'triagem' || modo === 'implementar') {
       const numero = numeroDoEvento(evento);
       const contexto = await contextoDaIssue(numero);
-      resultado = decidir({ modo, evento, config, ator, ...contexto });
+      resultado = decidir({ modo, evento, config, ator, disparador, ...contexto });
       saidas.titulo = contexto.issue.titulo ?? '';
       saidas.linha = linhaAviso(repo(), numero, saidas.titulo);
     } else if (modo === 'ajustar') {
       // O filtro garante um issue_comment num PR: o número da issue é o do PR.
       const pr = await gh('GET', `${caminhoRepo()}/pulls/${numeroDoEvento(evento)}`);
-      resultado = decidir({ modo, evento, config, ator, pr });
+      resultado = decidir({ modo, evento, config, ator, disparador, pr });
       if (resultado.rodar) saidas.linha = await linhaPara(resumirPR(pr));
     } else {
       const wr = evento.payload.workflow_run;
@@ -525,7 +570,7 @@ async function main() {
         topoAtual = (refs ?? []).find((r) => r.ref === `refs/heads/${wr.head_branch}`)?.object?.sha ?? null;
         comentarios = await paginar(`${caminhoRepo()}/issues/${pr.numero}/comments`);
       }
-      resultado = decidir({ modo, evento, config, ator, prs: abertos, topoAtual, comentarios });
+      resultado = decidir({ modo, evento, config, ator, disparador, prs: abertos, topoAtual, comentarios });
       if (pr && (resultado.rodar || resultado.acao === 'avisar_de_novo')) saidas.linha = await linhaPara(pr);
     }
   }
@@ -539,8 +584,7 @@ async function main() {
       base: config.branches.base,
       padrao: evento.payload.repository?.default_branch,
     });
-    const credencial = erroDaCredencial(process.env.CREDENCIAL);
-    if (credencial) erros.push(credencial);
+    erros.push(...errosDeCredencial({ modo, claude: process.env.CREDENCIAL, app: process.env.CHAVE_APP }));
     if (erros.length) throw new Error(erros.join(' · '));
   }
   if (resultado.rodar && MODOS_OBRA.includes(modo)) await exigirBaseProtegida(config.branches.base, config.ci.checks);
