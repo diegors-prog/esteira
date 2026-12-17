@@ -1,7 +1,9 @@
 // Conferência do repositório alvo antes de o Claude rodar. O Claude Code lê alguns arquivos do repositório ao iniciar e
 // usa o que há neles antes de qualquer permissão, fora do isolamento: os settings com hooks, o .mcp.json e os .md de
-// uma pasta .claude (agentes, skills, comandos) com hooks ou mcpServers no cabeçalho (frontmatter). Fora de contexto de
-// PR, o claude-code-action não os restaura da base. O portão recusa o commit que tiver algum deles: o run fica vermelho,
+// uma pasta .claude (agentes, skills, comandos) com hooks ou mcpServers no cabeçalho (frontmatter). Também o
+// permissionMode: um agente do projeto roda no modo que o arquivo pede, e um acceptEdits furaria a lista de edição da
+// sessão em dontAsk (só o bypassPermissions fica no modo da sessão). Fora de contexto de PR, o claude-code-action não
+// os restaura da base. O portão recusa o commit que tiver algum deles: o run fica vermelho,
 // com a lista no resumo, e nada é comentado na issue.
 //
 // A lista e os modos vêm do git (ls-tree do commit conferido); o conteúdo vem do disco, que é o que o CLI vai ler (as
@@ -34,12 +36,12 @@ export const MOTIVOS = Object.freeze({
   foraDoDisco: 'não está no disco',
   utf16: 'arquivo em UTF-16: a esteira só confere UTF-8',
   binario: 'arquivo binário (tem byte NUL): a esteira só confere texto',
-  escondido: 'o cabeçalho (frontmatter) esconde hooks ou mcpServers em escapes ou caracteres invisíveis',
+  escondido: 'o cabeçalho (frontmatter) esconde hooks, mcpServers ou permissionMode em escapes ou caracteres invisíveis',
   exotico: 'o cabeçalho (frontmatter) tem tag binária ou diretiva %TAG',
 });
 
-/** O cabeçalho menciona hooks ou mcpServers, com a linha do arquivo. */
-export const motivoDaMencao = (linha) => `o cabeçalho (frontmatter) menciona hooks ou mcpServers (linha ${linha})`;
+/** O cabeçalho menciona hooks, mcpServers ou permissionMode, com a linha do arquivo. */
+export const motivoDaMencao = (linha) => `o cabeçalho (frontmatter) menciona hooks, mcpServers ou permissionMode (linha ${linha})`;
 
 // ---------------------------------------------------------------------------
 // Árvore
@@ -208,12 +210,13 @@ export function temExotico(regiao) {
   return false;
 }
 
-const PALAVRA = /hooks|mcpservers/i;
+/** As palavras da regra ampla, sem diferenciar maiúsculas. */
+export const PALAVRA = /hooks|mcpservers|permissionmode/i;
 const INVISIVEIS = /\p{Default_Ignorable_Code_Point}/gu;
 
 /**
- * Achados no frontmatter pela regra AMPLA: a palavra hooks ou mcpServers (sem diferenciar maiúsculas) em QUALQUER
- * lugar da região, em 3 vistas (crua, com os escapes do YAML decodificados e sem os invisíveis), e as construções
+ * Achados no frontmatter pela regra AMPLA: a palavra hooks, mcpServers ou permissionMode (sem diferenciar
+ * maiúsculas) em QUALQUER lugar da região, em 3 vistas (crua, com os escapes do YAML decodificados e sem os invisíveis), e as construções
  * exóticas. Uma menção inocente ("description: fala de hooks do React") também é recusada: a regra fina, que só olha o
  * que parece chave, tinha buraco provado; a ampla, nenhum. O NBSP não é invisível: "ho" + NBSP + "oks" fica como está e
  * passa, porque nenhum leitor de YAML o lê como "hooks".
@@ -349,8 +352,9 @@ export function resumoDoAlvo(problemas, teto = 100) {
     '### Esteira · o repositório não passou na conferência',
     '',
     'O Claude Code lê estes arquivos ao iniciar e usaria o que há neles antes de qualquer permissão, fora do isolamento.',
-    'A esteira não roda enquanto eles estiverem assim na branch padrão. Mencionar hooks ou mcpServers no cabeçalho',
-    '(frontmatter) de um .md de pasta .claude também conta, mesmo numa descrição: a regra é ampla de propósito.',
+    'A esteira não roda enquanto eles estiverem assim na branch padrão. Mencionar hooks, mcpServers ou permissionMode',
+    'no cabeçalho (frontmatter) de um .md de pasta .claude também conta, mesmo numa descrição: a regra é ampla de',
+    'propósito.',
     '',
     ...problemas.slice(0, teto).map((p) => `- \`${nomeSeguro(p.caminho)}\`: ${p.motivo}`),
   ];

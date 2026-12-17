@@ -73,13 +73,15 @@ runs:
           echo "isolamento pronto: $(bwrap --version)"
         fi
 
-        # O isolamento do Claude Code cria arquivos vazios na raiz (.bashrc, .gitconfig, .mcp.json, .vscode...) para
-        # proteger esses caminhos contra escrita; só aparecem dentro dele. Vão para o exclude, senão o git status do
-        # Claude os lista e um git add amplo os levaria ao PR. Só os que não existem no checkout: num repositório com
-        # uma pasta scripts/ de verdade, excluir /scripts esconderia do git os arquivos novos dela.
-        # A pasta de contexto da esteira (.esteira/saida/) também nunca vai para o PR.
+        # O isolamento do Claude Code cria arquivos vazios (máscaras) nos caminhos negados à escrita que não existem:
+        # os de fábrica (.bashrc, .gitconfig, .mcp.json, .vscode...) e os do --settings da esteira (.claude, CLAUDE.md,
+        # CLAUDE.local.md, AGENTS.md, .esteira; o repositorio.test tira esses nomes do montar-args). Só aparecem
+        # durante os comandos dele. Vão para o exclude, senão o git status do Claude os lista e um git add amplo os
+        # levaria ao PR. Só os que não existem no checkout: num repositório com uma pasta scripts/ de verdade, excluir
+        # /scripts esconderia do git os arquivos novos dela. A pasta de contexto (.esteira/saida/) nunca vai para o PR.
         if [ -d .git/info ]; then
-          for ancora in /.bash_profile /.bashrc /.gitconfig /.idea /.mcp.json /.profile /.ripgreprc /.vscode /.zprofile /.zshrc /scripts; do
+          for ancora in /.bash_profile /.bashrc /.claude /.esteira /.gitconfig /.idea /.mcp.json /.profile /.ripgreprc \
+            /.vscode /.zprofile /.zshrc /AGENTS.md /CLAUDE.local.md /CLAUDE.md /scripts; do
             if [ ! -e ".$ancora" ] && [ ! -L ".$ancora" ]; then
               printf '%s\n' "$ancora" >> .git/info/exclude
             fi

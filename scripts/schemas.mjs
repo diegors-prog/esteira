@@ -1,6 +1,6 @@
 // Schemas das saídas estruturadas do Claude (contrato §9) — fonte única:
 // o workflow passa o JSON para o --json-schema e os scripts validam com o MESMO objeto.
-// CLI: node schemas.mjs triagem|implementacao  → saída "json" (uma linha).
+// CLI: node schemas.mjs triagem|implementacao|ajuste  → saída "json" (uma linha).
 
 import { ehExecucaoDireta, escreverSaida, rodarCli } from './lib.mjs';
 
@@ -93,6 +93,28 @@ export const IMPLEMENTACAO_SCHEMA = Object.freeze({
   },
 });
 
+/** Saída do ajuste (§2.4 do desenho): o que o Claude fez com o pedido de ajuste num PR da esteira. */
+export const AJUSTE_SCHEMA = Object.freeze({
+  type: 'object',
+  required: ['status', 'resumo', 'arquivos', 'testes', 'mensagem_aviso'],
+  properties: {
+    status: { enum: ['ajustei', 'respondi', 'nao_consegui'] },
+    resumo: { type: 'string', maxLength: 2000 },
+    arquivos: { type: 'array', maxItems: 50, items: { type: 'string' } },
+    testes: {
+      type: 'object',
+      required: ['rodou', 'passou', 'comando', 'detalhes'],
+      properties: {
+        rodou: { type: 'boolean' },
+        passou: { type: 'boolean' },
+        comando: { type: 'string' },
+        detalhes: { type: 'string', maxLength: 1000 },
+      },
+    },
+    mensagem_aviso: { type: 'string', maxLength: 500 },
+  },
+});
+
 function tipoDe(valor) {
   if (valor === null) return 'null';
   if (Array.isArray(valor)) return 'array';
@@ -158,7 +180,7 @@ export function lerSaidaEstruturada(saida) {
   }
 }
 
-const SCHEMAS = { triagem: TRIAGEM_SCHEMA, implementacao: IMPLEMENTACAO_SCHEMA };
+const SCHEMAS = { triagem: TRIAGEM_SCHEMA, implementacao: IMPLEMENTACAO_SCHEMA, ajuste: AJUSTE_SCHEMA };
 
 async function main() {
   const nome = process.argv[2];
