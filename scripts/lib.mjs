@@ -501,10 +501,11 @@ function repositorioDoAviso(repositorio) {
 
 /**
  * O título numa linha só: os espaços colapsam e todo caractere de controle vira espaço, inclusive os que outro leitor
- * trataria como quebra de linha (\x85, \x1c a \x1e). O título nunca cria uma 2ª linha.
+ * trataria como quebra de linha (\x85, \x1c a \x1e). O título nunca cria uma 2ª linha, e nunca marca ninguém no canal
+ * (neutralizarMencoesNoAviso).
  */
 function tituloDoAviso(titulo) {
-  return umaLinha(String(titulo ?? '').replace(/\p{Cc}/gu, ' '));
+  return neutralizarMencoesNoAviso(umaLinha(String(titulo ?? '').replace(/\p{Cc}/gu, ' ')));
 }
 
 export function linhaAviso(repositorio, numero, titulo) {
@@ -658,10 +659,312 @@ export function temFechamento(texto) {
 }
 
 // ---------------------------------------------------------------------------
+// Menções: texto livre do Claude não marca ninguém
+// ---------------------------------------------------------------------------
+//
+// No GitHub, @login e @org/time viram menção, que notifica a pessoa, em todo lugar menos dentro de código. O
+// neutralizarMencoes põe cada menção dentro de <code> (<code>@login</code>) e deixa como está só o que é código com
+// certeza: as cercas (```, ~~~) que ele reconhece sem ambiguidade e as crases em linha que ele pareia do mesmo jeito
+// que o GitHub. Na dúvida, não confia: o pior caso é um <code> aparecendo dentro de um código, nunca uma menção.
+// A cerca de fórmula (info string começando por "math") não é código: o GitHub a desenha como fórmula, e a menção de
+// dentro vale. O texto sempre começa num lugar limpo (o começo de um comentário ou de um corpo, ou uma linha do modelo
+// da esteira): o bloco da proposta vai no topo do corpo da issue, acima do pedido (aplicarBlocoProposta).
+// Fora do código ele também tira o que mudaria o pareamento das crases ou mostraria uma menção escondida:
+// - todo "<" vira "&lt;": nada de HTML nem de link entre <>. Uma barra antes não serviria: dentro de um link
+//   automático (https://...) o GitHub engole a barra;
+// - "&" vira "&amp;" ("&#64;login" apareceria como @login), menos o "&lt;" e o "&amp;" que já estão no texto;
+// - "$" vira "<span>$</span>": nada de fórmula. O GitHub procura a fórmula depois do Markdown, quando "\$" e "&#36;"
+//   já viraram "$", e "$<code>@login</code>$" vira fórmula com a menção valendo; "R$" continua aparecendo como "R$";
+// - um "<", um "&", um "$" ou uma menção depois de um número ímpar de barras perde uma barra (com ela, o "<code>"
+//   viraria texto e a menção ficaria de fora); a crase já escapada fica como está.
+// Passar de novo não muda nada (a obra lê as partes de volta do corpo da issue e passa outra vez): <code>@login</code>,
+// <span>$</span>, "&lt;", "&amp;" e as barras que a 1ª passada pôs ficam como estão.
+
+/**
+ * O login depois do "@": começa por letra ou número do ASCII, pelo sinal de Kelvin (U+212A, que o GitHub lê como "K"
+ * e marca a pessoa) ou pelo s longo (U+017F: o GitHub não marca, mas fica do lado seguro, como no FECHAMENTO).
+ * Depois da 1ª letra basta o ASCII: o que vem depois do </code> já não tem "@".
+ */
+const LOGIN = `[A-Za-z0-9${String.fromCodePoint(0x212a, 0x17f)}][A-Za-z0-9-]*(?:\\/[A-Za-z0-9][A-Za-z0-9_-]*)?`;
+
+/** @login ou @org/time, com folga: todo "@" seguido do começo de um LOGIN, colado ou não no que vem antes. */
+const MENCAO = new RegExp(`@${LOGIN}`, 'y');
+
+/** Uma menção já neutralizada (a saída da 1ª passada): fica como está. */
+const MENCAO_INERTE = new RegExp(`<code>@${LOGIN}<\\/code>`, 'y');
+
+/** O "$" fora do código: dentro do <span>, o GitHub não o junta a outro "$" numa fórmula. */
+const DOLAR = '<span>$</span>';
+
+/** Linha que pode ser cerca de código (``` ou ~~~), também depois de recuo, marcador de lista ou de citação. */
+const PARECE_CERCA = /^([ \t>*+\-.)0-9]*)(`{3,}|~{3,})/;
+
+/** Abertura de cerca que o neutralizador reconhece: até 3 espaços, a marca e o resto (o info string). */
+const ABRE_CERCA = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+
+/** Linha em branco (só espaços e tabs): fecha o parágrafo. */
+const LINHA_EM_BRANCO = /^[ \t]*$/;
+
+/**
+ * Info string de uma cerca de fórmula. O GitHub olha só a 1ª palavra: ela começa por "math" (ele desenha a fórmula, e a
+ * menção de dentro vale; com "Math" ele não desenha, mas fica do lado seguro) ou tem "&" (uma entidade, como em
+ * "m&#97;th", vira "math").
+ */
+const INFO_DE_FORMULA = /^[ \t]*(?:math|[^ \t]*&)/i;
+
+/**
+ * A abertura de cerca ({ k: recuo, marca, n: tamanho }), ou null. Cerca de crases não aceita crase no info string, e a
+ * cerca de fórmula não é código.
+ */
+function abrirCerca(linha) {
+  const m = ABRE_CERCA.exec(linha);
+  if (!m || (m[2][0] === '`' && m[3].includes('`')) || INFO_DE_FORMULA.test(m[3])) return null;
+  return { k: m[1].length, marca: m[2][0], n: m[2].length };
+}
+
+/**
+ * O que uma linha é dentro de uma cerca aberta: 'fecha', 'conteudo' ou 'ambigua'. Com recuo k ≥ 1, a cerca pode estar
+ * solta no texto ou dentro de um item de lista, e as duas leituras precisam concordar em toda linha que não está em
+ * branco: menos de k espaços (o item acabaria antes), tab no recuo ou um fechamento com mais de 3 espaços (dentro do
+ * item ele fecharia) deixam ambíguo. Com k = 0 a leitura é uma só: fecha com até 3 espaços de recuo.
+ */
+function lerLinhaDaCerca(linha, { k, marca, n }) {
+  if (LINHA_EM_BRANCO.test(linha)) return 'conteudo';
+  const recuo = /^ */.exec(linha)[0].length;
+  let fim = recuo;
+  while (linha[fim] === marca) fim++;
+  const pareceFecho = fim - recuo >= n && LINHA_EM_BRANCO.test(linha.slice(fim));
+  if (k === 0) return pareceFecho && recuo <= 3 ? 'fecha' : 'conteudo';
+  if (linha[recuo] === '\t' || recuo < k) return 'ambigua';
+  if (pareceFecho) return recuo <= 3 ? 'fecha' : 'ambigua';
+  return 'conteudo';
+}
+
+/**
+ * As cercas, linha a linha: confiavel[i] (a linha é de uma cerca reconhecida e sem ambiguidade), corte (a partir desta
+ * linha nenhuma cerca vale: a 1ª linha que parece cerca e não é reconhecida, ou a abertura de uma cerca ambígua;
+ * Infinity quando não há) e fecho (a linha que fecha a cerca que o texto deixa aberta, ou '').
+ */
+function lerCercas(linhas) {
+  const confiavel = new Array(linhas.length).fill(false);
+  for (let i = 0; i < linhas.length; i++) {
+    if (!PARECE_CERCA.test(linhas[i])) continue;
+    const cerca = abrirCerca(linhas[i]);
+    if (!cerca) return { confiavel, corte: i, fecho: '' };
+    let j = i + 1;
+    let leitura = 'conteudo';
+    for (; j < linhas.length; j++) {
+      leitura = lerLinhaDaCerca(linhas[j], cerca);
+      if (leitura !== 'conteudo') break;
+    }
+    if (leitura === 'ambigua') return { confiavel, corte: i, fecho: '' };
+    for (let x = i; x <= Math.min(j, linhas.length - 1); x++) confiavel[x] = true;
+    if (leitura !== 'fecha') {
+      return { confiavel, corte: Infinity, fecho: `${' '.repeat(cerca.k)}${cerca.marca.repeat(cerca.n)}` };
+    }
+    i = j;
+  }
+  return { confiavel, corte: Infinity, fecho: '' };
+}
+
+/** Uma barra antes da marca da cerca: o GitHub não abre nem fecha código nesta linha. */
+function desarmarCerca(linha) {
+  return linha.replace(PARECE_CERCA, (_, antes, marca) => `${antes}\\${marca}`);
+}
+
+/** O 1º número da lista (em ordem crescente) que é ≥ desde, ou -1. */
+function primeiraDesde(lista, desde) {
+  if (!lista) return -1;
+  let baixo = 0;
+  let alto = lista.length;
+  while (baixo < alto) {
+    const meio = (baixo + alto) >> 1;
+    if (lista[meio] < desde) baixo = meio + 1;
+    else alto = meio;
+  }
+  return baixo < lista.length ? lista[baixo] : -1;
+}
+
+/**
+ * As crases em linha de uma linha, pareadas como o GitHub (CommonMark): fora do código a barra escapa a pontuação
+ * (aqui só a crase e a barra importam, e as duas são pontuação: pular o que vem depois da barra dá no mesmo), e a
+ * abertura fecha na próxima sequência de crases do mesmo tamanho (dentro do código a barra não escapa). Devolve os
+ * pares ({ inicio, fim }, fim exclusivo), solta (sobrou crase sem par, que pode parear numa linha seguinte do mesmo
+ * parágrafo) e suja: a 1ª posição fora dos pares a partir da qual o GitHub pode parear de outro jeito, ou Infinity.
+ * Sujam a linha: o começo de um link ("](" e "]["; o destino e o título engolem crases, e o título pode seguir na
+ * linha de baixo; no modo emLinha o "]" ganha barra e o link nem se forma), um link automático ("://" e "www.", que
+ * engole crases até o espaço) e uma abertura colada numa crase escapada (outra leitura juntaria as duas).
+ */
+function lerCrases(linha, emLinha) {
+  const sequencias = new Map();
+  for (let i = 0; i < linha.length;) {
+    if (linha[i] !== '`') { i++; continue; }
+    let fim = i;
+    while (linha[fim] === '`') fim++;
+    if (!sequencias.has(fim - i)) sequencias.set(fim - i, []);
+    sequencias.get(fim - i).push(i);
+    i = fim;
+  }
+  const pares = [];
+  let solta = false;
+  let suja = Infinity;
+  for (let i = 0; i < linha.length;) {
+    if (linha[i] === '\\') { i += 2; continue; }
+    if (linha[i] !== '`') { i++; continue; }
+    let fim = i;
+    while (linha[fim] === '`') fim++;
+    if (i > 0 && linha[i - 1] === '`') suja = Math.min(suja, i);
+    const fecho = primeiraDesde(sequencias.get(fim - i), fim);
+    if (fecho === -1) {
+      solta = true;
+      i = fim;
+      continue;
+    }
+    pares.push({ inicio: i, fim: fecho + fim - i });
+    i = fecho + fim - i;
+  }
+  let p = 0;
+  for (const { index } of linha.matchAll(emLinha ? /:\/\/|www\./gi : /\]\(|\]\[|:\/\/|www\./gi)) {
+    if (index >= suja) break;
+    while (p < pares.length && pares[p].fim <= index) p++;
+    if (p < pares.length && pares[p].inicio <= index) continue;
+    suja = index;
+    break;
+  }
+  return { pares, solta, suja };
+}
+
+/** O texto de uma regex com a flag y na posição, ou null. */
+function lerNaPosicao(regex, texto, posicao) {
+  regex.lastIndex = posicao;
+  return regex.exec(texto)?.[0] ?? null;
+}
+
+/** O que a 1ª passada já deixou pronto na posição (<code>@login</code>, <span>$</span>, "&lt;" ou "&amp;"), ou null. */
+function lerInerte(trecho, i) {
+  if (trecho[i] === '<') return lerNaPosicao(MENCAO_INERTE, trecho, i) ?? (trecho.startsWith(DOLAR, i) ? DOLAR : null);
+  return ['&lt;', '&amp;'].find((u) => trecho.startsWith(u, i)) ?? null;
+}
+
+/**
+ * Reescreve um trecho que está fora do código (as regras no topo da seção). emLinha: toda crase ganha barra, e o "]"
+ * de "](" e de "][" também (no meio de uma linha do modelo, uma crase solta parearia com as crases da esteira).
+ */
+function reescreverTrecho(trecho, emLinha) {
+  let saida = '';
+  let barras = 0;
+  let i = 0;
+  const emitir = (texto, consumidos, tirarUmaBarra) => {
+    saida += '\\'.repeat(tirarUmaBarra ? barras - 1 : barras) + texto;
+    barras = 0;
+    i += consumidos;
+  };
+  while (i < trecho.length) {
+    const c = trecho[i];
+    if (c === '\\') {
+      barras++;
+      i++;
+      continue;
+    }
+    const escapado = barras % 2 === 1;
+    if (c === '<' || c === '&') {
+      const inerte = escapado ? null : lerInerte(trecho, i);
+      if (inerte) emitir(inerte, inerte.length, false);
+      else emitir(c === '<' ? '&lt;' : '&amp;', 1, escapado);
+      continue;
+    }
+    if (c === '$') {
+      emitir(DOLAR, 1, escapado);
+      continue;
+    }
+    const mencao = c === '@' ? lerNaPosicao(MENCAO, trecho, i) : null;
+    if (mencao) {
+      emitir(`<code>${mencao}</code>`, mencao.length, escapado);
+      continue;
+    }
+    const escapar = !escapado && emLinha && (c === '`' || (c === ']' && (trecho[i + 1] === '(' || trecho[i + 1] === '[')));
+    emitir(escapar ? `\\${c}` : c, 1, false);
+  }
+  return saida + '\\'.repeat(barras);
+}
+
+/**
+ * Uma linha: as crases confiáveis (pareadas antes do ponto sujo, num grupo limpo e numa linha sem "|", que numa tabela
+ * separa as células antes das crases) ficam como estão, o resto é reescrito. sujou: a linha deixa crase solta ou ponto
+ * sujo, e as linhas seguintes do mesmo grupo não confiam em crase nenhuma.
+ */
+function neutralizarLinha(linha, { emLinha, grupoLimpo }) {
+  const { pares, solta, suja } = lerCrases(linha, emLinha);
+  const confiar = grupoLimpo && (emLinha || !linha.includes('|'));
+  let saida = '';
+  let pos = 0;
+  for (const { inicio, fim } of confiar ? pares : []) {
+    if (fim > suja) break;
+    saida += reescreverTrecho(linha.slice(pos, inicio), emLinha) + linha.slice(inicio, fim);
+    pos = fim;
+  }
+  return { saida: saida + reescreverTrecho(linha.slice(pos), emLinha), sujou: solta || suja !== Infinity };
+}
+
+/** Uma barra a mais quando o texto acaba num número ímpar de barras: a última não escapa o que o modelo põe depois. */
+function fecharBarras(texto) {
+  let barras = 0;
+  while (texto[texto.length - 1 - barras] === '\\') barras++;
+  return barras % 2 === 1 ? `${texto}\\` : texto;
+}
+
+/**
+ * Texto livre do Claude que vai para o GitHub (comentário, corpo de issue ou de PR) sem marcar ninguém: toda menção
+ * fora de código vira <code>@login</code> (as regras no topo da seção). As linhas se juntam em grupos (separados por
+ * linha em branco e pelas cercas confiáveis): depois de uma linha que sujou, o resto do grupo não confia em crase.
+ * Uma cerca reconhecida que o texto deixa aberta ganha o fechamento, e o modelo da esteira continua fora do código.
+ * - emLinha: o trecho vai no meio de uma linha do modelo (uma pergunta, um critério, uma parte). Vira uma linha só,
+ *   sem cerca; crase e "]" de link fora do código ganham barra, e uma barra solta no fim ganha outra.
+ */
+export function neutralizarMencoes(texto, { emLinha = false } = {}) {
+  const t = String(texto ?? '').replace(/\r\n?/g, '\n');
+  if (emLinha) return fecharBarras(neutralizarLinha(umaLinha(t), { emLinha, grupoLimpo: true }).saida);
+  const linhas = t.split('\n');
+  const { confiavel, corte, fecho } = lerCercas(linhas);
+  const saida = [];
+  let grupoLimpo = true;
+  linhas.forEach((linha, i) => {
+    if (confiavel[i] || LINHA_EM_BRANCO.test(linha)) {
+      saida.push(linha);
+      grupoLimpo = true;
+      return;
+    }
+    const r = neutralizarLinha(i >= corte ? desarmarCerca(linha) : linha, { emLinha, grupoLimpo });
+    saida.push(r.saida);
+    if (r.sujou) grupoLimpo = false;
+  });
+  if (fecho) saida.push(fecho);
+  return saida.join('\n');
+}
+
+/** A arroba larga (U+FF20) e o menor-que largo (U+FF1C): parecem os de verdade, e canal nenhum lê como menção. */
+const ARROBA_LARGA = String.fromCodePoint(0xff20);
+const MENOR_LARGO = String.fromCodePoint(0xff1c);
+
+/**
+ * Texto que vai num aviso (texto puro, pelo canal do config) sem marcar ninguém, qualquer que seja o chat atrás do
+ * webhook: todo "@" vira a arroba larga (@login, @everyone, @room, o @**all** do Zulip) e todo "<" vira o menor-que
+ * largo (<!here>, <@id>, <@&id>, o <users/all> do Google Chat).
+ */
+export function neutralizarMencoesNoAviso(texto) {
+  return String(texto ?? '').replaceAll('@', ARROBA_LARGA).replaceAll('<', MENOR_LARGO);
+}
+
+// ---------------------------------------------------------------------------
 // Bloco da proposta no corpo da issue
 // ---------------------------------------------------------------------------
 
-/** Separa o corpo em { original, proposta } (proposta = conteúdo entre os marcadores, ou null). */
+/**
+ * Separa o corpo em { original, proposta }: proposta = conteúdo entre os marcadores (ou null) e original = o pedido,
+ * o corpo sem o bloco. A esteira grava o bloco no topo (aplicarBlocoProposta), mas ele vale em qualquer lugar: o
+ * pedido é o que vem antes e o que vem depois dele (sem o fim, o bloco vai até o fim do corpo). Do que vem depois saem
+ * só as linhas em branco do começo: o recuo da 1ª linha do pedido faz diferença (4 espaços são código).
+ */
 export function separarProposta(corpo) {
   const texto = String(corpo ?? '');
   const inicio = texto.indexOf(PROPOSTA_INICIO);
@@ -670,7 +973,9 @@ export function separarProposta(corpo) {
   const conteudo = fim === -1
     ? texto.slice(inicio + PROPOSTA_INICIO.length)
     : texto.slice(inicio + PROPOSTA_INICIO.length, fim);
-  return { original: texto.slice(0, inicio).trimEnd(), proposta: conteudo.trim() };
+  const antes = texto.slice(0, inicio).trimEnd();
+  const depois = fim === -1 ? '' : texto.slice(fim + PROPOSTA_FIM.length).replace(/^(?:[ \t]*\r?\n)*/, '').trimEnd();
+  return { original: antes && depois ? `${antes}\n\n${depois}` : antes || depois, proposta: conteudo.trim() };
 }
 
 /**

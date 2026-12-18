@@ -30,7 +30,6 @@ import {
   comentarioPerguntas,
   comentarioProposta,
   comentarioRecusa,
-  montarBlocoProposta,
 } from './mensagens.mjs';
 import { TRIAGEM_SCHEMA, lerSaidaEstruturada, validarSchema } from './schemas.mjs';
 
@@ -99,7 +98,7 @@ export function planejarTriagem({ saida, repositorio, numero, titulo, corpo, url
     aviso = avisoRecusa(saida, dados);
   } else {
     estado = 'esteira:proposta';
-    corpoNovo = aplicarBlocoProposta(corpo, montarBlocoProposta(saida));
+    corpoNovo = aplicarBlocoProposta(corpo, saida);
     // O hash vai no marcador do comentário (só o bot edita): o implementar confere que o bloco no corpo
     // da issue (que o autor da issue pode editar) ainda é o que o PO escreveu e a pessoa aprovou.
     const extras = { hash: hashProposta(corpoNovo) };

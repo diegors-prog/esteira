@@ -57,6 +57,12 @@ describe('guarda da base', () => {
       'https://issue',
     ]);
   });
+  it('a mensagem do commit órfão não marca ninguém nem fecha issue (linhaLivre); o autor do push é marcado de propósito', () => {
+    const { corpo } = alerta({ orfaos: [{ id: 'abc1234def', message: '@fulano fixes #3 `x <b>\n\ncorpo @outro' }] });
+    assert.ok(corpo.includes('\n- `abc1234` <code>@fulano</code> fixes → #3 \\`x &lt;b>\n'), corpo);
+    assert.ok(!corpo.includes('@outro'), corpo);
+    assert.ok(corpo.includes(`** por @${TITULAR.login}.`), corpo);
+  });
   it('push forçado, outra base e mais de um commit', () => {
     const forcado = alerta({ forcado: true, base: 'develop', orfaos: [] });
     assert.equal(forcado.titulo, 'Push forçado na develop');

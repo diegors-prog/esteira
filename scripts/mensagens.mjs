@@ -1,6 +1,8 @@
 // Montagem de comentários (GitHub, markdown) e avisos (texto puro, pelo canal do config) — contrato §4, §10 e §11.
 // Tudo puro: recebe dados, devolve texto. Todo aviso de issue começa pela 1ª linha com o repositório (linhaAviso), e
 // os dados trazem o repositorio (o GITHUB_REPOSITORY): sem ele, o aviso lança em vez de sair sem o repositório.
+// Todo texto livre do Claude passa por uma limpeza antes de sair: livre, linhaLivre e emCodigo no GitHub (sem
+// marcador forjado, sem palavra de fechamento e sem menção) e textoDoAviso no aviso (sem menção para o canal).
 
 import {
   PROPOSTA_FIM,
@@ -10,6 +12,9 @@ import {
   limparTextoLivre,
   marcadorBot,
   neutralizarFechamentos,
+  neutralizarMencoes,
+  neutralizarMencoesNoAviso,
+  separarProposta,
   truncar,
   umaLinha,
 } from './lib.mjs';
@@ -27,16 +32,38 @@ export function finalizarAviso(linhas) {
   return truncar(texto, MAX_AVISO);
 }
 
+/**
+ * Texto livre do Claude num trecho de várias linhas do GitHub (o resumo, o objetivo, o motivo...), no começo de uma
+ * linha: sem comentários HTML, sem palavra de fechamento e sem menção (neutralizarMencoes).
+ */
 function livre(texto) {
-  return neutralizarFechamentos(limparTextoLivre(texto));
+  return neutralizarMencoes(neutralizarFechamentos(limparTextoLivre(texto)));
 }
 
 /**
- * Texto livre do Claude num aviso (texto puro): sem comentários HTML, aparado; vazio vira null, para não deixar linha
- * em branco. Um ponto só de passagem: a próxima limpeza dos avisos entra aqui, numa linha.
+ * O mesmo para um trecho de uma linha só no meio de uma linha do modelo (uma pergunta, um critério, uma parte, a
+ * mensagem de um commit na guarda): neutralizarMencoes no modo emLinha.
+ */
+export function linhaLivre(texto) {
+  return neutralizarMencoes(neutralizarFechamentos(limparTextoLivre(texto)), { emLinha: true });
+}
+
+/**
+ * Texto livre que a esteira mostra como código (o onde, o caminho, o comando): uma linha, sem crase, entre crases;
+ * dentro do código uma menção não marca ninguém. Vazio vira "(vazio)": um "``" juntaria as crases da linha num par
+ * errado.
+ */
+function emCodigo(texto) {
+  const codigo = semCrase(umaLinha(neutralizarFechamentos(limparTextoLivre(texto))));
+  return codigo ? `\`${codigo}\`` : '(vazio)';
+}
+
+/**
+ * Texto livre do Claude num aviso (texto puro): sem comentários HTML, aparado e sem menção para o canal
+ * (neutralizarMencoesNoAviso); vazio vira null, para não deixar linha em branco.
  */
 function textoDoAviso(texto) {
-  return limparTextoLivre(texto) || null;
+  return neutralizarMencoesNoAviso(limparTextoLivre(texto)) || null;
 }
 
 function semCrase(texto) {
@@ -49,7 +76,7 @@ function plural(n, singular, pluralTexto) {
 
 /**
  * "Especialistas: ux ok, ...", ou null. O nome do especialista é texto livre do Claude (o schema não o fecha): limpar
- * é a limpeza do destino, textoDoAviso no aviso e livre no comentário.
+ * é a limpeza do destino, textoDoAviso no aviso e linhaLivre no comentário.
  */
 function resumoEspecialistas(pareceres, limpar) {
   const lista = (pareceres ?? []).map((p) => `${umaLinha(limpar(p.especialista))} ${p.veredito}`);
@@ -70,9 +97,9 @@ export function comentarioPerguntas(saida, { rodada, max }) {
     '',
   ];
   perguntas.forEach((p, i) => {
-    linhas.push(`${i + 1}. **${umaLinha(livre(p.pergunta))}**`);
-    linhas.push(`   Sugestão: ${umaLinha(livre(p.sugestao))}`);
-    if (p.porque) linhas.push(`   _Por quê: ${umaLinha(livre(p.porque))}_`);
+    linhas.push(`${i + 1}. **${linhaLivre(p.pergunta)}**`);
+    linhas.push(`   Sugestão: ${linhaLivre(p.sugestao)}`);
+    if (p.porque) linhas.push(`   _Por quê: ${linhaLivre(p.porque)}_`);
   });
   linhas.push('', 'Responda aqui: "sim" aceita todas as sugestões, ou "2: sua resposta".');
   return linhas.join('\n');
@@ -101,11 +128,11 @@ export function comentarioProposta(saida, extras = {}) {
     '',
     'A proposta completa está no corpo desta issue.',
   ];
-  const especialistas = resumoEspecialistas(saida.pareceres, livre);
+  const especialistas = resumoEspecialistas(saida.pareceres, linhaLivre);
   if (especialistas) {
     linhas.push('', `**${especialistas}**`, '', '<details><summary>Pareceres</summary>', '');
     for (const p of saida.pareceres) {
-      linhas.push(`- **${umaLinha(livre(p.especialista))}** (${p.veredito}): ${umaLinha(livre(p.resumo))}`);
+      linhas.push(`- **${linhaLivre(p.especialista)}** (${p.veredito}): ${linhaLivre(p.resumo)}`);
     }
     linhas.push('', '</details>');
   }
@@ -131,7 +158,7 @@ export function comentarioGrande(partes, extras = {}) {
     '',
     `Dividi em ${partes.length} ${plural(partes.length, 'parte', 'partes')}:`,
     '',
-    ...partes.map((p, i) => `${i + 1}. ${umaLinha(livre(p))}`),
+    ...partes.map((p, i) => `${i + 1}. ${linhaLivre(p)}`),
     '',
     'Mande cada parte como uma ideia nova.',
   ].join('\n');
@@ -197,7 +224,7 @@ export function montarBlocoProposta(saida) {
     '',
     '### Arquitetura e padrões',
     ...(p.arquitetura_padroes?.length
-      ? p.arquitetura_padroes.map((a) => `- **${umaLinha(livre(a.padrao))}** em \`${semCrase(umaLinha(livre(a.onde)))}\` — ${umaLinha(livre(a.porque))}`)
+      ? p.arquitetura_padroes.map((a) => `- **${linhaLivre(a.padrao)}** em ${emCodigo(a.onde)} — ${linhaLivre(a.porque)}`)
       : ['- nenhum padrão novo']),
     '',
     '### Fora do escopo',
@@ -210,10 +237,10 @@ export function montarBlocoProposta(saida) {
     livre(p.como_testar),
     '',
     '### Critérios de aceite',
-    ...(p.criterios_aceite?.length ? p.criterios_aceite.map((c) => `- [ ] ${umaLinha(livre(c))}`) : ['- [ ] (nenhum)']),
+    ...(p.criterios_aceite?.length ? p.criterios_aceite.map((c) => `- [ ] ${linhaLivre(c)}`) : ['- [ ] (nenhum)']),
   ];
   if (p.partes?.length) {
-    linhas.push('', '### Partes', ...p.partes.map((parte, i) => `${i + 1}. ${umaLinha(livre(parte))}`));
+    linhas.push('', '### Partes', ...p.partes.map((parte, i) => `${i + 1}. ${linhaLivre(parte)}`));
   }
   if (saida.depende_de?.length) {
     linhas.push('', `Depende de: ${saida.depende_de.map((n) => `#${n}`).join(', ')}`);
@@ -222,17 +249,17 @@ export function montarBlocoProposta(saida) {
   return linhas.join('\n');
 }
 
-/** Insere (no fim) ou substitui o bloco da proposta; o texto de quem pediu fica acima, intocado. */
-export function aplicarBlocoProposta(corpo, bloco) {
-  const texto = String(corpo ?? '');
-  const inicio = texto.indexOf(PROPOSTA_INICIO);
-  if (inicio === -1) {
-    const original = texto.trimEnd();
-    return original ? `${original}\n\n${bloco}\n` : `${bloco}\n`;
-  }
-  const fim = texto.indexOf(PROPOSTA_FIM, inicio);
-  const depois = fim === -1 ? '' : texto.slice(fim + PROPOSTA_FIM.length);
-  return `${texto.slice(0, inicio)}${bloco}${depois}`;
+/**
+ * Grava o bloco da proposta, montado aqui a partir da saída da triagem, no topo do corpo da issue, no lugar do bloco
+ * anterior (onde ele estiver). O pedido vem depois, intocado: só perde as linhas em branco das pontas. No topo, o
+ * GitHub lê o bloco do começo, num lugar limpo: nada do pedido muda como ele aparece. Embaixo do pedido, um HTML ou
+ * uma cerca que o pedido deixasse aberta (um <details> sem linha em branco, uma aspa sem fim num atributo) engoliria
+ * o código do bloco, e a menção de dentro valeria.
+ */
+export function aplicarBlocoProposta(corpo, saida) {
+  const pedido = separarProposta(corpo).original.replace(/^(?:[ \t]*\r?\n)*/, '').trimEnd();
+  const bloco = montarBlocoProposta(saida);
+  return pedido ? `${bloco}\n\n${pedido}` : bloco;
 }
 
 // ---------------------------------------------------------------------------
@@ -304,12 +331,15 @@ export function montarTituloPR(titulo, tipo, numero) {
 /** Corpo do PR (contrato §10). */
 export function montarCorpoPR(saida, numero) {
   const padroes = saida.arquitetura_padroes?.length
-    ? saida.arquitetura_padroes.map((a) => `- **${umaLinha(livre(a.padrao))}** em \`${semCrase(umaLinha(livre(a.onde)))}\` — ${umaLinha(livre(a.porque))}`)
+    ? saida.arquitetura_padroes.map((a) => `- **${linhaLivre(a.padrao)}** em ${emCodigo(a.onde)} — ${linhaLivre(a.porque)}`)
     : ['- nenhum padrão novo'];
   const arquivos = saida.arquivos?.length
-    ? saida.arquivos.map((a) => `- \`${semCrase(umaLinha(livre(a.caminho)))}\` — ${umaLinha(livre(a.mudanca))}`)
+    ? saida.arquivos.map((a) => `- ${emCodigo(a.caminho)} — ${linhaLivre(a.mudanca)}`)
     : ['- (nenhum listado)'];
   const pendencias = livre(saida.pendencias);
+  // Os detalhes começam um parágrafo próprio: colados na linha do comando, uma linha "|---|" faria dela o cabeçalho
+  // de uma tabela, que corta o código do comando no "|".
+  const detalhes = livre(saida.testes.detalhes);
   return [
     marcadorBot('pr'),
     '## O que mudou',
@@ -325,8 +355,8 @@ export function montarCorpoPR(saida, numero) {
     ...arquivos,
     '',
     '## Testes',
-    `\`${semCrase(umaLinha(livre(saida.testes.comando)))}\` → ${saida.testes.passou ? 'passou ✅' : 'falhou ❌'}`,
-    livre(saida.testes.detalhes),
+    `${emCodigo(saida.testes.comando)} → ${saida.testes.passou ? 'passou ✅' : 'falhou ❌'}`,
+    ...(detalhes ? ['', detalhes] : ['']),
     '',
     '## Como testar',
     livre(saida.como_testar),
@@ -383,14 +413,16 @@ export function montarPausa({ etapa, motivo, runUrl, linha }) {
   const instrucao = ehIssue
     ? 'Responda "tentar de novo" quando quiser.'
     : 'Comente @claude no PR com uma orientação quando quiser.';
+  // O motivo pode trazer texto de fora (um erro, a saída do Claude): no comentário e no aviso, sem marcar ninguém.
+  // O "@claude" da instrução é da esteira e fica.
   const comentario = [
     marcadorBot('pausa', { etapa }),
-    `Parei: ${curto}.`,
+    `Parei: ${neutralizarMencoes(curto, { emLinha: true })}.`,
     '',
     instrucao.replace('@claude', '`@claude`'),
     runUrl ? `\n[Execução](${runUrl})` : '',
   ].join('\n').trimEnd();
-  const aviso = finalizarAviso([linha, `Parei: ${curto}. ${instrucao}`, runUrl || null]);
+  const aviso = finalizarAviso([linha, `Parei: ${neutralizarMencoesNoAviso(curto)}. ${instrucao}`, runUrl || null]);
   return { comentario, aviso };
 }
 
