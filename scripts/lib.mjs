@@ -648,6 +648,15 @@ export function neutralizarFechamentos(texto) {
     (ALFANUMERICO_ASCII.test(todo[posicao - 1] ?? '') ? achado : `${palavra} → `));
 }
 
+/**
+ * O texto tem palavra de fechamento seguida de referência ("fixes #3", "Closes: GH-3", o endereço da issue)? É o
+ * mesmo critério do neutralizarFechamentos: tem quando neutralizar muda o texto. A troca sempre põe uma seta, que
+ * nunca está no trecho trocado, então "mudou" quer dizer "achou".
+ */
+export function temFechamento(texto) {
+  return neutralizarFechamentos(texto) !== String(texto ?? '');
+}
+
 // ---------------------------------------------------------------------------
 // Bloco da proposta no corpo da issue
 // ---------------------------------------------------------------------------

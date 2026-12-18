@@ -3,18 +3,26 @@
 // Devolve rodou=true só quando o job, o action e o modo de permissão estão certos (e, nas obras, a branch foi
 // enviada); senão, a frase do motivo, que vai para a pausa.
 //
-// CLI (env): FLUXO, RESULTADO_JOB, CONCLUSAO, PREPARO, ENVIO, ERRO_API, SUBTIPO, LIBERA, MODO, SAIDA
+// No implementar, o concluir roda também quando o decidir falhou depois de trocar o label (estado_mudou): DECIDIR é
+// o resultado do job decidir (needs.decidir.result) e MOTIVO_DECIDIR, a saída motivo dele. Um decidir que não deu
+// success vence tudo: o Claude nem rodou, e a pausa leva o motivo do decidir (ou a frase fixa).
+//
+// CLI (env): FLUXO, RESULTADO_JOB, CONCLUSAO, PREPARO, ENVIO, ERRO_API, SUBTIPO, LIBERA, MODO, SAIDA, DECIDIR,
+//   MOTIVO_DECIDIR
 //   saídas: rodou (true|false), motivo
 
 import { appendFileSync } from 'node:fs';
 import { ENVIOS, ERROS_DA_API } from './enviar-obra.mjs';
-import { ehExecucaoDireta, escreverSaida, rodarCli, truncar } from './lib.mjs';
+import { ehExecucaoDireta, escreverSaida, rodarCli, truncar, umaLinha } from './lib.mjs';
 
 export const FUSO = 'America/Sao_Paulo';
 export const MODOS_ACEITOS = Object.freeze(['dontAsk', 'default']);
 export const FLUXOS_OBRA = Object.freeze(['implementar', 'ajustar', 'corrigir-ci']);
 /** Fluxos em que o Claude devolve saída estruturada (--json-schema). */
 export const FLUXOS_COM_SAIDA = Object.freeze(['triagem', 'implementar', 'ajustar']);
+/** Motivos da pausa quando o decidir não deu success e não deixou motivo (falhou ou foi cancelado). */
+export const MOTIVO_DECIDIR_FALHOU = 'a preparação da obra falhou depois de marcar a issue como em implementação';
+export const MOTIVO_DECIDIR_CANCELADO = 'a preparação da obra foi cancelada depois de marcar a issue como em implementação';
 
 /** Época (segundos ou milissegundos) → "18:40" no horário de Brasília, ou ''. */
 export function horaDe(epoca, fuso = FUSO) {
@@ -30,10 +38,15 @@ const codigo = (valor) => (/^[a-z_]{1,40}$/.test(String(valor ?? '')) ? String(v
 const frase = (tabela, chave, reserva) => (Object.hasOwn(tabela, chave) ? tabela[chave] : tabela[reserva]);
 
 /**
- * Decisão pura. Entrada: { fluxo, job, conclusao, preparo, envio, erroApi, subtipo, libera, modo, temSaida }.
- * Saída: { rodou: boolean, motivo: string }.
+ * Decisão pura. Entrada: { fluxo, job, conclusao, preparo, envio, erroApi, subtipo, libera, modo, temSaida, decidir,
+ * motivoDecidir }. decidir vazio (os fluxos que não passam o DECIDIR) não conta. Saída: { rodou: boolean, motivo }.
  */
 export function avaliar(e) {
+  const decidir = String(e.decidir ?? '');
+  if (decidir && decidir !== 'success') {
+    const motivo = umaLinha(e.motivoDecidir);
+    return { rodou: false, motivo: motivo || (decidir === 'cancelled' ? MOTIVO_DECIDIR_CANCELADO : MOTIVO_DECIDIR_FALHOU) };
+  }
   const fluxo = e.fluxo;
   const job = String(e.job ?? '');
   const conclusao = String(e.conclusao ?? '');
@@ -93,6 +106,8 @@ async function main() {
     libera: env.LIBERA,
     modo: env.MODO,
     temSaida: String(env.SAIDA ?? '').trim() !== '',
+    decidir: env.DECIDIR,
+    motivoDecidir: env.MOTIVO_DECIDIR,
   });
   console.log(`Claude rodou: ${r.rodou ? 'sim' : `não (${r.motivo})`}`);
   escreverSaida('rodou', r.rodou ? 'true' : 'false');
@@ -109,8 +124,9 @@ export function resumoDaExecucao(env) {
     `### Esteira · ${/^[a-z-]{1,20}$/.test(String(env.FLUXO ?? '')) ? env.FLUXO : '?'} ${issue}`,
     '',
     `- núcleo ${versao} @ ${sha}`,
-    `- job do Claude: ${codigo(env.RESULTADO_JOB) || '?'}; conclusão do action: ${codigo(env.CONCLUSAO) || '—'}`,
   ];
+  if (String(env.DECIDIR ?? '') !== '') linhas.push(`- job decidir: ${codigo(env.DECIDIR) || '?'}`);
+  linhas.push(`- job do Claude: ${codigo(env.RESULTADO_JOB) || '?'}; conclusão do action: ${codigo(env.CONCLUSAO) || '—'}`);
   if (FLUXOS_OBRA.includes(env.FLUXO)) linhas.push(`- envio da branch: ${codigo(env.ENVIO) || '—'}`);
   linhas.push(`- Claude rodou: ${env.RODOU}${env.MOTIVO ? ` (${truncar(env.MOTIVO, 300)})` : ''}`);
   return `${linhas.join('\n')}\n`;

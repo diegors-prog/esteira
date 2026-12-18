@@ -2,7 +2,11 @@
 //   G → comentário "grande" e para | dependência aberta → esteira:bloqueada e para
 //   sem proposta / proposta editada depois do PO / sem tamanho / tamanho fora da config → alerta e para
 //   senão → esteira:implementando, comentário "comecei", branch esteira/<n>-<slug> (o tipo vai no título do PR)
-// CLI: node preparar-obra.mjs <n>  (env ESTEIRA_CONFIG)  → saídas: seguir, branch, base, acao, aviso, hash
+// CLI: node preparar-obra.mjs <n>  (env ESTEIRA_CONFIG)
+//   saídas: seguir, branch, base, acao, aviso, hash; estado_mudou=true logo antes de trocar o label para
+//   esteira:implementando (daí em diante, o estado pode ter mudado, mesmo pela metade: o label novo entra antes de o
+//   velho sair) e motivo, se o comentário "comecei" falhar depois. Com estado_mudou, o concluir roda mesmo com este
+//   passo vermelho e pausa a issue com o motivo (sem ele, a issue ficaria parada em "implementando").
 
 import { lerConfig } from './config.mjs';
 import {
@@ -59,6 +63,9 @@ export function escolherBranch(base, existentes) {
   }
   throw new Error(`branches demais para ${base}`);
 }
+
+/** Motivo da pausa quando o comentário "comecei" falha depois da troca do label (vai para o concluir). */
+export const MOTIVO_SEM_COMECEI = 'a issue foi marcada como em implementação, mas o comentário de início da obra falhou';
 
 export const MENSAGEM_PROPOSTA_EDITADA = 'A proposta no corpo da issue foi editada depois que o PO a escreveu (ou não tem a marca do PO). '
   + 'Não implemento texto que ninguém aprovou. Comente pedindo para o PO refazer a proposta e aprove de novo.';
@@ -122,8 +129,15 @@ async function main() {
     aviso = avisoBloqueada(plano.abertas, dados);
   } else if (plano.acao === 'implementar') {
     branch = escolherBranch(plano.branch, await branchesExistentes(plano.branch));
+    // Antes da troca: se ela falhar pela metade (o label novo entrou, o velho não saiu), o concluir ainda pausa.
+    escreverSaida('estado_mudou', 'true');
     await trocarEstado(numero, 'esteira:implementando', { labelsAtuais: issue.labels });
-    await comentar(numero, comentarioComecei(branch, urlRun()));
+    try {
+      await comentar(numero, comentarioComecei(branch, urlRun()));
+    } catch (erro) {
+      escreverSaida('motivo', MOTIVO_SEM_COMECEI);
+      throw erro;
+    }
     aviso = avisoComecei(branch, dados);
     seguir = true;
   } else {

@@ -1,8 +1,9 @@
 // Config v2 da esteira (.esteira/config.json do repositório alvo): valida campo a campo, aplica os padrões e devolve o
 // config normalizado. Lê o arquivo (lerConfigDoArquivo) e o ESTEIRA_CONFIG (lerConfig).
 //
-// Quem lê o arquivo: só o decidir (autorizar.mjs) e o job desbloquear, a partir do checkout da branch padrão; a guarda
-// (guarda-main.mjs) vai ler no passo 7. Os outros passos recebem o JSON já validado em ESTEIRA_CONFIG (a saída config
+// Quem lê o arquivo: só o decidir (autorizar.mjs), o job desbloquear e a guarda (guarda-main.mjs), cada um do seu
+// checkout (a branch padrão no decidir e no desbloquear, a base na guarda). Os outros passos recebem o JSON já
+// validado em ESTEIRA_CONFIG (a saída config
 // do decidir) por lerConfig(), que valida de novo: a normalização é idempotente. No ajustar e no corrigir-ci, o
 // workspace é a branch do PR, e o arquivo de lá pode ter sido mudado pela própria obra. O config.test trava essa lista.
 //
@@ -827,8 +828,8 @@ function ondeQuebrou(erro) {
 }
 
 /**
- * Lê e valida o arquivo da branch padrão. Só o decidir (autorizar.mjs) e o job desbloquear chamam; a guarda vai
- * chamar no passo 7. Arquivo ausente, JSON inválido ou config inválida lançam ErroDeConfig.
+ * Lê e valida o arquivo do checkout. Só o decidir (autorizar.mjs), o job desbloquear e a guarda chamam. Arquivo
+ * ausente, JSON inválido ou config inválida lançam ErroDeConfig.
  */
 export function lerConfigDoArquivo(caminho = ARQUIVO_CONFIG) {
   let texto;

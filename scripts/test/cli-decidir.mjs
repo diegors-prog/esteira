@@ -1,6 +1,6 @@
-// Helper dos testes de CLI do portão (não é arquivo de teste: não termina em .test.mjs).
-// Roda o autorizar.mjs de verdade num processo filho, com um GitHub falso em 127.0.0.1 (GITHUB_API_URL) e um ambiente
-// limpo. Na CI do GitHub o runner define GITHUB_TRIGGERING_ACTOR, GITHUB_RUN_ATTEMPT e companhia; no Mac, não. Sem a
+// Helper dos testes de CLI do portão e dos outros scripts com API (não é arquivo de teste: não termina em .test.mjs).
+// Roda o autorizar.mjs (ou outro script, por rodarScript) de verdade num processo filho, com um GitHub falso em
+// 127.0.0.1 (GITHUB_API_URL) e um ambiente limpo. Na CI do GitHub o runner define GITHUB_TRIGGERING_ACTOR, GITHUB_RUN_ATTEMPT e companhia; no Mac, não. Sem a
 // limpeza, um teste passaria aqui e quebraria lá (ou o contrário).
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -144,7 +144,14 @@ export async function subirGitHubFalso(rotas) {
 }
 
 /**
- * Roda `node autorizar.mjs <modo>` numa pasta temporária.
+ * Roda `node autorizar.mjs <modo>` numa pasta temporária (rodarScript com o script do portão).
+ */
+export async function rodarDecidir({ modo = 'triagem', ...resto } = {}) {
+  return rodarScript({ script: SCRIPT_DECIDIR, args: [modo], ...resto });
+}
+
+/**
+ * Roda `node <script> <args...>` numa pasta temporária.
  *  - config: o texto do .esteira/config.json (padrão: o CONFIG dos fixtures); false = sem o arquivo; null = uma pasta
  *    no lugar dele;
  *  - git: { arquivos } faz da pasta um repositório git com um commit (o config e os arquivos, como em criarRepositorio),
@@ -155,7 +162,10 @@ export async function subirGitHubFalso(rotas) {
  *  - pasta: uma pasta já pronta (por exemplo, um repositório git); o helper não a apaga.
  * Devolve { status, stdout, stderr, erros, avisos, total, saidas, output, resumo, chamadas, head (com git) }.
  */
-export async function rodarDecidir({ modo = 'triagem', config = JSON.stringify(CONFIG), evento, env = {}, rotas = {}, pasta, git } = {}) {
+export async function rodarScript({
+  script, args = [], config = JSON.stringify(CONFIG), evento, env = {}, rotas = {}, pasta, git,
+} = {}) {
+  if (!script) throw new Error('rodarScript: falta o script');
   const temporaria = mkdtempSync(join(tmpdir(), 'esteira-decidir-'));
   // O repositório (cwd) e, ao lado, o que fica fora dele: resumo, saídas, evento e a casa sem config do git.
   const cwd = pasta ?? join(temporaria, 'repo');
@@ -188,7 +198,7 @@ export async function rodarDecidir({ modo = 'triagem', config = JSON.stringify(C
       writeFileSync(base.GITHUB_EVENT_PATH, JSON.stringify(evento.payload));
     }
     const ambiente = montarAmbiente(process.env, { ...base, ...env });
-    const filho = spawn(process.execPath, [SCRIPT_DECIDIR, modo], { cwd, env: ambiente, stdio: ['ignore', 'pipe', 'pipe'] });
+    const filho = spawn(process.execPath, [script, ...args], { cwd, env: ambiente, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     filho.stdout.setEncoding('utf8').on('data', (pedaco) => { stdout += pedaco; });
