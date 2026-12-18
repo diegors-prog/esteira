@@ -1098,12 +1098,17 @@ export function ehPrDaEsteira(pr, config) {
 
 /**
  * O único PR da esteira numa lista de PRs abertos (crus), filtrado pela issue ou pela branch:
- * { pr, issue, motivo: '' }. Nenhum, ou mais de um: { pr: null, issue: null, motivo }.
+ * { pr, issue, motivo: '' }. Nenhum, ou mais de um: { pr: null, issue: null, motivo }. O mesmo PR duas vezes conta
+ * uma: na lista paginada, um PR aberto entre duas páginas empurra o último de uma para o começo da outra.
  */
 export function unicoPrDaEsteira(prs, config, { issue = null, branch = null } = {}) {
+  const vistos = new Set();
   const achados = (Array.isArray(prs) ? prs : []).filter((pr) => {
     const numero = ehPrDaEsteira(pr, config);
-    return numero !== null && (issue === null || numero === issue) && (branch === null || pr.head.ref === branch);
+    if (numero === null || (issue !== null && numero !== issue) || (branch !== null && pr.head.ref !== branch)) return false;
+    if (vistos.has(pr.number)) return false;
+    vistos.add(pr.number);
+    return true;
   });
   if (achados.length === 1) return { pr: achados[0], issue: numeroDaBranch(achados[0].head.ref), motivo: '' };
   const alvo = issue !== null ? `a issue #${issue}` : 'a branch';

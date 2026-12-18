@@ -620,6 +620,57 @@ describe('comentário do ajuste', () => {
   });
 });
 
+describe('ajuste pedido na issue: o comentário, o aviso e a pausa ficam na issue', () => {
+  const RUN = 'https://github.com/d/r/actions/runs/9';
+  const segunda = (t) => t.split('\n')[1];
+
+  it('o comentário cita o PR na 1ª linha; no PR, segue "nesta branch" e "sem commit novo."', () => {
+    assert.equal(segunda(comentarioAjuste(saidaAjuste(), { mudou: true, runUrl: RUN, citarPr: 13 })),
+      '**Ajustei**: enviei commit novo no PR #13.');
+    assert.equal(segunda(comentarioAjuste(saidaAjuste(), { mudou: false, runUrl: RUN, citarPr: 13 })),
+      '**Respondi**, sem commit novo no PR #13.');
+    assert.equal(segunda(comentarioAjuste(saidaAjuste(), { mudou: true, runUrl: RUN })), '**Ajustei**: enviei commit novo nesta branch.');
+    assert.equal(segunda(comentarioAjuste(saidaAjuste(), { mudou: false, runUrl: RUN })), '**Respondi**, sem commit novo.');
+    // Fora a 1ª linha, o comentário é o mesmo nos dois lugares.
+    const tirarSegunda = (t) => t.split('\n').filter((_, i) => i !== 1).join('\n');
+    assert.equal(tirarSegunda(comentarioAjuste(saidaAjuste(), { mudou: true, runUrl: RUN, citarPr: 13 })),
+      tirarSegunda(comentarioAjuste(saidaAjuste(), { mudou: true, runUrl: RUN })));
+  });
+
+  it('o aviso: com commit, "Ajustei o PR"; sem commit, "Respondi na issue", com o link da issue', () => {
+    const base = { linha: LINHA, pr: 13, urlPR: URL_PR, runUrl: RUN, saida: saidaAjuste(), issue: 12, urlIssue: DADOS.urlIssue };
+    assert.deepEqual(avisoAjuste({ ...base, mudou: true }).split('\n'), [
+      LINHA, `Ajustei o PR #13: ${URL_PR}`, 'Texto do botão trocado.', 'Testes: passaram ✅',
+    ]);
+    assert.deepEqual(avisoAjuste({ ...base, mudou: false }).split('\n'), [
+      LINHA,
+      `Respondi na issue #12, sem commit novo: ${DADOS.urlIssue}. Se eu devia ter mudado algo, o resumo da execução diz se o envio falhou: ${RUN}`,
+      'Texto do botão trocado.',
+      'Testes: passaram ✅',
+    ]);
+  });
+
+  it('testes que falharam: o aviso manda ver onde o comentário foi (a issue ou o PR)', () => {
+    const falhou = saidaAjuste({ testes: { ...saidaAjuste().testes, passou: false } });
+    const naIssue = avisoAjuste({ linha: LINHA, pr: 13, urlPR: URL_PR, mudou: true, saida: falhou, issue: 12, urlIssue: DADOS.urlIssue });
+    assert.ok(naIssue.split('\n').includes('Testes: falharam ❌ (veja a issue)'), naIssue);
+    const noPr = avisoAjuste({ linha: LINHA, pr: 13, urlPR: URL_PR, mudou: true, saida: falhou });
+    assert.ok(noPr.split('\n').includes('Testes: falharam ❌ (veja o PR)'), noPr);
+  });
+
+  it('a pausa: o marcador etapa=ajustar, e a instrução manda comentar @claude na issue', () => {
+    const { comentario, aviso } = montarPausa({ etapa: 'ajustar', motivo: 'o Claude falhou.', runUrl: RUN, linha: LINHA, onde: 'issue' });
+    assert.deepEqual({ ...lerMarcadorBot(comentario) }, { tipo: 'pausa', etapa: 'ajustar' });
+    assert.equal(comentario.split('\n')[3], 'Comente `@claude` na issue com uma orientação quando quiser.');
+    assert.deepEqual(aviso.split('\n'), [LINHA, 'Parei: o Claude falhou. Comente @claude na issue com uma orientação quando quiser.', RUN]);
+    // Sem onde (o corrigir-ci) e com onde=pr, a pausa fica no PR, como antes.
+    for (const extra of [{}, { onde: 'pr' }]) {
+      const doPr = montarPausa({ etapa: 'ajustar', motivo: 'o Claude falhou.', runUrl: RUN, linha: LINHA_PR, ...extra });
+      assert.equal(doPr.comentario.split('\n')[3], 'Comente `@claude` no PR com uma orientação quando quiser.');
+    }
+  });
+});
+
 describe('menções: nenhum texto do Claude marca ninguém (passo 7c)', () => {
   const ARROBA = String.fromCodePoint(0xFF20);
   const MENOR = String.fromCodePoint(0xFF1C);

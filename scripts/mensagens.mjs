@@ -407,12 +407,16 @@ export function avisoPR(saida, { repositorio, numero, titulo, urlPR, ciDoPushFal
 export const ETAPAS_ISSUE = Object.freeze(['triagem', 'implementar']);
 export const ETAPAS_PR = Object.freeze(['ajustar', 'corrigir-ci']);
 
-export function montarPausa({ etapa, motivo, runUrl, linha }) {
+/**
+ * O comentário e o aviso da pausa. onde (só no ajustar): pr ou issue, onde o pedido foi feito e onde a pausa fica; a
+ * instrução diz onde comentar o próximo @claude.
+ */
+export function montarPausa({ etapa, motivo, runUrl, linha, onde = 'pr' }) {
   const curto = umaLinha(truncar(umaLinha(motivo) || 'erro inesperado', 300)).replace(/[.\s]+$/, '');
   const ehIssue = ETAPAS_ISSUE.includes(etapa);
   const instrucao = ehIssue
     ? 'Responda "tentar de novo" quando quiser.'
-    : 'Comente @claude no PR com uma orientação quando quiser.';
+    : `Comente @claude ${onde === 'issue' ? 'na issue' : 'no PR'} com uma orientação quando quiser.`;
   // O motivo pode trazer texto de fora (um erro, a saída do Claude): no comentário e no aviso, sem marcar ninguém.
   // O "@claude" da instrução é da esteira e fica.
   const comentario = [
@@ -455,18 +459,21 @@ export function avisoCi(acao, { linha, pr, urlPR, runUrl, mudou }) {
 // ---------------------------------------------------------------------------
 
 /**
- * Comentário do fim do ajuste, no PR. A 1ª linha diz o que aconteceu de fato: "Ajustei" só com commit novo na branch
- * (mudou); sem commit novo, "Respondi". Depois, o resumo e os testes da saída do Claude, com as limpezas do texto
- * livre. Se o Claude disse "ajustei" e nenhum commit novo chegou, o comentário diz isso também.
+ * Comentário do fim do ajuste, onde o pedido foi feito. A 1ª linha diz o que aconteceu de fato: "Ajustei" só com
+ * commit novo na branch (mudou); sem commit novo, "Respondi". Depois, o resumo e os testes da saída do Claude, com as
+ * limpezas do texto livre. Se o Claude disse "ajustei" e nenhum commit novo chegou, o comentário diz isso também.
+ * citarPr: o número do PR quando o comentário vai na issue (o pedido feito na issue); no PR, null.
  */
-export function comentarioAjuste(saida, { mudou, runUrl }) {
+export function comentarioAjuste(saida, { mudou, runUrl, citarPr = null }) {
   const testes = saida.testes;
   // Os detalhes começam um parágrafo próprio (como no corpo do PR): colados na linha do comando, uma linha "|---|"
   // faria dela o cabeçalho de uma tabela.
   const detalhes = livre(testes.detalhes);
   return [
     marcadorBot('ajuste'),
-    mudou ? '**Ajustei**: enviei commit novo nesta branch.' : '**Respondi**, sem commit novo.',
+    mudou
+      ? `**Ajustei**: enviei commit novo ${citarPr ? `no PR #${citarPr}` : 'nesta branch'}.`
+      : `**Respondi**, sem commit novo${citarPr ? ` no PR #${citarPr}` : ''}.`,
     !mudou && saida.status === 'ajustei' ? '_O Claude disse que ajustou, mas nenhum commit novo chegou à branch._' : null,
     '',
     livre(saida.resumo),
@@ -481,13 +488,16 @@ export function comentarioAjuste(saida, { mudou, runUrl }) {
  * mudou = o topo da branch do PR mudou durante o ajuste (fail-closed: sem commit novo, não diz "ajustei").
  * Sem commit novo, aponta para o resumo da execução: se o ajuste devia ter mudado algo, o gancho de envio diz lá
  * se a branch foi enviada e por quê. saida (a do Claude, já conferida): a mensagem_aviso e os testes, quando rodaram.
+ * issue e urlIssue: o pedido feito na issue, onde a resposta foi comentada; no PR, null.
  */
-export function avisoAjuste({ linha, pr, urlPR, mudou, runUrl, saida = null }) {
+export function avisoAjuste({ linha, pr, urlPR, mudou, runUrl, saida = null, issue = null, urlIssue = '' }) {
+  const onde = issue ? 'a issue' : 'o PR';
   const extras = [
     textoDoAviso(saida?.mensagem_aviso),
-    saida?.testes?.rodou ? `Testes: ${saida.testes.passou ? 'passaram ✅' : 'falharam ❌ (veja o PR)'}` : null,
+    saida?.testes?.rodou ? `Testes: ${saida.testes.passou ? 'passaram ✅' : `falharam ❌ (veja ${onde})`}` : null,
   ];
   if (mudou) return finalizarAviso([linha, `Ajustei o PR #${pr}: ${urlPR}`, ...extras]);
   const resumo = runUrl ? ` Se eu devia ter mudado algo, o resumo da execução diz se o envio falhou: ${runUrl}` : '';
-  return finalizarAviso([linha, `Respondi no PR #${pr}, sem commit novo: ${urlPR}.${resumo}`, ...extras]);
+  const respondi = issue ? `Respondi na issue #${issue}, sem commit novo: ${urlIssue}.` : `Respondi no PR #${pr}, sem commit novo: ${urlPR}.`;
+  return finalizarAviso([linha, `${respondi}${resumo}`, ...extras]);
 }

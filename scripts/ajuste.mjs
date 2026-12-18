@@ -1,8 +1,9 @@
-// Fim do ajuste (job concluir, SEM Claude, a partir da base): comenta o resultado onde o pedido foi feito (no PR) e
-// monta o aviso. Compara o topo da branch do PR antes e depois do Claude: só diz "Ajustei" se houve commit novo. O
-// resumo e os testes vêm da saída estruturada do Claude (SAIDA), publicados com as limpezas do texto livre; com cara
-// de segredo, ou fora do formato, nada é publicado e o passo falha com o motivo (o concluir pausa).
-// CLI (env): ONDE (pr), PR, SHA_ANTES, SAIDA  → saídas: mudou, aviso (sucesso) | motivo (falha)
+// Fim do ajuste (job concluir, SEM Claude, a partir da base): comenta o resultado onde o pedido foi feito (no PR ou
+// na issue) e monta o aviso. Compara o topo da branch do PR antes e depois do Claude: só diz "Ajustei" se houve commit
+// novo. O resumo e os testes vêm da saída estruturada do Claude (SAIDA), publicados com as limpezas do texto livre;
+// com cara de segredo, ou fora do formato, nada é publicado e o passo falha com o motivo (o concluir pausa).
+// CLI (env): ONDE (pr ou issue), PR, ISSUE (só pela issue), SHA_ANTES, SAIDA
+//   → saídas: mudou, aviso (sucesso) | motivo (falha)
 //   SHA_ANTES vazio (não deu para gravar antes) → fail-closed: trata como "sem commit novo".
 
 import {
@@ -13,10 +14,12 @@ import {
   gh,
   inteiroPositivo,
   linhaDoPR,
+  repo,
   rodarCli,
   truncar,
   umaLinha,
   urlRun,
+  urlServidor,
 } from './lib.mjs';
 import { avisoAjuste, comentarioAjuste } from './mensagens.mjs';
 import { AJUSTE_SCHEMA, lerSaidaEstruturada, validarSchema } from './schemas.mjs';
@@ -45,8 +48,11 @@ function falhar(motivo) {
 }
 
 async function main() {
-  if (process.env.ONDE !== 'pr') throw new Error('ONDE precisa ser pr');
+  const onde = process.env.ONDE;
+  if (onde !== 'pr' && onde !== 'issue') throw new Error('ONDE precisa ser pr ou issue');
   const pr = inteiroPositivo(process.env.PR, 'PR');
+  // Pela issue, o resultado é comentado na issue (onde o pedido foi feito) e cita o PR.
+  const issue = onde === 'issue' ? inteiroPositivo(process.env.ISSUE, 'ISSUE') : null;
 
   // Texto do Claude vira comentário público e aviso: segredo achado = não publica (fail-closed).
   const segredos = acharSegredos(process.env.SAIDA);
@@ -60,10 +66,12 @@ async function main() {
   const { linha, pr: dados } = await linhaDoPR(pr);
   const mudou = topoMudou(process.env.SHA_ANTES, dados.head?.sha);
   const runUrl = urlRun();
-  await gh('POST', `${caminhoRepo()}/issues/${pr}/comments`, { body: comentarioAjuste(saida, { mudou, runUrl }) });
-  console.log(`PR #${pr}: ${mudou ? 'commit novo' : 'sem commit novo'}`);
+  const corpo = comentarioAjuste(saida, { mudou, runUrl, citarPr: issue ? pr : null });
+  await gh('POST', `${caminhoRepo()}/issues/${issue ?? pr}/comments`, { body: corpo });
+  console.log(`PR #${pr}: ${mudou ? 'commit novo' : 'sem commit novo'}${issue ? ` (pedido na issue #${issue})` : ''}`);
   escreverSaida('mudou', mudou ? 'true' : 'false');
-  escreverSaida('aviso', avisoAjuste({ linha, pr, urlPR: dados.html_url, mudou, runUrl, saida }));
+  const urlIssue = issue ? `${urlServidor()}/${repo()}/issues/${issue}` : '';
+  escreverSaida('aviso', avisoAjuste({ linha, pr, urlPR: dados.html_url, mudou, runUrl, saida, issue, urlIssue }));
 }
 
 if (ehExecucaoDireta(import.meta.url)) rodarCli(main);

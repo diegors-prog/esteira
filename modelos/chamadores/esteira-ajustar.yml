@@ -8,7 +8,8 @@ permissions: {}
 jobs:
   esteira:
     if: >-
-      vars.ESTEIRA_DESLIGADA != 'true' && github.event.issue.pull_request &&
+      vars.ESTEIRA_DESLIGADA != 'true' && (github.event.issue.pull_request ||
+      contains(github.event.issue.labels.*.name, 'esteira:pr-aberto')) &&
       github.event.comment.user.type != 'Bot' &&
       !contains(github.event.comment.body, '<!-- esteira:bot') &&
       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
