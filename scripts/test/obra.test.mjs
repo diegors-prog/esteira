@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import {
   abertasDaIssue,
   dependenciasAbertas,
@@ -7,11 +8,19 @@ import {
   estadosDasDependencias,
   extrairDependencias,
 } from '../dependencias.mjs';
+import { arquivoDoChamador } from '../autorizar.mjs';
 import { prontasParaDesbloquear } from '../desbloquear.mjs';
-import { escolherBranch, nomeBranch, planejarObra } from '../preparar-obra.mjs';
+import { MOTIVO_SEM_COMECEI, escolherBranch, nomeBranch, planejarObra } from '../preparar-obra.mjs';
 import { aplicarBlocoProposta, montarBlocoProposta } from '../mensagens.mjs';
-import { ehBranchDaEsteira, hashProposta } from '../lib.mjs';
-import { CONFIG, CONFIG_SO_RESPONDE, PESSOA_B, TITULAR, saidaTriagemProposta } from './fixtures.mjs';
+import { ehBranchDaEsteira, hashProposta, marcadorBot } from '../lib.mjs';
+import { rodarScript } from './cli-decidir.mjs';
+import {
+  BOT_ACTIONS, CONFIG, CONFIG_SO_RESPONDE, PESSOA_B, REPOSITORIO, TITULAR, comentario, saidaTriagemProposta,
+} from './fixtures.mjs';
+
+const SCRIPT_OBRA = fileURLToPath(new URL('../preparar-obra.mjs', import.meta.url));
+const SCRIPT_DESBLOQUEAR = fileURLToPath(new URL('../desbloquear.mjs', import.meta.url));
+const API = `/repos/${REPOSITORIO}`;
 
 const corpoCom = (extra = {}) => aplicarBlocoProposta('Pedido original. Depende de: #99 (isto é do pedido, não vale)', montarBlocoProposta(saidaTriagemProposta(extra)));
 
@@ -86,6 +95,92 @@ describe('planejarObra', () => {
     // Fim de linha e espaço no fim da linha (o que o GitHub pode mexer) não contam como edição.
     const crlf = corpoCom().replace(/\n/g, '  \r\n');
     assert.equal(planejar({ corpo: crlf, labels: ['tamanho:P'], hashAprovado: aprovado }).acao, 'implementar');
+  });
+});
+
+describe('preparar-obra pelo CLI (GitHub falso): estado_mudou e o motivo', () => {
+  const corpo = corpoCom();
+  const hash = hashProposta(corpo);
+  /** As respostas de uma issue 12 aprovada, de tamanho M; cada chamada de escrita pode ser trocada por uma falha. */
+  function rotas({ labels = ['esteira:proposta', 'tamanho:M'], porLabel = [], comentar = { id: 99 } } = {}) {
+    return {
+      [`GET ${API}/issues/12`]: { number: 12, title: 'Filtro de concluídas', body: corpo, html_url: 'https://issue/12',
+        labels: labels.map((name) => ({ name })) },
+      [`GET ${API}/issues/12/comments?per_page=100&page=1`]: [comentario(BOT_ACTIONS, `${marcadorBot('proposta', { hash })}\nPronta.`)],
+      [`GET ${API}/git/matching-refs/heads/esteira/12-filtro-de-concluidas`]: [],
+      [`POST ${API}/issues/12/labels`]: porLabel,
+      [`DELETE ${API}/issues/12/labels/esteira%3Aproposta`]: {},
+      [`POST ${API}/issues/12/comments`]: comentar,
+    };
+  }
+  const falha = () => ({ status: 500, corpo: { message: 'erro do servidor' } });
+  const rodar = (rotasDoTeste) => rodarScript({
+    script: SCRIPT_OBRA, args: ['12'], config: false, env: { ESTEIRA_CONFIG: JSON.stringify(CONFIG) }, rotas: rotasDoTeste,
+  });
+
+  it('implementa: estado_mudou=true gravado antes da troca do label, o "comecei" e seguir=true', async () => {
+    const r = await rodar(rotas());
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.saidas.estado_mudou, 'true');
+    assert.equal(r.saidas.seguir, 'true');
+    assert.equal(r.saidas.branch, 'esteira/12-filtro-de-concluidas');
+    assert.equal(r.saidas.hash, hash);
+    assert.equal(r.saidas.motivo, undefined);
+    assert.ok(r.output.indexOf('estado_mudou<<') < r.output.indexOf('acao<<'), 'estado_mudou sai antes das outras');
+    assert.deepEqual(r.chamadas.filter((c) => c.metodo !== 'GET').map((c) => `${c.metodo} ${c.caminho}`), [
+      `POST ${API}/issues/12/labels`, `DELETE ${API}/issues/12/labels/esteira%3Aproposta`, `POST ${API}/issues/12/comments`]);
+  });
+
+  it('o "comecei" falha depois da troca: sai 1, com estado_mudou e o motivo, e sem seguir', async () => {
+    const r = await rodar(rotas({ comentar: falha }));
+    assert.equal(r.status, 1);
+    assert.equal(r.saidas.estado_mudou, 'true');
+    assert.equal(r.saidas.motivo, MOTIVO_SEM_COMECEI);
+    assert.equal(r.saidas.seguir, undefined);
+  });
+
+  it('a troca do label falha: sai 1 com estado_mudou (o concluir pausa com a frase fixa) e sem comentar', async () => {
+    const r = await rodar(rotas({ porLabel: falha }));
+    assert.equal(r.status, 1);
+    assert.equal(r.saidas.estado_mudou, 'true');
+    assert.equal(r.saidas.motivo, undefined);
+    assert.ok(!r.chamadas.some((c) => c.metodo === 'POST' && c.caminho.endsWith('/comments')));
+  });
+
+  it('sem tamanho: só o alerta, sem estado_mudou (o estado não muda)', async () => {
+    const r = await rodar(rotas({ labels: ['esteira:proposta'] }));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.saidas.acao, 'sem_tamanho');
+    assert.equal(r.saidas.seguir, 'false');
+    assert.equal(r.saidas.estado_mudou, undefined);
+    assert.ok(!r.chamadas.some((c) => c.caminho.endsWith('/labels')));
+  });
+});
+
+describe('desbloquear pelo CLI (GitHub falso): o freio e o nome do chamador', () => {
+  const corpoBloqueado = aplicarBlocoProposta('Pedido', montarBlocoProposta(saidaTriagemProposta({ depende_de: [10] })));
+  const rodar = (extra) => rodarScript({ script: SCRIPT_DESBLOQUEAR, args: ['10'], ...extra });
+
+  it('com o freio ligado, sai 0 sem ler o config nem chamar o GitHub', async () => {
+    const r = await rodar({ config: false, env: { ESTEIRA_DESLIGADA: ' TRUE ' } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.chamadas, []);
+    assert.ok(r.stdout.includes('#10 fechou; freio ligado (variável ESTEIRA_DESLIGADA): nada disparado'), r.stdout);
+  });
+
+  it('a bloqueada que ficou livre dispara o chamador do implementar (o nome que o portão confere), na base do config', async () => {
+    const r = await rodar({
+      env: { ESTEIRA_DESLIGADA: 'false' },
+      rotas: {
+        [`GET ${API}/issues?state=open&labels=esteira%3Abloqueada&per_page=100&page=1`]: [{ number: 13, body: corpoBloqueado }],
+        [`GET ${API}/issues/10`]: { number: 10, state: 'closed', state_reason: 'completed', closed_by: TITULAR },
+        [`POST ${API}/actions/workflows/esteira-implementar.yml/dispatches`]: () => ({ status: 204 }),
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const disparos = r.chamadas.filter((c) => c.metodo === 'POST');
+    assert.deepEqual(disparos.map((c) => c.caminho), [`${API}/actions/workflows/${arquivoDoChamador('implementar')}/dispatches`]);
+    assert.deepEqual(disparos[0].corpo, { ref: CONFIG.branches.base, inputs: { issue: '13' } });
   });
 });
 

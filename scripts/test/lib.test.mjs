@@ -52,6 +52,7 @@ import {
   separarProposta,
   slug,
   tamanhoAtual,
+  temFechamento,
   tipoAtual,
   truncar,
   ultimaPausa,
@@ -327,6 +328,17 @@ describe('texto de PR e proposta', () => {
     const inicio = performance.now();
     neutralizarFechamentos('fixes:'.repeat(40000));
     assert.ok(performance.now() - inicio < 2000);
+  });
+  it('temFechamento: tem quando o neutralizarFechamentos muda o texto (o mesmo critério, para a mensagem de commit)', () => {
+    for (const texto of ['fixes #3', 'Closes: GH-3', 'resolves https://github.com/d/r/issues/9', 'feat: x\n\nCorpo que fixes #3.\n',
+      'fixes &#35;1', '_fixes #1', `clo${cp(0x17F)}es #1`, 'closes owner/repo#4']) {
+      assert.equal(temFechamento(texto), true, texto);
+    }
+    for (const texto of ['', 'prefixes #1', 'HOTFIX #3', 'fix: corrige o login', 'test/fixtures/repos/acme/issues/1.json',
+      'fixes → #3', neutralizarFechamentos('isso fixes #3 e closes owner/repo#4')]) {
+      assert.equal(temFechamento(texto), false, texto);
+    }
+    for (const vazio of [null, undefined]) assert.equal(temFechamento(vazio), false, String(vazio));
   });
   it('removerComentariosHtml tira os comentários e não deixa "<!--": o aninhado não remonta o marcador', () => {
     const { removerComentariosHtml, limparTextoLivre } = lib;

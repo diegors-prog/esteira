@@ -1,9 +1,14 @@
 // "O Claude rodou de verdade?": a tabela de códigos → frases do resultado.mjs, na ordem do desenho (2.1).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { ENVIOS, ERROS_DA_API } from '../enviar-obra.mjs';
-import { FLUXOS_COM_SAIDA, avaliar, horaDe, resumoDaExecucao } from '../resultado.mjs';
+import {
+  FLUXOS_COM_SAIDA, MOTIVO_DECIDIR_CANCELADO, MOTIVO_DECIDIR_FALHOU, avaliar, horaDe, resumoDaExecucao,
+} from '../resultado.mjs';
+import { MOTIVO_SEM_COMECEI } from '../preparar-obra.mjs';
 import { SCHEMAS } from '../montar-args.mjs';
+import { rodarScript } from './cli-decidir.mjs';
 
 const CERTO = Object.freeze({
   fluxo: 'triagem', job: 'success', conclusao: 'success', preparo: '', envio: '', erroApi: '', subtipo: 'success',
@@ -83,6 +88,54 @@ describe('resultado · o motivo, na ordem', () => {
     assert.equal(motivo({ envio: 'falhou_nao_ff' }, OBRA).motivo, ENVIOS.falhou_nao_ff);
     assert.equal(motivo({ envio: 'codigo_novo' }, OBRA).motivo, ENVIOS.falhou);
     assert.equal(motivo({ envio: '' }, OBRA).motivo, 'o envio da branch não foi registrado');
+  });
+});
+
+describe('resultado · o decidir que falhou depois de trocar o label (implementar)', () => {
+  const PULADO = Object.freeze({ fluxo: 'implementar', job: 'skipped' });
+
+  it('decidir vermelho: não rodou, com o motivo dele em uma linha, ou a frase fixa', () => {
+    assert.deepEqual(avaliar({ ...PULADO, decidir: 'failure', motivoDecidir: MOTIVO_SEM_COMECEI }),
+      { rodou: false, motivo: MOTIVO_SEM_COMECEI });
+    assert.deepEqual(avaliar({ ...PULADO, decidir: 'failure' }), { rodou: false, motivo: MOTIVO_DECIDIR_FALHOU });
+    assert.deepEqual(avaliar({ ...PULADO, decidir: 'failure', motivoDecidir: '  a\n b  ' }), { rodou: false, motivo: 'a b' });
+    assert.deepEqual(avaliar({ ...PULADO, decidir: 'failure', motivoDecidir: ' \n ' }), { rodou: false, motivo: MOTIVO_DECIDIR_FALHOU });
+  });
+
+  it('decidir cancelado: a frase do cancelamento (o motivo dele, se houver, vence)', () => {
+    assert.deepEqual(avaliar({ ...PULADO, decidir: 'cancelled' }), { rodou: false, motivo: MOTIVO_DECIDIR_CANCELADO });
+    assert.deepEqual(avaliar({ ...PULADO, decidir: 'cancelled', motivoDecidir: 'x' }), { rodou: false, motivo: 'x' });
+  });
+
+  it('o decidir vence tudo: até um job do Claude todo verde e o preparo', () => {
+    assert.deepEqual(motivo({ decidir: 'failure' }, OBRA), { rodou: false, motivo: MOTIVO_DECIDIR_FALHOU });
+    assert.deepEqual(motivo({ decidir: 'skipped', preparo: 'outro motivo' }, OBRA), { rodou: false, motivo: MOTIVO_DECIDIR_FALHOU });
+  });
+
+  it('decidir success, vazio ou ausente não muda nada', () => {
+    for (const decidir of ['success', '', undefined, null]) {
+      assert.deepEqual(motivo({ decidir }, OBRA), { rodou: true, motivo: '' }, String(decidir));
+      assert.deepEqual(motivo({ decidir, job: 'skipped' }, OBRA), { rodou: false, motivo: 'o job do Claude não rodou' }, String(decidir));
+    }
+  });
+
+  it('o resumo da execução mostra o job decidir só quando o DECIDIR veio', () => {
+    assert.match(resumoDaExecucao({ FLUXO: 'implementar', DECIDIR: 'failure', RODOU: 'não' }), /\n- job decidir: failure\n- job do Claude/);
+    assert.match(resumoDaExecucao({ FLUXO: 'implementar', DECIDIR: '<b>', RODOU: 'não' }), /\n- job decidir: \?\n/);
+    assert.doesNotMatch(resumoDaExecucao({ FLUXO: 'implementar', RODOU: 'sim' }), /job decidir/);
+  });
+
+  it('pelo CLI: o DECIDIR e o MOTIVO_DECIDIR do ambiente chegam à decisão e ao resumo', async () => {
+    const r = await rodarScript({
+      script: fileURLToPath(new URL('../resultado.mjs', import.meta.url)),
+      config: false,
+      env: { FLUXO: 'implementar', RESULTADO_JOB: 'skipped', DECIDIR: 'failure', MOTIVO_DECIDIR: MOTIVO_SEM_COMECEI },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.saidas.rodou, 'false');
+    assert.equal(r.saidas.motivo, MOTIVO_SEM_COMECEI);
+    assert.match(r.resumo, /\n- job decidir: failure\n- job do Claude: skipped;/);
+    assert.deepEqual(r.chamadas, []);
   });
 });
 

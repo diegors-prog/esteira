@@ -1,22 +1,25 @@
 // Quando uma issue fecha: acha as issues esteira:bloqueada cujas dependências fecharam TODAS
-// e dispara o esteira-implementar (workflow_dispatch, ref = branches.base do config, input issue).
-// GITHUB_TOKEN pode disparar workflow_dispatch (é exceção à regra "token do workflow não dispara workflow").
+// e dispara o chamador do implementar (workflow_dispatch, ref = branches.base do config, input issue), pelo nome fixo
+// que o portão também confere (arquivoDoChamador). GITHUB_TOKEN pode disparar workflow_dispatch (é exceção à regra
+// "token do workflow não dispara workflow").
 // O job que roda este script não tem decidir (não há ESTEIRA_CONFIG): ele lê o config do arquivo, no checkout da
-// branch padrão.
+// branch padrão. Com o freio ligado (env ESTEIRA_DESLIGADA), sai antes de ler qualquer coisa e não dispara nada.
 // CLI: node desbloquear.mjs <n_fechada>
 
+import { arquivoDoChamador } from './autorizar.mjs';
 import { lerConfigDoArquivo } from './config.mjs';
 import {
+  FREIO,
+  MOTIVO_FREIO,
   caminhoRepo,
   ehExecucaoDireta,
+  freioLigado,
   gh,
   inteiroPositivo,
   paginar,
   rodarCli,
 } from './lib.mjs';
 import { dependenciasAbertas, estadosDasDependencias, extrairDependencias } from './dependencias.mjs';
-
-export const WORKFLOW_IMPLEMENTAR = 'esteira-implementar.yml';
 
 /** Issues bloqueadas (com suas dependências) que já podem seguir, dado o estado de cada dependência. */
 export function prontasParaDesbloquear(bloqueadas, estados) {
@@ -27,6 +30,10 @@ export function prontasParaDesbloquear(bloqueadas, estados) {
 
 async function main() {
   const fechada = inteiroPositivo(process.argv[2], 'issue fechada');
+  if (freioLigado(process.env[FREIO])) {
+    console.log(`#${fechada} fechou; ${MOTIVO_FREIO}: nada disparado`);
+    return;
+  }
   const config = lerConfigDoArquivo();
   const lista = await paginar(`${caminhoRepo()}/issues?state=open&labels=${encodeURIComponent('esteira:bloqueada')}`);
   const bloqueadas = lista
@@ -40,7 +47,7 @@ async function main() {
   const estados = await estadosDasDependencias(todas, { config });
   const prontas = prontasParaDesbloquear(bloqueadas, estados);
   for (const numero of prontas) {
-    await gh('POST', `${caminhoRepo()}/actions/workflows/${WORKFLOW_IMPLEMENTAR}/dispatches`, {
+    await gh('POST', `${caminhoRepo()}/actions/workflows/${arquivoDoChamador('implementar')}/dispatches`, {
       ref: config.branches.base,
       inputs: { issue: String(numero) },
     });

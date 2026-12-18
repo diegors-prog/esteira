@@ -18,14 +18,19 @@
 // compara com uma delas; com duas ou mais (histórico cruzado), o merge do PR parte de outra árvore e pode apagar ou
 // voltar um protegido que o diff não lista. Sem uma base só, falha fechado, antes do diff e sem a lista de proibidos.
 //
+// Confere também as mensagens dos commits da rodada (os mesmos da lista branca: o PR inteiro no implementar,
+// <desde>..topo no ajustar e no corrigir-ci). Uma palavra de fechamento seguida de referência ("fixes #3") numa
+// mensagem fecha essa issue quando o commit chega à branch padrão. A skill proíbe; aqui é a trava dura.
+//
 // CLI: node caminhos.mjs <base> <branch> [<desde>]   (env ESTEIRA_CONFIG: a saída config do decidir, obrigatória;
 //   env opcional SAIDA: saída estruturada do Claude, no implementar e no ajustar)
-//   saídas: proibidos e fora (os nomes por nomeSeguro, separados por vírgula; vazias = ok), motivo (quando falha)
+//   saídas: proibidos e fora (os nomes por nomeSeguro, separados por vírgula; vazias = ok), fechamentos (os commits
+//   com palavra de fechamento, 7 caracteres cada, separados por vírgula), motivo (quando falha)
 //   código de saída 1 quando a branch não tem uma base de merge só, quando <desde> não é ancestral do topo, quando há
-//   caminho protegido, quando há arquivo fora da lista branca ou quando o Claude disse "nao_consegui" (fail-closed: o
-//   workflow pausa e avisa). Ordem: caminho protegido primeiro (alerta de segurança nunca some), depois fora da lista,
-//   depois a resposta do Claude. Em 12/12/2026 a conferência falhava antes de ler o que o Claude disse e isso se
-//   perdia.
+//   caminho protegido, quando há arquivo fora da lista branca, quando um commit tem palavra de fechamento ou quando o
+//   Claude disse "nao_consegui" (fail-closed: o workflow pausa e avisa). Ordem: caminho protegido primeiro (alerta de
+//   segurança nunca some), depois fora da lista, depois o commit com palavra de fechamento, depois a resposta do
+//   Claude. Em 12/12/2026 a conferência falhava antes de ler o que o Claude disse e isso se perdia.
 
 import { execFileSync } from 'node:child_process';
 import { lerConfig } from './config.mjs';
@@ -37,6 +42,7 @@ import {
   escreverSaida,
   nomeSeguro,
   rodarCli,
+  temFechamento,
   truncar,
   umaLinha,
 } from './lib.mjs';
@@ -65,6 +71,45 @@ export function argumentosDoDiffDesde(desde, branch) {
 
 /** O <desde> do CLI: um sha completo, em minúsculas (nunca um nome que o git resolveria de outro jeito). */
 export const REGEX_SHA = /^[0-9a-f]{40}$/;
+
+/**
+ * Argumentos do git para os commits da rodada, com a mensagem inteira: de <inicio> (origin/<base> no implementar, o
+ * sha <desde> no ajustar e no corrigir-ci) até o topo da branch, merges incluídos. Cada commit sai como "sha", quebra
+ * de linha e a mensagem, terminado por NUL (-z), em UTF-8 e sem a assinatura nem cor no meio.
+ */
+export function argumentosDoLog(inicio, branch) {
+  return ['-c', 'log.showSignature=false', 'log', '-z', '--no-color', '--encoding=UTF-8', '--format=%H%n%B',
+    `${inicio}..origin/${branch}`, '--'];
+}
+
+/**
+ * Saída de argumentosDoLog → [{ sha, mensagem }]. Cada registro precisa começar por um sha completo e terminar em
+ * NUL; um que não começa (uma mensagem com NUL no meio partiria o registro) lança: fecha na dúvida.
+ */
+export function lerCommits(texto) {
+  const bruto = String(texto ?? '');
+  if (bruto && !bruto.endsWith('\0')) throw new Error('a lista do git log não veio separada por NUL (falta o -z)');
+  return bruto.split('\0').filter((registro) => registro !== '').map((registro) => {
+    const quebra = registro.indexOf('\n');
+    const sha = quebra === -1 ? registro : registro.slice(0, quebra);
+    if (!REGEX_SHA.test(sha)) throw new Error('um registro do git log não começa por um sha completo');
+    return { sha, mensagem: quebra === -1 ? '' : registro.slice(quebra + 1) };
+  });
+}
+
+/** Os shas dos commits cuja mensagem tem palavra de fechamento seguida de referência, na ordem do git log. */
+export function commitsComFechamento(commits) {
+  return (commits ?? []).filter((commit) => temFechamento(commit.mensagem)).map((commit) => commit.sha);
+}
+
+/** Motivo público dos commits com palavra de fechamento: até 3 shas curtos, e quantos mais. */
+export function motivoDosFechamentos(branch, shas) {
+  const curtos = (shas ?? []).map((sha) => String(sha).slice(0, 7));
+  const lista = `${curtos.slice(0, 3).join(', ')}${curtos.length > 3 ? ` (+${curtos.length - 3})` : ''}`;
+  const quem = curtos.length === 1 ? `o commit ${lista} da branch ${branch} tem` : `os commits ${lista} da branch ${branch} têm`;
+  return truncar(`${quem} palavra de fechamento na mensagem (fixes, closes ou resolves seguido de uma issue): `
+    + 'no merge, a mensagem fecharia essa issue; refaça a mensagem sem ela', 300);
+}
 
 /**
  * Arquivos que não casam nenhum padrão de caminhos.editaveis, na ordem em que vieram. Diferencia maiúsculas: no
@@ -141,15 +186,17 @@ function listaCurta(nomes) {
 }
 
 /**
- * Decisão depois do diff: '' = pode seguir. Caminho protegido vence; depois, arquivo fora da lista branca; os dois
- * levam o resumo do Claude junto, se couber. Sem nenhum dos dois, o "nao_consegui" do Claude. Os nomes vêm crus do
- * git e vão para comentário público: passam por nomeSeguro.
+ * Decisão depois do diff: '' = pode seguir. Caminho protegido vence; depois, arquivo fora da lista branca; depois,
+ * commit com palavra de fechamento (fechamentos: os shas); os três levam o resumo do Claude junto, se couber. Sem
+ * nenhum deles, o "nao_consegui" do Claude. Os nomes vêm crus do git e vão para comentário público: passam por
+ * nomeSeguro.
  */
-export function motivoDaConferencia({ branch, proibidos = [], fora = [], saidaTexto }) {
+export function motivoDaConferencia({ branch, proibidos = [], fora = [], fechamentos = [], saidaTexto }) {
   const naoConseguiu = motivoNaoConseguiu(saidaTexto);
   let motivo = '';
   if (proibidos.length) motivo = `a branch ${branch} mexeu em caminho protegido: ${listaCurta(proibidos)}`;
   else if (fora.length) motivo = `a branch ${branch} mexeu fora dos caminhos editáveis do config: ${listaCurta(fora)}`;
+  else if (fechamentos.length) motivo = motivoDosFechamentos(branch, fechamentos);
   if (!motivo) return naoConseguiu;
   const junto = naoConseguiu ? `${motivo}; ${naoConseguiu}` : motivo;
   return Array.from(junto).length <= 300 ? junto : truncar(motivo, 300);
@@ -213,16 +260,21 @@ async function main() {
   const proibidos = arquivosProibidos(arquivos, extras);
   const daRodada = desde === undefined ? arquivos : lerListaDeArquivos(git(argumentosDoDiffDesde(desde, branch)));
   const fora = foraDaListaBranca(daRodada, editaveis);
+  // As mensagens dos commits da mesma rodada da lista branca: o PR inteiro, ou de <desde> até o topo.
+  const commits = lerCommits(git(argumentosDoLog(desde === undefined ? `origin/${base}` : desde, branch)));
+  const fechamentos = commitsComFechamento(commits);
   // nomeSeguro nunca deixa vírgula crua (vira \u002c): a lista continua separável.
   escreverSaida('proibidos', proibidos.map(nomeSeguro).join(','));
   escreverSaida('fora', fora.map(nomeSeguro).join(','));
-  const motivo = motivoDaConferencia({ branch, proibidos, fora, saidaTexto: process.env.SAIDA });
+  escreverSaida('fechamentos', fechamentos.map((sha) => sha.slice(0, 7)).join(','));
+  const motivo = motivoDaConferencia({ branch, proibidos, fora, fechamentos, saidaTexto: process.env.SAIDA });
   if (motivo) {
     escreverSaida('motivo', motivo);
     throw new Error(motivo);
   }
   console.log(`${arquivos.length} arquivo(s) alterado(s) em ${branch}`
-    + `${desde === undefined ? '' : ` (${daRodada.length} nesta rodada)`}; nenhum caminho protegido nem fora da lista`);
+    + `${desde === undefined ? '' : ` (${daRodada.length} nesta rodada)`}; nenhum caminho protegido nem fora da lista, `
+    + `e nenhum commit com palavra de fechamento (${commits.length} conferido(s))`);
 }
 
 if (ehExecucaoDireta(import.meta.url)) rodarCli(main);

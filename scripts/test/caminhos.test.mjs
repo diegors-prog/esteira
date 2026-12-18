@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  REGEX_REF, REGEX_SHA, argumentosDasBases, argumentosDoDiff, argumentosDoDiffDesde, foraDaListaBranca,
-  lerListaDeArquivos, motivoBranchAusente, motivoDasBases, motivoDaConferencia, motivoDoDesde, motivoNaoConseguiu,
+  REGEX_REF, REGEX_SHA, argumentosDasBases, argumentosDoDiff, argumentosDoDiffDesde, argumentosDoLog,
+  commitsComFechamento, foraDaListaBranca, lerCommits, lerListaDeArquivos, motivoBranchAusente, motivoDasBases,
+  motivoDaConferencia, motivoDoDesde, motivoDosFechamentos, motivoNaoConseguiu,
 } from '../caminhos.mjs';
 import { topoMudou } from '../ajuste.mjs';
 import { CONFIG } from './fixtures.mjs';
@@ -147,6 +148,66 @@ describe('caminhos: leitura da lista do git e nomes de branch', () => {
   });
 });
 
+describe('caminhos: commit com palavra de fechamento na mensagem', () => {
+  const [A, B, C, D] = ['a', 'b', 'c', 'd'].map((letra) => letra.repeat(40));
+
+  it('argumentosDoLog: os commits da rodada com sha e mensagem, NUL no fim de cada um, sem assinatura nem cor', () => {
+    assert.deepEqual(argumentosDoLog('origin/trunk', 'esteira/2-x'), ['-c', 'log.showSignature=false', 'log', '-z',
+      '--no-color', '--encoding=UTF-8', '--format=%H%n%B', 'origin/trunk..origin/esteira/2-x', '--']);
+    assert.equal(argumentosDoLog(A, 'esteira/2-x').at(-2), `${A}..origin/esteira/2-x`);
+  });
+
+  it('lerCommits: sha e mensagem de cada registro; saída vazia é lista vazia', () => {
+    assert.deepEqual(lerCommits(''), []);
+    assert.deepEqual(lerCommits(`${A}\nprimeiro\n\ncorpo\n\0${B}\nsegundo\n\0`), [
+      { sha: A, mensagem: 'primeiro\n\ncorpo\n' }, { sha: B, mensagem: 'segundo\n' }]);
+    assert.deepEqual(lerCommits(`${A}\0`), [{ sha: A, mensagem: '' }]);
+  });
+
+  it('lerCommits fecha na dúvida: sem NUL no fim, ou um registro que não começa por um sha completo, lança', () => {
+    assert.throws(() => lerCommits(`${A}\nprimeiro\n`), /falta o -z/);
+    // Uma mensagem com NUL no meio partiria o registro: o pedaço de depois não começa por um sha.
+    assert.throws(() => lerCommits(`${A}\nantes\0fixes #3\n\0`), /não começa por um sha completo/);
+    for (const sha of [A.slice(1), A.toUpperCase(), `${A}x`, '']) {
+      assert.throws(() => lerCommits(`${sha}\nx\n\0`), /não começa por um sha completo/, sha);
+    }
+  });
+
+  it('commitsComFechamento: só os commits cuja mensagem fecharia uma issue, na ordem do git log', () => {
+    const commits = [
+      { sha: A, mensagem: 'feat: filtro\n\nfixes #3\n' },
+      { sha: B, mensagem: 'prefixes #1 e HOTFIX #2\n' },
+      { sha: C, mensagem: 'Closes: GH-4' },
+      { sha: D, mensagem: 'sem nada' },
+    ];
+    assert.deepEqual(commitsComFechamento(commits), [A, C]);
+    assert.deepEqual(commitsComFechamento([]), []);
+    assert.deepEqual(commitsComFechamento(undefined), []);
+  });
+
+  it('motivoDosFechamentos: um commit, vários (até 3 e quantos mais), e nunca passa de 300', () => {
+    assert.equal(motivoDosFechamentos('esteira/2-x', [A]), 'o commit aaaaaaa da branch esteira/2-x tem palavra de '
+      + 'fechamento na mensagem (fixes, closes ou resolves seguido de uma issue): no merge, a mensagem fecharia essa '
+      + 'issue; refaça a mensagem sem ela');
+    assert.match(motivoDosFechamentos('esteira/2-x', [A, B]), /^os commits aaaaaaa, bbbbbbb da branch esteira\/2-x têm palavra/);
+    assert.match(motivoDosFechamentos('esteira/2-x', [A, B, C, D]),
+      /^os commits aaaaaaa, bbbbbbb, ccccccc \(\+1\) da branch esteira\/2-x têm palavra/);
+    assert.ok(Array.from(motivoDosFechamentos(`e/${'x'.repeat(198)}`, [A, B, C, D])).length <= 300);
+  });
+
+  it('motivoDaConferencia: protegido vence, depois fora da lista, depois o fechamento; o "não consegui" vai junto', () => {
+    const saidaTexto = JSON.stringify({ status: 'nao_consegui', resumo: 'faltou X' });
+    assert.match(motivoDaConferencia({ branch: 'b', proibidos: ['package.json'], fora: ['x'], fechamentos: [A] }),
+      /^a branch b mexeu em caminho protegido: package\.json$/);
+    assert.match(motivoDaConferencia({ branch: 'b', fora: ['x'], fechamentos: [A] }), /^a branch b mexeu fora dos caminhos editáveis/);
+    assert.equal(motivoDaConferencia({ branch: 'b', fechamentos: [A] }), motivoDosFechamentos('b', [A]));
+    assert.equal(motivoDaConferencia({ branch: 'b', fechamentos: [A], saidaTexto }),
+      `${motivoDosFechamentos('b', [A])}; o Claude não conseguiu terminar a obra: faltou X`);
+    assert.equal(motivoDaConferencia({ branch: 'b', saidaTexto }), 'o Claude não conseguiu terminar a obra: faltou X');
+    assert.equal(motivoDaConferencia({ branch: 'b' }), '');
+  });
+});
+
 const IDENTIDADE = ['-c', 'user.name=Teste', '-c', 'user.email=teste@exemplo.invalid', '-c', 'commit.gpgsign=false'];
 
 /** Saídas gravadas por escreverSaida (nome<<DELIMITADOR ... DELIMITADOR). */
@@ -282,6 +343,71 @@ describe('caminhos pelo CLI de verdade (git real, remoto local)', () => {
     assert.equal(r.status, 1);
     assert.ok(r.stderr.includes('::error::ESTEIRA_CONFIG vazio: este passo precisa da saída config do decidir'), r.stderr);
     assert.deepEqual(r.saidas, {});
+  });
+});
+
+describe('caminhos pelo CLI de verdade: commit com palavra de fechamento', () => {
+  // esteira/4-z: um commit com "fixes #3" no corpo e, depois, um limpo (com "prefixes #1" e "HOTFIX #2", que não
+  // fecham). esteira/5-w: só um commit limpo. Os arquivos ficam em lib/, dentro dos editáveis do fixture.
+  let raiz;
+  let repo;
+  const shas = {};
+
+  before(() => {
+    raiz = mkdtempSync(join(tmpdir(), 'esteira-fechamento-'));
+    const remoto = join(raiz, 'remoto.git');
+    repo = join(raiz, 'repo');
+    execFileSync('git', ['init', '--quiet', '--bare', remoto]);
+    execFileSync('git', ['init', '--quiet', '--initial-branch=trunk', repo]);
+    const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const commitar = (nome, ...mensagens) => {
+      mkdirSync(join(repo, 'lib'), { recursive: true });
+      writeFileSync(join(repo, 'lib', nome), `${nome}\n`);
+      git(['add', '-A']);
+      git([...IDENTIDADE, 'commit', '--quiet', ...mensagens.flatMap((mensagem) => ['-m', mensagem])]);
+      return git(['rev-parse', 'HEAD']);
+    };
+    commitar('base.js', 'base');
+    git(['remote', 'add', 'origin', remoto]);
+    git(['push', '--quiet', 'origin', 'trunk']);
+    git(['checkout', '--quiet', '-b', 'esteira/4-z', 'trunk']);
+    shas.fecha = commitar('a.js', 'feat: a', 'Corpo que fixes #3 sem querer.');
+    shas.limpo = commitar('b.js', 'feat: b (prefixes #1, HOTFIX #2)');
+    git(['push', '--quiet', 'origin', 'esteira/4-z']);
+    git(['checkout', '--quiet', '-b', 'esteira/5-w', 'trunk']);
+    commitar('c.js', 'feat: c');
+    git(['push', '--quiet', 'origin', 'esteira/5-w']);
+    git(['checkout', '--quiet', 'trunk']);
+  });
+  after(() => { rmSync(raiz, { recursive: true, force: true }); });
+
+  const rodar = (args) => rodarCaminhos(args, { cwd: repo, pasta: raiz });
+
+  it('no implementar (sem <desde>), o PR inteiro: o commit com "fixes #3" no corpo trava, com o sha curto', () => {
+    const r = rodar(['trunk', 'esteira/4-z']);
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.saidas.proibidos, '');
+    assert.equal(r.saidas.fora, '');
+    assert.equal(r.saidas.fechamentos, shas.fecha.slice(0, 7));
+    const motivo = motivoDosFechamentos('esteira/4-z', [shas.fecha]);
+    assert.equal(r.saidas.motivo, motivo);
+    assert.ok(r.stderr.includes(`::error::${motivo}`), r.stderr);
+  });
+
+  it('com <desde> no commit ruim, a rodada é só o commit limpo: sai 0', () => {
+    const r = rodar(['trunk', 'esteira/4-z', shas.fecha]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.saidas.fechamentos, '');
+    assert.equal(r.saidas.motivo, undefined);
+    assert.ok(r.stdout.includes('(1 nesta rodada); nenhum caminho protegido nem fora da lista, '
+      + 'e nenhum commit com palavra de fechamento (1 conferido(s))'), r.stdout);
+  });
+
+  it('branch sem palavra de fechamento: sai 0', () => {
+    const r = rodar(['trunk', 'esteira/5-w']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.saidas.fechamentos, '');
+    assert.ok(r.stdout.includes('e nenhum commit com palavra de fechamento (1 conferido(s))'), r.stdout);
   });
 });
 

@@ -27,7 +27,6 @@ import {
   saidasDoConfig,
 } from '../autorizar.mjs';
 import { ErroDeConfig, resumoDosErros, validarConfig } from '../config.mjs';
-import { WORKFLOW_IMPLEMENTAR } from '../desbloquear.mjs';
 import {
   FREIO, MOTIVO_FREIO, MOTIVO_REEXECUCAO, ehLoginDeBot, ehPrDaEsteira, ehTitular, freioLigado, marcadorBot,
   motivoDaReexecucao, motivoForaDaEsteira, nomeSeguro, unicoPrDaEsteira,
@@ -653,8 +652,6 @@ describe('contrato do chamador', () => {
     for (const fluxo of ['', 'outro', undefined, 'triagem ', 'TRIAGEM']) {
       assert.throws(() => arquivoDoChamador(fluxo), /fluxo desconhecido/, String(fluxo));
     }
-    // O desbloquear dispara o implementar por este nome: tem de ser o mesmo arquivo.
-    assert.equal(WORKFLOW_IMPLEMENTAR, arquivoDoChamador('implementar'));
   });
 
   it('base do config diferente da branch padrão do repositório', () => {
