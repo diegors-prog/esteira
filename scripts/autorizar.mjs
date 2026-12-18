@@ -5,8 +5,8 @@
 // CLI: node autorizar.mjs triagem|implementar|ajustar|corrigir-ci
 // Freio primeiro: com ESTEIRA_DESLIGADA ligado, o portão só grava rodar, acao e motivo e sai verde, sem ler o config
 // nem chamar a API (o freio para tudo, até um repositório com o config quebrado).
-// Saídas: rodar, issue, motivo, acao, rodada, titulo, linha, pr, branch, pessoas_responder, sha e, do config v2
-// (saidasDoConfig), base, max_rodadas, config, node, modelo, canal, app_id e app_slug.
+// Saídas: rodar, issue, motivo, acao, rodada, titulo, linha, pr, onde, branch, pessoas_responder, sha, run_id e, do
+// config v2 (saidasDoConfig), base, max_rodadas, config, node, modelo, canal, app_id e app_slug.
 // O decidir é um dos leitores do .esteira/config.json (lido da branch padrão, antes do evento e da API). Config
 // inválida: a lista de erros vai para o resumo da execução, os primeiros viram anotação ::error:: e o passo falha sem
 // gravar nenhuma saída, então o Claude não acorda e nenhum aviso sai.
@@ -162,6 +162,8 @@ export function filtroInicial({ modo, evento, config, ator, disparador, botsDeEn
     if (nome !== 'issue_comment') return ignorar(`evento não tratado: ${nome}`);
     if (p.action !== 'created') return ignorar('ação de comentário não tratada');
     if (!p.issue?.pull_request) return ignorar('comentário não é em PR');
+    // O número do comentário entra no caminho da API (o portão relê o comentário): só inteiro positivo.
+    if (!Number.isSafeInteger(p.comment?.id) || p.comment.id <= 0) return ignorar('o evento veio sem o número do comentário');
     if (ehBot(p.comment?.user)) return ignorar('autor é bot');
     if (temMarcadorBot(p.comment?.body)) return ignorar('comentário da esteira');
     // Em modo agente o action não confere o gatilho: este é o único portão do "@claude" (contemGatilho, do lib).
@@ -267,11 +269,29 @@ function decidirImplementar({ evento, config, labels, comentarios, ator, issue: 
   return ignorar(`evento não tratado: ${evento.nome}`, base);
 }
 
-/** O PR cru da API (GET pulls/{n}). A branch e a issue só saem de um PR da esteira (motivoForaDaEsteira, do lib). */
-function decidirAjustar({ config, pr }) {
+/**
+ * O comentário do pedido, relido agora na API (null = não existe mais). O pedido que o Claude recebe é o texto do
+ * evento, o mesmo que passou no portão: apagado ou editado depois, ele já não é o que está no GitHub, e a esteira não
+ * age sobre ele. '' quando o comentário segue como no evento.
+ */
+export function motivoDoComentario(comentario) {
+  if (!comentario) return 'o comentário do pedido foi apagado';
+  const criado = String(comentario.created_at ?? '');
+  if (!criado || String(comentario.updated_at ?? '') !== criado) return 'o comentário do pedido foi editado; comente de novo';
+  return '';
+}
+
+/** pr: o PR cru (GET pulls/N); comentario: o comentário do pedido, relido na API (null se não existe mais). */
+function decidirAjustar({ config, pr, comentario }) {
   const motivo = motivoForaDaEsteira(pr, config);
   if (motivo) return ignorar(motivo, { pr: Number.isInteger(pr?.number) ? pr.number : null });
-  return rodar('ajustar', { pr: pr.number, branch: pr.head.ref, issue: numeroDaBranch(pr.head.ref) });
+  const motivoComentario = motivoDoComentario(comentario);
+  if (motivoComentario) return ignorar(motivoComentario, { pr: pr.number });
+  // O Claude trabalha no topo do PR que o portão leu: o job claude baixa este commit, nunca o nome da branch.
+  if (!/^[0-9a-f]{40}$/.test(String(pr.head?.sha ?? ''))) return ignorar('o PR veio sem o commit do topo', { pr: pr.number });
+  return rodar('ajustar', {
+    onde: 'pr', pr: pr.number, branch: pr.head.ref, issue: numeroDaBranch(pr.head.ref), sha: pr.head.sha,
+  });
 }
 
 /** prs: os PRs abertos da branch, crus (GET pulls?state=open&head=...). Só o único PR da esteira da branch conta. */
@@ -555,6 +575,16 @@ async function tituloDaIssue(numero, opcoes) {
   }
 }
 
+/** O comentário do pedido de ajuste, como está agora (id já conferido no filtro); null se foi apagado. */
+async function lerComentario(id) {
+  try {
+    return await gh('GET', `${caminhoRepo()}/issues/comments/${id}`);
+  } catch (erro) {
+    if (erro.status === 404) return null;
+    throw erro;
+  }
+}
+
 /**
  * 1ª linha dos avisos de um PR já lido (resumirPR), com o repositório: a da issue do "Closes #n" quando ela existe,
  * senão a do PR. Mesma regra do linhaDoPR do lib. opcoes vai para o gh (os testes passam um fetch falso).
@@ -612,9 +642,11 @@ async function main() {
       saidas.titulo = contexto.issue.titulo ?? '';
       saidas.linha = linhaAviso(repo(), numero, saidas.titulo);
     } else if (modo === 'ajustar') {
-      // O filtro garante um issue_comment num PR: o número da issue é o do PR.
+      // O filtro garante um issue_comment num PR: o número da issue é o do PR. O comentário é relido agora (apagado ou
+      // editado depois do evento, não roda).
       const pr = await gh('GET', `${caminhoRepo()}/pulls/${numeroDoEvento(evento)}`);
-      resultado = decidir({ modo, evento, config, ator, disparador, pr });
+      const comentario = await lerComentario(evento.payload.comment.id);
+      resultado = decidir({ modo, evento, config, ator, disparador, pr, comentario });
       if (resultado.rodar) saidas.linha = await linhaPara(resumirPR(pr));
     } else {
       const wr = evento.payload.workflow_run;
@@ -660,6 +692,8 @@ async function main() {
   escreverSaida('acao', resultado.acao ?? '');
   escreverSaida('rodada', resultado.rodada ?? '');
   escreverSaida('pr', resultado.pr ?? '');
+  // ajustar: onde o pedido foi feito (pr), onde o resultado e a pausa são comentados.
+  escreverSaida('onde', resultado.onde ?? '');
   escreverSaida('branch', resultado.branch ?? '');
   // O ajustar passa esta lista ao include_comments_by_actor: só comentários dessas pessoas entram no prompt.
   escreverSaida('pessoas_responder', pessoasCom(config, 'responder').join(','));

@@ -22,6 +22,7 @@ import {
   filtroInicial,
   linhaDaDecisao,
   linhaPara,
+  motivoDoComentario,
   numeroDoEvento,
   pessoasCom,
   relatorioDeConfigInvalida,
@@ -37,12 +38,15 @@ import {
   BOT_ACTIONS,
   CONFIG,
   CONFIG_SO_RESPONDE,
+  CRIADO_EM,
   ESTRANHO,
+  ID_COMENTARIO,
   ISSUE_ABERTA,
   PESSOA_B,
   REPOSITORIO,
   TITULAR,
   comentario,
+  comentarioDaApi,
   eventoComentario,
   eventoDispatch,
   eventoLabel,
@@ -201,15 +205,51 @@ describe('decidir · implementar', () => {
 
 describe('decidir · ajustar', () => {
   const evento = (body, user = TITULAR) => eventoComentario(body, { user, numero: 9, pr: true });
-  const ajustar = (ev, pr = prCru()) => decidir({ modo: 'ajustar', evento: ev, config: CONFIG, ator: TITULAR.login, pr });
+  const ajustar = (ev, pr = prCru(), comentarioAgora = comentarioDaApi()) => decidir({
+    modo: 'ajustar', evento: ev, config: CONFIG, ator: TITULAR.login, pr, comentario: comentarioAgora,
+  });
   const comHead = (extra) => prCru({ head: { ...prCru().head, ...extra } });
 
-  it('@claude de quem pode responder num PR da esteira → roda, com o PR, a issue da branch e a branch', () => {
+  it('@claude de quem pode responder num PR da esteira → roda, com onde, o PR, a issue da branch, a branch e o topo', () => {
     const r = ajustar(evento('@claude troca o texto do botão'));
-    assert.deepEqual(
-      { rodar: r.rodar, acao: r.acao, pr: r.pr, issue: r.issue, branch: r.branch },
-      { rodar: true, acao: 'ajustar', pr: 9, issue: 7, branch: 'esteira/7-filtro' },
-    );
+    assert.deepEqual(r, {
+      rodar: true, acao: 'ajustar', motivo: '', rodada: null, onde: 'pr', pr: 9, issue: 7, branch: 'esteira/7-filtro',
+      sha: 'a'.repeat(40),
+    });
+  });
+  it('o comentário relido na API: apagado, ou editado depois do evento → não roda, com o motivo e o PR', () => {
+    const editado = 'o comentário do pedido foi editado; comente de novo';
+    const casos = [
+      [null, 'o comentário do pedido foi apagado'],
+      [comentarioDaApi({ updated_at: '2026-12-18T10:00:05Z' }), editado],
+      [comentarioDaApi({ updated_at: undefined }), editado],
+      [comentarioDaApi({ created_at: undefined, updated_at: undefined }), editado],
+      [comentarioDaApi({ created_at: '', updated_at: '' }), editado],
+    ];
+    for (const [agora, motivo] of casos) {
+      const r = ajustar(evento('@claude troca'), prCru(), agora);
+      assert.deepEqual(r, { rodar: false, acao: 'ignorar', motivo, rodada: null, issue: null, pr: 9 }, JSON.stringify(agora));
+    }
+    assert.equal(motivoDoComentario(comentarioDaApi()), '');
+    assert.equal(motivoDoComentario(comentarioDaApi({ created_at: CRIADO_EM, updated_at: CRIADO_EM })), '');
+  });
+  it('PR sem o commit do topo em 40 hex minúsculos → não roda, com o motivo', () => {
+    for (const sha of [undefined, '', 'abc', 'A'.repeat(40), 'g'.repeat(40), `${'a'.repeat(40)}\n`]) {
+      const r = ajustar(evento('@claude troca'), comHead({ sha }));
+      assert.deepEqual(r, {
+        rodar: false, acao: 'ignorar', motivo: 'o PR veio sem o commit do topo', rodada: null, issue: null, pr: 9,
+      }, String(sha));
+    }
+  });
+  it('evento sem o número do comentário, ou com um que não é inteiro positivo → não roda, no filtro', () => {
+    for (const id of [undefined, null, 0, -1, 1.5, '4401', 2 ** 53, Number.NaN]) {
+      const ev = evento('@claude troca');
+      ev.payload.comment.id = id;
+      const r = ajustar(ev);
+      assert.equal(r.motivo, 'o evento veio sem o número do comentário', String(id));
+      assert.equal(r.rodar, false);
+    }
+    assert.equal(ajustar(eventoComentario('@claude troca', { numero: 9, pr: true, id: 1 })).rodar, true);
   });
   it('o gatilho não diferencia maiúsculas: @Claude e @CLAUDE rodam', () => {
     for (const texto of ['@Claude troca o texto', 'oi\n@CLAUDE.', '@claude: troca']) {
@@ -1101,17 +1141,22 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
       env: contrato('ajustar'),
       rotas: {
         [`GET ${API}/pulls/9`]: prCru(),
+        [`GET ${API}/issues/comments/${ID_COMENTARIO}`]: comentarioDaApi(),
         [`GET ${API}/rules/branches/trunk`]: REGRAS_OK,
         [`GET ${API}/issues/7`]: { number: 7, title: 'Filtro de concluídas' },
       },
     });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(r.chamadas.map((c) => `${c.metodo} ${c.caminho}`), [
-      `GET ${API}/pulls/9`, `GET ${API}/issues/7`, `GET ${API}/rules/branches/trunk`,
+      `GET ${API}/pulls/9`, `GET ${API}/issues/comments/${ID_COMENTARIO}`, `GET ${API}/issues/7`,
+      `GET ${API}/rules/branches/trunk`,
     ]);
     assert.deepEqual(
-      { rodar: r.saidas.rodar, acao: r.saidas.acao, pr: r.saidas.pr, branch: r.saidas.branch, issue: r.saidas.issue },
-      { rodar: 'true', acao: 'ajustar', pr: '9', branch: 'esteira/7-filtro', issue: '7' },
+      {
+        rodar: r.saidas.rodar, acao: r.saidas.acao, onde: r.saidas.onde, pr: r.saidas.pr, branch: r.saidas.branch,
+        issue: r.saidas.issue, sha: r.saidas.sha,
+      },
+      { rodar: 'true', acao: 'ajustar', onde: 'pr', pr: '9', branch: 'esteira/7-filtro', issue: '7', sha: 'a'.repeat(40) },
     );
     assert.match(r.saidas.linha, / #7 Filtro de concluídas$/);
   });
@@ -1120,14 +1165,47 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     const r = await rodarDecidir({
       modo: 'ajustar',
       evento: comentarioNoPR('@claude troca'),
-      rotas: { [`GET ${API}/pulls/9`]: prCru({ user: { ...TITULAR } }) },
+      rotas: {
+        [`GET ${API}/pulls/9`]: prCru({ user: { ...TITULAR } }),
+        [`GET ${API}/issues/comments/${ID_COMENTARIO}`]: comentarioDaApi(),
+      },
     });
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(r.chamadas.map((c) => c.caminho), [`${API}/pulls/9`]);
+    assert.deepEqual(r.chamadas.map((c) => c.caminho), [`${API}/pulls/9`, `${API}/issues/comments/${ID_COMENTARIO}`]);
     assert.equal(r.saidas.rodar, 'false');
     assert.equal(r.saidas.motivo, 'PR não foi aberto pela esteira');
     assert.equal(r.saidas.branch, '');
     assert.deepEqual(r.avisos, ['::notice::ajustar: não roda (ignorar: PR não foi aberto pela esteira)']);
+  });
+
+  it('ajustar: comentário editado ou apagado depois do evento fica verde, com o motivo, sem contrato nem base', async () => {
+    const casos = [
+      [comentarioDaApi({ updated_at: '2026-12-18T10:03:00Z' }), 'o comentário do pedido foi editado; comente de novo'],
+      [undefined, 'o comentário do pedido foi apagado'],
+    ];
+    for (const [agora, motivo] of casos) {
+      const rotas = { [`GET ${API}/pulls/9`]: prCru() };
+      if (agora) rotas[`GET ${API}/issues/comments/${ID_COMENTARIO}`] = agora;
+      const r = await rodarDecidir({ modo: 'ajustar', evento: comentarioNoPR('@claude troca'), rotas });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(r.chamadas.map((c) => c.caminho), [`${API}/pulls/9`, `${API}/issues/comments/${ID_COMENTARIO}`]);
+      assert.deepEqual({ rodar: r.saidas.rodar, motivo: r.saidas.motivo, sha: r.saidas.sha, onde: r.saidas.onde },
+        { rodar: 'false', motivo, sha: '', onde: '' });
+    }
+  });
+
+  it('ajustar: erro da API ao reler o comentário (não 404) deixa o run vermelho, sem saída', async () => {
+    const r = await rodarDecidir({
+      modo: 'ajustar',
+      evento: comentarioNoPR('@claude troca'),
+      env: contrato('ajustar'),
+      rotas: {
+        [`GET ${API}/pulls/9`]: prCru(),
+        [`GET ${API}/issues/comments/${ID_COMENTARIO}`]: () => ({ status: 500, corpo: { message: 'erro' } }),
+      },
+    });
+    assert.equal(r.status, 1);
+    assert.equal(r.output, '');
   });
 
   it('ajustar: sem o gatilho da regra, ou comentário numa linha do código, para no filtro, sem API', async () => {
@@ -1375,7 +1453,11 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
       modo: 'ajustar',
       evento: comentarioNoPR('@claude troca'),
       env: { ...contrato('ajustar'), CREDENCIAL: 'espaco', CHAVE_APP: undefined },
-      rotas: { [`GET ${API}/pulls/9`]: prCru(), [`GET ${API}/issues/7`]: { number: 7, title: 'Filtro' } },
+      rotas: {
+        [`GET ${API}/pulls/9`]: prCru(),
+        [`GET ${API}/issues/comments/${ID_COMENTARIO}`]: comentarioDaApi(),
+        [`GET ${API}/issues/7`]: { number: 7, title: 'Filtro' },
+      },
     });
     assert.equal(r.status, 1);
     assert.deepEqual(r.erros, [`::error::${erroDaCredencial('espaco')} · ${erroDaChaveDaApp(undefined)}`]);

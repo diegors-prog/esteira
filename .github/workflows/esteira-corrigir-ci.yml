@@ -377,9 +377,11 @@ jobs:
           url: ${{ secrets.ESTEIRA_WEBHOOK_URL }}
 
       # ---- falha: comenta a pausa no PR e avisa (um aviso só) ----
+      # Pausa sempre que o comentário da correção não saiu: falhou nos caminhos ou no comentário, ou antes deles (a base que não baixou deixa
+      # os dois skipped, e olhar só o failure deixaria o run vermelho sem pausa e sem aviso).
       - name: Pausa no PR
         id: pausar
-        if: always() && needs.decidir.outputs.acao != 'avisar_de_novo' && (steps.resultado.outputs.rodou != 'true' || steps.caminhos.outcome == 'failure' || steps.corrigi.outcome == 'failure')
+        if: always() && needs.decidir.outputs.acao != 'avisar_de_novo' && (steps.resultado.outputs.rodou != 'true' || steps.corrigi.outcome != 'success')
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR: ${{ needs.decidir.outputs.pr }}

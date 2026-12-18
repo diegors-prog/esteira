@@ -242,9 +242,11 @@ describe('workflows do núcleo', () => {
         assert.match(corpo, /^\s+CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'$/m);
         assert.match(corpo, /^\s+prompt: \$\{\{ steps\.preparar\.outputs\.prompt \}\}$/m);
         assert.match(corpo, /^\s+claude_args: \$\{\{ steps\.preparar\.outputs\.claude_args \}\}$/m);
-        // Os bots que podem ter disparado o run: fixos (o github-actions[bot] do desbloquear) ou, no corrigir-ci, a App
-        // de envio do config, que fez o push que a CI testou (o slug é validado no config).
+        // Os bots que podem ter disparado o run: fixos (o github-actions[bot] do desbloquear); no corrigir-ci, a App
+        // de envio do config, que fez o push que a CI testou (o slug é validado no config); no ajustar, nenhum (quem
+        // comentou é uma pessoa: o portão recusa bot).
         if (fluxo === 'corrigir-ci') assert.match(corpo, /^\s+allowed_bots: \$\{\{ needs\.decidir\.outputs\.app_slug \}\}\[bot\]$/m);
+        else if (fluxo === 'ajustar') assert.doesNotMatch(corpo, /allowed_bots/);
         else assert.match(corpo, /^\s+allowed_bots: '[a-z0-9-]+\[bot\](,[a-z0-9-]+\[bot\])*'$/m);
         // Nas obras, o Claude só roda com o token da App guardado (que só roda com o isolamento pronto).
         const depois = MODOS_OBRA.includes(fluxo) ? 'token' : 'isolamento';
@@ -680,7 +682,7 @@ describe('esteira-implementar.yml', () => {
     assert.equal(valorNoPasso(passo('concluir', 'pr'), 'if'), "steps.caminhos.outcome == 'success'");
     assert.equal(valorNoPasso(passo('concluir', 'pr'), 'run'), 'node "$NUCLEO/scripts/abrir-pr.mjs"');
     assert.equal(valorNoPasso(passo('concluir', 'pausar'), 'if'),
-      "always() && (steps.resultado.outputs.rodou != 'true' || steps.caminhos.outcome == 'failure' || steps.pr.outcome == 'failure')");
+      "always() && (steps.resultado.outputs.rodou != 'true' || steps.pr.outcome != 'success')");
     assert.equal(valorNoPasso(passo('concluir', 'pausar'), 'run'), 'node "$NUCLEO/scripts/pausar.mjs" "$ISSUE" implementar "$MOTIVO"');
     assert.equal(envDe('concluir', 'pausar').get('MOTIVO'), "${{ steps.resultado.outputs.rodou != 'true' && steps.resultado.outputs.motivo"
       + " || steps.caminhos.outputs.motivo || steps.pr.outputs.motivo || 'erro inesperado na obra' }}");
@@ -851,7 +853,7 @@ describe('esteira-corrigir-ci.yml', () => {
       HEAD_SHA: '${{ needs.decidir.outputs.sha }}',
     });
     assert.equal(valorNoPasso(passo('concluir', 'pausar'), 'if'), "always() && needs.decidir.outputs.acao != 'avisar_de_novo' && "
-      + "(steps.resultado.outputs.rodou != 'true' || steps.caminhos.outcome == 'failure' || steps.corrigi.outcome == 'failure')");
+      + "(steps.resultado.outputs.rodou != 'true' || steps.corrigi.outcome != 'success')");
     assert.equal(valorNoPasso(passo('concluir', 'pausar'), 'run'), 'node "$NUCLEO/scripts/pausar.mjs" "$PR" corrigir-ci "$MOTIVO"');
     assert.deepEqual(Object.fromEntries(envDe('concluir', 'pausar')), {
       GITHUB_TOKEN: '${{ github.token }}', PR: '${{ needs.decidir.outputs.pr }}',
@@ -871,6 +873,167 @@ describe('esteira-corrigir-ci.yml', () => {
     const iTexto = reserva.indexOf('texto: |-');
     assert.deepEqual(reserva.slice(iTexto + 1, iTexto + 3), ['${{ needs.decidir.outputs.linha }}',
       'A correção da CI falhou e não consegui comentar no PR. Veja: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}']);
+  });
+
+  it('Node: o do núcleo no decidir e no concluir; o stack.node (saída node do decidir) no claude', () => {
+    const versoes = Object.fromEntries([...lista].map(([nome, linhas]) => [
+      nome, passos(linhas).filter(ehSetupNode).map((p) => valorNoPasso(p, 'node-version')),
+    ]));
+    assert.deepEqual(versoes, { decidir: [NODE_DO_NUCLEO], claude: ['${{ needs.decidir.outputs.node }}'], concluir: [NODE_DO_NUCLEO] });
+  });
+
+  it('os passos que leem o config: o preparo do Claude e os caminhos', () => {
+    const leem = [...lista].flatMap(([nome, linhas]) => passos(linhas)
+      .filter((p) => scriptsDoPasso(p).some((s) => LEEM_O_CONFIG.includes(s)))
+      .map((p) => `${nome}/${valorNoPasso(p, 'id')}`));
+    assert.deepEqual(leem, ['claude/preparar', 'concluir/caminhos']);
+    for (const [nome, id] of [['claude', 'preparar'], ['concluir', 'caminhos']]) {
+      assert.equal(envDe(nome, id).get('ESTEIRA_CONFIG'), '${{ needs.decidir.outputs.config }}', `${nome}/${id}`);
+    }
+  });
+});
+
+describe('esteira-ajustar.yml', () => {
+  const texto = ler('.github/workflows/esteira-ajustar.yml');
+  const lista = jobs(texto);
+  const passo = (job, id) => passoPorId(lista.get(job), id);
+  const envDe = (job, id) => paresDoBloco(chaveDoPasso(passo(job, id), 'env'));
+  const seDoJob = (job) => (chaveDoJob(lista.get(job), 'if') ?? [''])[0].replace(/^\s*if:\s*/, '');
+  const implementar = jobs(ler('.github/workflows/esteira-implementar.yml'));
+
+  it('três jobs, com as permissões do desenho: leitura no decidir e no claude, escrita em issue e PR só no concluir', () => {
+    assert.deepEqual([...lista.keys()], ['decidir', 'claude', 'concluir']);
+    assert.deepEqual(permissoesDoJob(lista.get('decidir')), { contents: 'read', issues: 'read', 'pull-requests': 'read' });
+    assert.deepEqual(permissoesDoJob(lista.get('claude')), { contents: 'read', issues: 'read', 'pull-requests': 'read' });
+    assert.deepEqual(permissoesDoJob(lista.get('concluir')), { contents: 'read', issues: 'write', 'pull-requests': 'write' });
+  });
+
+  it('o claude e o concluir só rodam quando o portão manda ajustar', () => {
+    assert.equal(seDoJob('decidir'), '');
+    assert.equal(seDoJob('claude'), "needs.decidir.outputs.rodar == 'true'");
+    assert.equal(seDoJob('concluir'), "always() && needs.decidir.outputs.rodar == 'true'");
+    assert.deepEqual(needsDoJob(lista.get('decidir')), []);
+    assert.deepEqual(needsDoJob(lista.get('claude')), ['decidir']);
+    assert.deepEqual(needsDoJob(lista.get('concluir')), ['decidir', 'claude']);
+  });
+
+  it('o decidir é só o portão do ajustar, com as mesmas entradas do portão do implementar (sem histórico: a conferência dos caminhos é do preparo)', () => {
+    const decidir = lista.get('decidir');
+    assert.deepEqual(idsDosPassos(decidir), ['nucleo', null, null, 'portao']);
+    const checkout = passos(decidir).find(ehCheckout);
+    assert.equal(valorNoPasso(checkout, 'ref'), '${{ github.event.repository.default_branch }}');
+    assert.equal(valorNoPasso(checkout, 'fetch-depth'), null);
+    assert.equal(valorNoPasso(checkout, 'persist-credentials'), 'false');
+    assert.equal(valorNoPasso(passo('decidir', 'portao'), 'if'), null);
+    assert.equal(valorNoPasso(passo('decidir', 'portao'), 'run'), 'node "$NUCLEO/scripts/autorizar.mjs" ajustar');
+    const doImplementar = paresDoBloco(chaveDoPasso(passoPorId(implementar.get('decidir'), 'portao'), 'env'));
+    assert.deepEqual([...envDe('decidir', 'portao')], [...doImplementar]);
+  });
+
+  it('a chave da App de envio: no portão só dentro da expressão, e o valor só no passo que gera o token', () => {
+    const usos = texto.split('\n').filter((l) => l.includes('secrets.ESTEIRA_APP_PRIVATE_KEY'));
+    assert.deepEqual(usos.map((l) => l.trim().replace(/:.*/s, '')), ['CHAVE_APP', 'private-key']);
+    assert.ok(passo('decidir', 'portao').includes(usos[0]));
+    assert.ok(passo('claude', 'app').includes(usos[1]));
+  });
+
+  it('o decidir passa adiante onde, o PR, a issue, o topo do PR, a branch, a base e o que vem do config', () => {
+    assert.deepEqual(Object.fromEntries(paresDoBloco(chaveDoJob(lista.get('decidir'), 'outputs'))), Object.fromEntries(
+      ['rodar', 'acao', 'motivo', 'onde', 'issue', 'pr', 'linha', 'sha', 'branch', 'base', 'config', 'node', 'modelo', 'canal',
+        'app_id', 'app_slug'].map((nome) => [nome, `\${{ steps.portao.outputs.${nome} }}`]),
+    ));
+  });
+
+  it('o job claude: o topo do PR com o histórico, o preparo do ajustar e o isolamento sem trailer', () => {
+    const checkout = passos(lista.get('claude')).find(ehCheckout);
+    assert.equal(valorNoPasso(checkout, 'ref'), '${{ needs.decidir.outputs.sha }}');
+    assert.equal(valorNoPasso(checkout, 'fetch-depth'), '0');
+    assert.equal(valorNoPasso(checkout, 'persist-credentials'), 'false');
+    assert.equal(valorNoPasso(passo('claude', 'preparar'), 'run'), 'node "$NUCLEO/scripts/preparar-claude.mjs" ajustar');
+    assert.deepEqual(Object.fromEntries(envDe('claude', 'preparar')), {
+      GITHUB_TOKEN: '${{ github.token }}', ESTEIRA_CONFIG: '${{ needs.decidir.outputs.config }}',
+      SHA: '${{ needs.decidir.outputs.sha }}', ONDE: '${{ needs.decidir.outputs.onde }}', PR: '${{ needs.decidir.outputs.pr }}',
+      ISSUE: '${{ needs.decidir.outputs.issue }}', BRANCH: '${{ needs.decidir.outputs.branch }}',
+      BASE: '${{ needs.decidir.outputs.base }}', MODELO: '${{ needs.decidir.outputs.modelo }}', [FREIO]: `\${{ vars.${FREIO} }}`,
+    });
+    // O pedido é o texto do evento (o GITHUB_EVENT_PATH do runner): nenhum passo o recebe por expressão.
+    assert.doesNotMatch(texto, /github\.event\.comment/);
+    const iso = passo('claude', 'isolamento');
+    assert.equal(valorNoPasso(iso, 'if'), "steps.preparar.outputs.pronto == 'true'");
+    assert.deepEqual(Object.fromEntries(entradasDoPasso(iso)), { bwrap: 'obrigatorio', gancho: 'sim' });
+  });
+
+  it('o Claude: só com o token da App guardado, vendo só a branch, a base e o commit, sem aceitar bot nenhum', () => {
+    const claude = passo('claude', 'claude');
+    assert.equal(valorNoPasso(claude, 'if'), "steps.token.outputs.pronto == 'true'");
+    assert.equal(valorNoPasso(claude, 'timeout-minutes'), '35');
+    assert.deepEqual(Object.fromEntries(envDe('claude', 'claude')), {
+      CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "'1'", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "'1'",
+      CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "'1'", ESTEIRA_OBRA_BRANCH: '${{ needs.decidir.outputs.branch }}',
+      ESTEIRA_OBRA_BASE: '${{ needs.decidir.outputs.base }}', ESTEIRA_OBRA_SHA: '${{ needs.decidir.outputs.sha }}',
+    });
+    assert.deepEqual(Object.fromEntries(entradasDoPasso(claude)), {
+      claude_code_oauth_token: '${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}', github_token: '${{ github.token }}',
+      prompt: '${{ steps.preparar.outputs.prompt }}', claude_args: '${{ steps.preparar.outputs.claude_args }}',
+    });
+  });
+
+  it('as saídas do job claude: as do implementar, com a saída estruturada (o resumo e os testes do ajuste)', () => {
+    assert.deepEqual(Object.fromEntries(paresDoBloco(chaveDoJob(lista.get('claude'), 'outputs'))),
+      Object.fromEntries(paresDoBloco(chaveDoJob(implementar.get('claude'), 'outputs'))));
+  });
+
+  it('o concluir: resultado, a base com o histórico, os caminhos desde o topo lido e o comentário no PR; na falha, pausa no PR', () => {
+    const concluir = lista.get('concluir');
+    assert.deepEqual(idsDosPassos(concluir), ['nucleo', null, 'resultado', null, 'caminhos', 'ajuste', null, 'pausar', null, null]);
+    assert.equal(valorNoPasso(passo('concluir', 'resultado'), 'if'), null);
+    assert.deepEqual(Object.fromEntries(envDe('concluir', 'resultado')), {
+      FLUXO: 'ajustar', ISSUE: '${{ needs.decidir.outputs.issue }}', DECIDIR: '${{ needs.decidir.result }}',
+      MOTIVO_DECIDIR: '${{ needs.decidir.outputs.motivo }}', RESULTADO_JOB: '${{ needs.claude.result }}',
+      CONCLUSAO: '${{ needs.claude.outputs.conclusao }}', PREPARO: '${{ needs.claude.outputs.preparo }}',
+      ENVIO: '${{ needs.claude.outputs.envio }}', ERRO_API: '${{ needs.claude.outputs.erro_api }}',
+      SUBTIPO: '${{ needs.claude.outputs.subtipo }}', LIBERA: '${{ needs.claude.outputs.libera }}',
+      MODO: '${{ needs.claude.outputs.modo }}', SAIDA: '${{ needs.claude.outputs.saida }}',
+    });
+    const base = passos(concluir).find(ehCheckout);
+    assert.equal(valorNoPasso(base, 'if'), "steps.resultado.outputs.rodou == 'true'");
+    assert.equal(valorNoPasso(base, 'ref'), '${{ needs.decidir.outputs.base }}');
+    assert.equal(valorNoPasso(base, 'fetch-depth'), '0');
+    assert.equal(valorNoPasso(base, 'persist-credentials'), 'false');
+    assert.equal(valorNoPasso(passo('concluir', 'caminhos'), 'if'), "steps.resultado.outputs.rodou == 'true'");
+    assert.equal(valorNoPasso(passo('concluir', 'caminhos'), 'run'), 'node "$NUCLEO/scripts/caminhos.mjs" "$BASE" "$BRANCH" "$DESDE"');
+    assert.deepEqual(Object.fromEntries(envDe('concluir', 'caminhos')), {
+      ESTEIRA_CONFIG: '${{ needs.decidir.outputs.config }}', SAIDA: '${{ needs.claude.outputs.saida }}',
+      BASE: '${{ needs.decidir.outputs.base }}', BRANCH: '${{ needs.decidir.outputs.branch }}',
+      DESDE: '${{ needs.decidir.outputs.sha }}',
+    });
+    assert.equal(valorNoPasso(passo('concluir', 'ajuste'), 'if'), "steps.caminhos.outcome == 'success'");
+    assert.equal(valorNoPasso(passo('concluir', 'ajuste'), 'run'), 'node "$NUCLEO/scripts/ajuste.mjs"');
+    assert.deepEqual(Object.fromEntries(envDe('concluir', 'ajuste')), {
+      GITHUB_TOKEN: '${{ github.token }}', ONDE: '${{ needs.decidir.outputs.onde }}', PR: '${{ needs.decidir.outputs.pr }}',
+      SHA_ANTES: '${{ needs.decidir.outputs.sha }}', SAIDA: '${{ needs.claude.outputs.saida }}',
+    });
+    assert.equal(valorNoPasso(passo('concluir', 'pausar'), 'if'),
+      "always() && (steps.resultado.outputs.rodou != 'true' || steps.ajuste.outcome != 'success')");
+    assert.equal(valorNoPasso(passo('concluir', 'pausar'), 'run'), 'node "$NUCLEO/scripts/pausar.mjs" "$PR" ajustar "$MOTIVO"');
+    assert.deepEqual(Object.fromEntries(envDe('concluir', 'pausar')), {
+      GITHUB_TOKEN: '${{ github.token }}', PR: '${{ needs.decidir.outputs.pr }}',
+      MOTIVO: "${{ steps.resultado.outputs.rodou != 'true' && steps.resultado.outputs.motivo || steps.caminhos.outputs.motivo"
+        + " || steps.ajuste.outputs.motivo || 'erro inesperado no ajuste' }}",
+    });
+  });
+
+  it('os avisos, só no concluir: o do ajuste, o da pausa e o de reserva', () => {
+    for (const nome of ['decidir', 'claude']) assert.ok(!passos(lista.get(nome)).some(usaAvisar), nome);
+    const avisos = passos(lista.get('concluir')).filter(usaAvisar);
+    assert.deepEqual(avisos.map((p) => valorNoPasso(p, 'if')), ["steps.ajuste.outputs.aviso != ''",
+      "always() && steps.pausar.outputs.aviso != ''", "always() && steps.pausar.outcome == 'failure'"]);
+    assert.deepEqual(avisos.map((p) => entradasDoPasso(p).get('texto')),
+      ['${{ steps.ajuste.outputs.aviso }}', '${{ steps.pausar.outputs.aviso }}', '|-']);
+    const reserva = avisos[2].map((l) => l.trim());
+    const iTexto = reserva.indexOf('texto: |-');
+    assert.deepEqual(reserva.slice(iTexto + 1, iTexto + 3), ['${{ needs.decidir.outputs.linha }}',
+      'O ajuste falhou e não consegui registrar a pausa no PR. Veja: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}']);
   });
 
   it('Node: o do núcleo no decidir e no concluir; o stack.node (saída node do decidir) no claude', () => {

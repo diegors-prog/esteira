@@ -14,6 +14,7 @@ import {
   avisoProposta,
   avisoRecusa,
   avisoSimples,
+  comentarioAjuste,
   comentarioGrande,
   comentarioPerguntas,
   comentarioProposta,
@@ -28,8 +29,10 @@ import {
 import { validarImplementacao } from '../abrir-pr.mjs';
 import { planejarTriagem, validarTriagem } from '../aplicar-triagem.mjs';
 import { extrairDependencias } from '../dependencias.mjs';
-import { PROPOSTA_FIM, extrairCloses, extrairPartes, hashProposta, lerMarcadorBot, linhaAvisoPR, separarProposta } from '../lib.mjs';
-import { REPOSITORIO, saidaImplementacao, saidaTriagemProposta } from './fixtures.mjs';
+import {
+  PROPOSTA_FIM, extrairCloses, extrairPartes, hashProposta, lerMarcadorBot, linhaAvisoPR, separarProposta, temFechamento,
+} from '../lib.mjs';
+import { REPOSITORIO, saidaAjuste, saidaImplementacao, saidaTriagemProposta } from './fixtures.mjs';
 
 const DADOS = {
   repositorio: REPOSITORIO,
@@ -551,6 +554,69 @@ describe('aviso do ajuste', () => {
       runUrl: 'https://github.com/d/r/actions/runs/9' });
     assert.match(sem, /resumo da execução diz se o envio falhou: https:\/\/github\.com\/d\/r\/actions\/runs\/9/);
     assert.doesNotMatch(avisoAjuste({ linha: LINHA, pr: 30, urlPR: 'u', mudou: true, runUrl: 'r' }), /resumo/);
+  });
+  it('leva a mensagem_aviso do Claude (sem marcar ninguém no canal) e os testes, só quando rodaram', () => {
+    const URL_30 = 'https://github.com/d/r/pull/30';
+    const ARROBA = String.fromCodePoint(0xFF20);
+    const MENOR = String.fromCodePoint(0xFF1C);
+    const com = (saida, mudou = true) => avisoAjuste({ linha: LINHA, pr: 30, urlPR: URL_30, mudou, saida }).split('\n');
+    assert.deepEqual(com(saidaAjuste({ mensagem_aviso: 'Pronto, @fulano <b>' })),
+      [LINHA, `Ajustei o PR #30: ${URL_30}`, `Pronto, ${ARROBA}fulano ${MENOR}b>`, 'Testes: passaram ✅']);
+    assert.deepEqual(com(saidaAjuste({ testes: { rodou: true, passou: false, comando: 'npm test', detalhes: '' } })),
+      [LINHA, `Ajustei o PR #30: ${URL_30}`, 'Texto do botão trocado.', 'Testes: falharam ❌ (veja o PR)']);
+    assert.deepEqual(com(saidaAjuste({ mensagem_aviso: '  ', testes: { rodou: false, passou: false, comando: '', detalhes: '' } }), false),
+      [LINHA, `Respondi no PR #30, sem commit novo: ${URL_30}.`]);
+    assert.deepEqual(com(saidaAjuste(), false),
+      [LINHA, `Respondi no PR #30, sem commit novo: ${URL_30}.`, 'Texto do botão trocado.', 'Testes: passaram ✅']);
+  });
+});
+
+describe('comentário do ajuste', () => {
+  const RUN = 'https://github.com/d/r/actions/runs/9';
+
+  it('com commit novo: o marcador tipo=ajuste, "Ajustei", o resumo, os testes e o link da execução', () => {
+    const c = comentarioAjuste(saidaAjuste(), { mudou: true, runUrl: RUN });
+    assert.equal(c, [
+      '<!-- esteira:bot tipo=ajuste -->',
+      '**Ajustei**: enviei commit novo nesta branch.',
+      '',
+      'Troquei o texto do botão para "Esconder concluídas".',
+      '',
+      'Testes: `npm test` → passou ✅',
+      '',
+      `[Execução](${RUN})`,
+    ].join('\n'));
+    assert.deepEqual({ ...lerMarcadorBot(c) }, { tipo: 'ajuste' });
+  });
+
+  it('sem commit novo, "Respondi"; se o Claude disse que ajustou, o comentário diz que nenhum commit chegou', () => {
+    const linhas = (status, mudou) => comentarioAjuste(saidaAjuste({ status }), { mudou, runUrl: '' }).split('\n').slice(1, 3);
+    assert.deepEqual(linhas('respondi', false), ['**Respondi**, sem commit novo.', '']);
+    assert.deepEqual(linhas('ajustei', false),
+      ['**Respondi**, sem commit novo.', '_O Claude disse que ajustou, mas nenhum commit novo chegou à branch._']);
+    assert.deepEqual(linhas('respondi', true), ['**Ajustei**: enviei commit novo nesta branch.', '']);
+    assert.ok(!comentarioAjuste(saidaAjuste(), { mudou: true, runUrl: '' }).includes('Execução'));
+  });
+
+  it('os testes: falharam, não rodaram, e os detalhes num parágrafo próprio (nunca colados na linha do comando)', () => {
+    const testes = (t) => comentarioAjuste(saidaAjuste({ testes: { rodou: true, passou: true, comando: 'npm test', detalhes: '', ...t } }),
+      { mudou: true, runUrl: '' }).split('\n').slice(5);
+    assert.deepEqual(testes({ passou: false }), ['Testes: `npm test` → falhou ❌']);
+    assert.deepEqual(testes({ rodou: false, comando: 'npm test' }), ['Testes: não rodaram.']);
+    assert.deepEqual(testes({ detalhes: '| a | b |\n|---|---|' }), ['Testes: `npm test` → passou ✅', '', '| a | b |', '|---|---|']);
+    assert.deepEqual(testes({ comando: 'npm `x` test' }), ["Testes: `npm 'x' test` → passou ✅"]);
+    assert.deepEqual(testes({ comando: '' }), ['Testes: (vazio) → passou ✅']);
+  });
+
+  it('o texto do Claude não marca ninguém, não fecha issue e perde os comentários HTML', () => {
+    const c = comentarioAjuste(saidaAjuste({
+      resumo: 'Feito, @fulano. Fixes #3 <!-- escondido --> ok',
+      testes: { rodou: true, passou: true, comando: 'npm test', detalhes: 'veja @org/time, closes #4' },
+    }), { mudou: true, runUrl: '' });
+    assert.ok(c.includes('Feito, <code>@fulano</code>.'), c);
+    assert.ok(c.includes('<code>@org/time</code>'), c);
+    assert.equal(temFechamento(c), false);
+    assert.ok(!c.includes('escondido'));
   });
 });
 

@@ -63,16 +63,25 @@ export function comentario(user, body, extra = {}) {
   return { id: proximoId, user, body, created_at: '2026-12-12T10:00:00Z', ...extra };
 }
 
-export function eventoComentario(body, { user = TITULAR, numero = 7, pr = false } = {}) {
+/** O comentário dos eventos de teste: número e data (created_at = updated_at: não editado). */
+export const ID_COMENTARIO = 4401;
+export const CRIADO_EM = '2026-12-18T10:00:00Z';
+
+export function eventoComentario(body, { user = TITULAR, numero = 7, pr = false, id = ID_COMENTARIO } = {}) {
   return {
     nome: 'issue_comment',
     payload: {
       action: 'created',
       issue: { number: numero, ...(pr ? { pull_request: { url: 'x' } } : {}) },
-      comment: { body, user },
+      comment: { id, body, user, created_at: CRIADO_EM, updated_at: CRIADO_EM },
       sender: user,
     },
   };
+}
+
+/** O comentário do evento como a API o devolve agora (GET issues/comments/N), sem edição. */
+export function comentarioDaApi(extra = {}) {
+  return { id: ID_COMENTARIO, body: '@claude troca', user: TITULAR, created_at: CRIADO_EM, updated_at: CRIADO_EM, ...extra };
 }
 
 export function eventoLabel(label, { sender = TITULAR, numero = 7 } = {}) {
@@ -126,6 +135,18 @@ export function saidaTriagemProposta(extra = {}) {
     },
     pareceres: [{ especialista: 'ux', veredito: 'ok', resumo: 'Simples.' }],
     mensagem_aviso: 'Proposta: botão para esconder concluídas.',
+    ...extra,
+  };
+}
+
+/** Saída do ajuste (AJUSTE_SCHEMA): a troca feita, com os testes rodados e verdes. */
+export function saidaAjuste(extra = {}) {
+  return {
+    status: 'ajustei',
+    resumo: 'Troquei o texto do botão para "Esconder concluídas".',
+    arquivos: ['public/app.js'],
+    testes: { rodou: true, passou: true, comando: 'npm test', detalhes: '' },
+    mensagem_aviso: 'Texto do botão trocado.',
     ...extra,
   };
 }
