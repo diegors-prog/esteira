@@ -11,7 +11,7 @@ import {
 import { arquivoDoChamador } from '../autorizar.mjs';
 import { prontasParaDesbloquear } from '../desbloquear.mjs';
 import { MOTIVO_SEM_COMECEI, escolherBranch, nomeBranch, planejarObra } from '../preparar-obra.mjs';
-import { aplicarBlocoProposta, montarBlocoProposta } from '../mensagens.mjs';
+import { aplicarBlocoProposta } from '../mensagens.mjs';
 import { ehBranchDaEsteira, hashProposta, marcadorBot } from '../lib.mjs';
 import { rodarScript } from './cli-decidir.mjs';
 import {
@@ -22,7 +22,7 @@ const SCRIPT_OBRA = fileURLToPath(new URL('../preparar-obra.mjs', import.meta.ur
 const SCRIPT_DESBLOQUEAR = fileURLToPath(new URL('../desbloquear.mjs', import.meta.url));
 const API = `/repos/${REPOSITORIO}`;
 
-const corpoCom = (extra = {}) => aplicarBlocoProposta('Pedido original. Depende de: #99 (isto é do pedido, não vale)', montarBlocoProposta(saidaTriagemProposta(extra)));
+const corpoCom = (extra = {}) => aplicarBlocoProposta('Pedido original. Depende de: #99 (isto é do pedido, não vale)', saidaTriagemProposta(extra));
 
 describe('extrairDependencias', () => {
   it('lê só a linha dentro do bloco da proposta', () => {
@@ -72,7 +72,7 @@ describe('planejarObra', () => {
   it('tamanho G nunca implementa', () => {
     const saida = saidaTriagemProposta({ tamanho: 'G' });
     saida.proposta.partes = ['Parte A', 'Parte B'];
-    const corpo = aplicarBlocoProposta('Pedido', montarBlocoProposta(saida));
+    const corpo = aplicarBlocoProposta('Pedido', saida);
     const plano = planejar({ corpo, labels: ['tamanho:G'] });
     assert.equal(plano.acao, 'grande');
     assert.deepEqual(plano.partes, ['Parte A', 'Parte B']);
@@ -158,7 +158,7 @@ describe('preparar-obra pelo CLI (GitHub falso): estado_mudou e o motivo', () =>
 });
 
 describe('desbloquear pelo CLI (GitHub falso): o freio e o nome do chamador', () => {
-  const corpoBloqueado = aplicarBlocoProposta('Pedido', montarBlocoProposta(saidaTriagemProposta({ depende_de: [10] })));
+  const corpoBloqueado = aplicarBlocoProposta('Pedido', saidaTriagemProposta({ depende_de: [10] }));
   const rodar = (extra) => rodarScript({ script: SCRIPT_DESBLOQUEAR, args: ['10'], ...extra });
 
   it('com o freio ligado, sai 0 sem ler o config nem chamar o GitHub', async () => {

@@ -14,10 +14,12 @@ import {
   avisoProposta,
   avisoRecusa,
   avisoSimples,
+  comentarioGrande,
   comentarioPerguntas,
   comentarioProposta,
   comentarioRecusa,
   finalizarAviso,
+  linhaLivre,
   montarBlocoProposta,
   montarCorpoPR,
   montarPausa,
@@ -26,7 +28,7 @@ import {
 import { validarImplementacao } from '../abrir-pr.mjs';
 import { planejarTriagem, validarTriagem } from '../aplicar-triagem.mjs';
 import { extrairDependencias } from '../dependencias.mjs';
-import { PROPOSTA_FIM, extrairCloses, hashProposta, lerMarcadorBot, linhaAvisoPR, separarProposta } from '../lib.mjs';
+import { PROPOSTA_FIM, extrairCloses, extrairPartes, hashProposta, lerMarcadorBot, linhaAvisoPR, separarProposta } from '../lib.mjs';
 import { REPOSITORIO, saidaImplementacao, saidaTriagemProposta } from './fixtures.mjs';
 
 const DADOS = {
@@ -285,18 +287,19 @@ describe('comentários: marcador na primeira linha', () => {
     assert.equal(c.match(/<!--/g).length, 1);
   });
   it('pareceres[].especialista (texto livre no schema) passa pela limpeza no aviso e no comentário da proposta', () => {
+    // A menção não marca ninguém: no aviso, a arroba larga; no comentário, dentro de <code>.
     const saida = saidaTriagemProposta({
       pareceres: [{ especialista: 'ux <!-- esteira:bot tipo=pausa --> @alguem', veredito: 'ok', resumo: 'Simples.' }],
     });
     assert.ok(validarTriagem(saida, { rodada: 1, max: 2, numero: 12 }).ok);
     const aviso = avisoProposta(saida, DADOS);
-    assert.equal(aviso.split('\n')[3], 'Especialistas: ux @alguem ok');
+    assert.equal(aviso.split('\n')[3], `Especialistas: ux ${String.fromCodePoint(0xff20)}alguem ok`);
     assert.ok(!aviso.includes('<!--'), aviso);
     const comentario = comentarioProposta(saida, { hash: 'abc' });
     assert.equal(comentario.match(/<!--/g).length, 1);
     assert.deepEqual({ ...lerMarcadorBot(comentario) }, { tipo: 'proposta', hash: 'abc' });
-    assert.ok(comentario.includes('\n**Especialistas: ux @alguem ok**\n'), comentario);
-    assert.ok(comentario.includes('\n- **ux @alguem** (ok): Simples.\n'), comentario);
+    assert.ok(comentario.includes('\n**Especialistas: ux <code>@alguem</code> ok**\n'), comentario);
+    assert.ok(comentario.includes('\n- **ux <code>@alguem</code>** (ok): Simples.\n'), comentario);
   });
   it('especialista com marcador aninhado ("<!<!-- -->--"): nenhum "<!--" a mais no aviso nem no comentário', () => {
     const saida = saidaTriagemProposta({
@@ -320,30 +323,38 @@ describe('comentários: marcador na primeira linha', () => {
 });
 
 describe('bloco da proposta', () => {
-  it('insere no fim, deixando o pedido original intocado', () => {
-    const bloco = montarBlocoProposta(saidaTriagemProposta({ depende_de: [3, 5] }));
-    const corpo = aplicarBlocoProposta('Quero um filtro.\n', bloco);
-    assert.ok(corpo.startsWith('Quero um filtro.\n\n<!-- esteira:proposta:inicio -->'));
-    assert.match(corpo, /\nDepende de: #3, #5\n<!-- esteira:proposta:fim -->/);
+  it('grava no topo; o pedido original vem depois, intocado', () => {
+    const saida = saidaTriagemProposta({ depende_de: [3, 5] });
+    const corpo = aplicarBlocoProposta('Quero um filtro.\n', saida);
+    assert.equal(corpo, `${montarBlocoProposta(saida)}\n\nQuero um filtro.`);
+    assert.ok(corpo.startsWith('<!-- esteira:proposta:inicio -->'));
+    assert.match(corpo, /\nDepende de: #3, #5\n<!-- esteira:proposta:fim -->\n\nQuero um filtro\.$/);
   });
   it('substitui o bloco existente sem duplicar', () => {
-    const v1 = aplicarBlocoProposta('Pedido', montarBlocoProposta(saidaTriagemProposta()));
-    const v2 = aplicarBlocoProposta(`${v1}\nRodapé`, montarBlocoProposta(saidaTriagemProposta({ resumo: 'Versão 2.' })));
+    const v1 = aplicarBlocoProposta('Pedido', saidaTriagemProposta());
+    const v2 = aplicarBlocoProposta(`${v1}\nRodapé`, saidaTriagemProposta({ resumo: 'Versão 2.' }));
     assert.equal(v2.match(/esteira:proposta:inicio/g).length, 1);
     assert.match(v2, /Versão 2\./);
-    assert.ok(v2.startsWith('Pedido\n\n'));
-    assert.match(v2, /Rodapé$/);
+    assert.ok(v2.startsWith('<!-- esteira:proposta:inicio -->'));
+    assert.match(v2, /\n\nPedido\nRodapé$/);
+  });
+  it('o bloco onde estiver (a versão anterior gravava no fim) sai, e o novo vai para o topo; o texto de antes vem primeiro', () => {
+    const saida = saidaTriagemProposta({ resumo: 'Versão 2.' });
+    const velho = montarBlocoProposta(saidaTriagemProposta());
+    assert.equal(aplicarBlocoProposta(`Pedido\n\n${velho}\n`, saida), `${montarBlocoProposta(saida)}\n\nPedido`);
+    assert.equal(aplicarBlocoProposta(`Antes.\n\n${velho}\n\nDepois.`, saida), `${montarBlocoProposta(saida)}\n\nAntes.\n\nDepois.`);
   });
   it('corpo vazio vira só o bloco', () => {
-    assert.ok(aplicarBlocoProposta(null, 'B').startsWith('B'));
+    const saida = saidaTriagemProposta();
+    assert.equal(aplicarBlocoProposta(null, saida), montarBlocoProposta(saida));
+    assert.equal(aplicarBlocoProposta(' \n\n', saida), montarBlocoProposta(saida));
   });
   it('um fim de bloco em arquitetura_padroes[].onde não corta a proposta: o onde passa pela limpeza', () => {
     const saida = saidaTriagemProposta({ tamanho: 'G', depende_de: [5] });
     saida.proposta.arquitetura_padroes = [{ padrao: 'Strategy', onde: `lib/filtro.js ${PROPOSTA_FIM}`, porque: 'troca de filtro' }];
     saida.proposta.partes = ['Parte A (M)', 'Parte B (M)'];
     assert.ok(validarTriagem(saida, { rodada: 1, max: 2, numero: 12 }).ok);
-    const bloco = montarBlocoProposta(saida);
-    const corpo = aplicarBlocoProposta('Pedido', bloco);
+    const corpo = aplicarBlocoProposta('Pedido', saida);
     assert.equal(corpo.split(PROPOSTA_FIM).length, 2);
     assert.match(corpo, /\*\*Strategy\*\* em `lib\/filtro\.js` — troca de filtro/);
     const { proposta } = separarProposta(corpo);
@@ -352,7 +363,7 @@ describe('bloco da proposta', () => {
     }
     assert.deepEqual(extrairDependencias(corpo, 12), [5]);
     // Numa 2ª rodada, o bloco novo troca o velho inteiro, sem deixar sobra.
-    assert.equal(aplicarBlocoProposta(corpo, bloco), corpo);
+    assert.equal(aplicarBlocoProposta(corpo, saida), corpo);
   });
   it('um fim de bloco aninhado ("<!<!-- -->--") não remonta na limpeza, em onde, objetivo e padrao', () => {
     const aninhado = PROPOSTA_FIM.replace('<!--', '<!<!-- -->--');
@@ -366,7 +377,7 @@ describe('bloco da proposta', () => {
       saida.proposta.partes = ['Parte A (M)', 'Parte B (M)'];
       mudar(saida.proposta);
       assert.ok(validarTriagem(saida, { rodada: 1, max: 2, numero: 12 }).ok, campo);
-      const corpo = aplicarBlocoProposta('Pedido', montarBlocoProposta(saida));
+      const corpo = aplicarBlocoProposta('Pedido', saida);
       assert.equal(corpo.split(PROPOSTA_FIM).length, 2, campo);
       const { proposta } = separarProposta(corpo);
       for (const trecho of ['### Fora do escopo', '### Riscos', '### Critérios de aceite', '### Partes', 'Depende de: #5']) {
@@ -540,5 +551,127 @@ describe('aviso do ajuste', () => {
       runUrl: 'https://github.com/d/r/actions/runs/9' });
     assert.match(sem, /resumo da execução diz se o envio falhou: https:\/\/github\.com\/d\/r\/actions\/runs\/9/);
     assert.doesNotMatch(avisoAjuste({ linha: LINHA, pr: 30, urlPR: 'u', mudou: true, runUrl: 'r' }), /resumo/);
+  });
+});
+
+describe('menções: nenhum texto do Claude marca ninguém (passo 7c)', () => {
+  const ARROBA = String.fromCodePoint(0xFF20);
+  const MENOR = String.fromCodePoint(0xFF1C);
+
+  it('linhaLivre: sem comentário HTML, sem palavra de fechamento, uma linha só e sem menção', () => {
+    assert.equal(linhaLivre('a <!-- x --> fixes #3\n@b'), 'a fixes → #3 <code>@b</code>');
+    assert.equal(linhaLivre(null), '');
+  });
+  it('perguntas: o resumo (várias linhas) e cada pergunta, sugestão e porquê (uma linha no meio do modelo)', () => {
+    const c = comentarioPerguntas({
+      resumo: 'Ver com @time.\n\n```\n@dentro\n```',
+      perguntas: [{ pergunta: 'Pode @a `x?', sugestao: 'Use `@b` ou @c `', porque: 'por `x\\' }],
+    }, { rodada: 1, max: 2 });
+    for (const trecho of ['\nVer com <code>@time</code>.\n\n```\n@dentro\n```\n', '\n1. **Pode <code>@a</code> \\`x?**\n',
+      '\n   Sugestão: Use `@b` ou <code>@c</code> \\`\n', '\n   _Por quê: por \\`x\\\\_\n']) {
+      assert.ok(c.includes(trecho), `${trecho}\n---\n${c}`);
+    }
+  });
+  it('proposta, grande e recusa: resumo, partes e motivo', () => {
+    assert.ok(comentarioProposta(saidaTriagemProposta({ resumo: 'Fala com @fulano & <b>.' })).includes('\nFala com <code>@fulano</code> &amp; &lt;b>.\n'));
+    const pareceres = comentarioProposta(saidaTriagemProposta({ pareceres: [{ especialista: 'e `x', veredito: 'ok', resumo: 'r `y' }] }));
+    assert.ok(pareceres.includes('\n**Especialistas: e \\`x ok**\n') && pareceres.includes('\n- **e \\`x** (ok): r \\`y\n'), pareceres);
+    const grande = comentarioGrande(['Parte @a', 'Parte `b']);
+    assert.ok(grande.includes('\n1. Parte <code>@a</code>\n2. Parte \\`b\n'), grande);
+    assert.ok(avisoGrande(['Parte @a'], DADOS).includes(`\n1) Parte ${ARROBA}a\n`));
+    assert.ok(comentarioRecusa({ motivo_recusa: 'Não: @fulano já fez.\n\n`@x`' }).endsWith('\nNão: <code>@fulano</code> já fez.\n\n`@x`'));
+  });
+  it('bloco da proposta: todo texto livre neutralizado; o onde entre crases; as partes voltam iguais na obra', () => {
+    const saida = saidaTriagemProposta({ tamanho: 'G', resumo: 'R @r', depende_de: [5] });
+    Object.assign(saida.proposta, {
+      objetivo: 'O @o', o_que_muda: 'M @m', como: 'C @c `@cod`', fora_do_escopo: 'F @f', riscos: 'Ri @ri',
+      como_testar: 'T @t\n```\n@cerca',
+      arquitetura_padroes: [{ padrao: 'P @p `1', onde: 'lib/@onde.js', porque: 'Q @q `2' }, { padrao: 'Vazio', onde: ' ', porque: 'sem onde' }],
+      criterios_aceite: ['Cr @cr `solta'], partes: ['Pa @pa', 'Pb `solta'],
+    });
+    const bloco = montarBlocoProposta(saida);
+    for (const trecho of ['\nR <code>@r</code>\n', '### Objetivo\nO <code>@o</code>\n', '\nM <code>@m</code>\n',
+      '\nC <code>@c</code> `@cod`\n', '\nF <code>@f</code>\n', '\nRi <code>@ri</code>\n', '\nT <code>@t</code>\n```\n@cerca\n```\n',
+      '\n- **P <code>@p</code> \\`1** em `lib/@onde.js` — Q <code>@q</code> \\`2\n', '\n- **Vazio** em (vazio) — sem onde\n',
+      '\n- [ ] Cr <code>@cr</code> \\`solta\n', '\n1. Pa <code>@pa</code>\n2. Pb \\`solta\n']) {
+      assert.ok(bloco.includes(trecho), `${trecho}\n---\n${bloco}`);
+    }
+    // A obra lê as partes de volta do corpo e monta o comentário do G com elas: sai o mesmo texto.
+    const partes = extrairPartes(aplicarBlocoProposta('Pedido', saida));
+    assert.deepEqual(partes, ['Pa <code>@pa</code>', 'Pb \\`solta']);
+    assert.ok(comentarioGrande(partes).includes('\n1. Pa <code>@pa</code>\n2. Pb \\`solta\n'));
+  });
+  it('"$" e cerca de fórmula do Claude no bloco: nada de fórmula, e a menção sai neutralizada', () => {
+    const saida = saidaTriagemProposta();
+    saida.proposta.objetivo = 'Custa $@fulano$ e $`@x`$.';
+    saida.proposta.como_testar = '```math\n@y\n```';
+    const bloco = montarBlocoProposta(saida);
+    for (const trecho of ['### Objetivo\nCusta <span>$</span><code>@fulano</code><span>$</span> e <span>$</span>`@x`<span>$</span>.\n',
+      '### Como testar\n\\```math\n<code>@y</code>\n\\```\n']) {
+      assert.ok(bloco.includes(trecho), `${trecho}\n---\n${bloco}`);
+    }
+  });
+  it('bloco no topo: nada do pedido que vem depois (HTML, aspa, cerca ou fórmula sem fim) muda o bloco', () => {
+    const saida = saidaTriagemProposta({ resumo: "It's for @fulano." });
+    saida.proposta.objetivo = '```\n@Override\n```';
+    const bloco = montarBlocoProposta(saida);
+    assert.ok(bloco.includes('\nIt\'s for <code>@fulano</code>.\n') && bloco.includes('### Objetivo\n```\n@Override\n```\n'), bloco);
+    for (const pedido of [
+      '<details>\n<summary>stack\n```\ntrace\n</details>\n\nMais contexto.', '<div>\n```\n\nx', "<div title='\n\nPedido.",
+      '<!--\n```\n-->\nx', '<pre>\ncódigo', 'Pedido:\n```js\nconst a = 1;', 'fórmula $$x', '<select>', '<svg>\n<![CDATA[',
+    ]) {
+      const corpo = aplicarBlocoProposta(pedido, saida);
+      assert.equal(corpo, `${bloco}\n\n${pedido}`, pedido);
+      assert.equal(aplicarBlocoProposta(corpo, saida), corpo, pedido);
+    }
+  });
+  it('o pedido depois do bloco fica intocado: recuo da 1ª linha, \\r\\n e uma 2ª triagem depois de o autor editar', () => {
+    const saida = saidaTriagemProposta();
+    const bloco = montarBlocoProposta(saida);
+    assert.equal(aplicarBlocoProposta('\n\n    código recuado\n', saida), `${bloco}\n\n    código recuado`);
+    assert.equal(aplicarBlocoProposta(' \r\n\t\r\n    código recuado', saida), `${bloco}\n\n    código recuado`);
+    assert.equal(aplicarBlocoProposta('Pedido\r\n```\r\nx', saida), `${bloco}\n\nPedido\r\n\`\`\`\r\nx`);
+    const corpo = aplicarBlocoProposta('Pedido', saida);
+    const editado = corpo.replace('\n\nPedido', '\n\nPedido editado\n~~~~\naberta');
+    assert.equal(aplicarBlocoProposta(editado, saida), `${bloco}\n\nPedido editado\n~~~~\naberta`);
+    assert.equal(aplicarBlocoProposta(editado, saida).split(PROPOSTA_FIM).length, 2);
+  });
+  it('corpo do PR: padrões, arquivos, comando, detalhes (parágrafo próprio) e pendências', () => {
+    const corpo = montarCorpoPR(saidaImplementacao({
+      resumo: 'Fala com @fulano.',
+      arquitetura_padroes: [{ padrao: 'P @p `1', onde: 'src/@x.js', porque: 'Q @q `2' }],
+      arquivos: [{ caminho: 'a`b/@c.js', mudanca: 'M @m `3' }, { caminho: ' ', mudanca: 'sem caminho' }, { caminho: 'x\n  y.js', mudanca: 'z' }],
+      testes: { comando: 'npm test | tee @log', passou: false, detalhes: '|---|\n@y' },
+      pendencias: 'Revisar com @time',
+    }), 12);
+    for (const trecho of ['## O que mudou\nFala com <code>@fulano</code>.\n', '\n- **P <code>@p</code> \\`1** em `src/@x.js` — Q <code>@q</code> \\`2\n',
+      "\n- `a'b/@c.js` — M <code>@m</code> \\`3\n", '\n- (vazio) — sem caminho\n', '\n- `x y.js` — z\n',
+      '## Testes\n`npm test | tee @log` → falhou ❌\n\n|---|\n<code>@y</code>\n\n## Como testar', '## Pendências\nRevisar com <code>@time</code>\n']) {
+      assert.ok(corpo.includes(trecho), `${trecho}\n---\n${corpo}`);
+    }
+    assert.equal(extrairCloses(corpo), 12);
+    // Sem detalhes, como antes: a linha do comando, duas em branco e a próxima seção.
+    assert.ok(montarCorpoPR(saidaImplementacao({ testes: { comando: 'make check', passou: true, detalhes: '' } }), 12)
+      .includes('\n`make check` → passou ✅\n\n\n## Como testar\n'));
+  });
+  it('pausa: o motivo não marca ninguém no comentário nem no aviso; o "@claude" da instrução fica', () => {
+    const { comentario, aviso } = montarPausa({ etapa: 'ajustar', motivo: 'erro de @fulano <b> \\', runUrl: '', linha: LINHA_PR });
+    assert.equal(comentario.split('\n')[1], 'Parei: erro de <code>@fulano</code> &lt;b> \\\\.');
+    assert.ok(comentario.includes('Comente `@claude` no PR'), comentario);
+    assert.equal(aviso.split('\n')[1], `Parei: erro de ${ARROBA}fulano ${MENOR}b> \\. Comente @claude no PR com uma orientação quando quiser.`);
+  });
+  it('avisos: o título, a mensagem_aviso, as perguntas, os especialistas e o resumo do PR não marcam ninguém no canal', () => {
+    const dados = { ...DADOS, titulo: 'Título @t' };
+    const inicio = `${String.fromCodePoint(0x1F6E0)} Esteira · pessoa-a/app-exemplo #12 Título ${ARROBA}t`;
+    const proposta = avisoProposta(saidaTriagemProposta({
+      mensagem_aviso: 'Fala com @fulano <!channel>', pareceres: [{ especialista: '@ux', veredito: 'ok', resumo: 'r' }],
+    }), dados);
+    assert.equal(primeira(proposta), inicio);
+    assert.ok(proposta.includes(`\nFala com ${ARROBA}fulano ${MENOR}!channel>\n`), proposta);
+    assert.ok(proposta.includes(`\nEspecialistas: ${ARROBA}ux ok\n`), proposta);
+    const perguntas = avisoPerguntas({ mensagem_aviso: 'm', perguntas: [{ pergunta: '@a?', sugestao: '@b' }] }, dados);
+    assert.ok(perguntas.includes(`\n1) ${ARROBA}a? — sugestão: ${ARROBA}b\n`), perguntas);
+    assert.ok(avisoRecusa({ mensagem_aviso: 'Não, @x.' }, dados).includes(`\nNão, ${ARROBA}x.\n`));
+    assert.ok(avisoPR(saidaImplementacao({ mensagem_aviso: 'PR para @x' }), { ...dados, urlPR: URL_PR }).includes(`\nPR para ${ARROBA}x\n`));
   });
 });

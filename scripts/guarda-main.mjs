@@ -26,11 +26,10 @@ import {
   repo,
   rodarCli,
   truncar,
-  umaLinha,
   urlRun,
 } from './lib.mjs';
 import { garantirLabels } from './labels.mjs';
-import { finalizarAviso } from './mensagens.mjs';
+import { finalizarAviso, linhaLivre } from './mensagens.mjs';
 
 /**
  * Commits sem PR mergeado na base. prsPorSha: Map sha → lista de PRs da API. A base é obrigatória (sem padrão):
@@ -50,7 +49,8 @@ export function commitsOrfaos(commits, prsPorSha, base) {
  */
 export function montarAlertaMain({ orfaos, forcado, quem, runUrl, urlIssue = '', repositorio, base }) {
   const primeira = linhaAvisoGuarda(repositorio, base);
-  const lista = orfaos.slice(0, 20).map((c) => `- \`${String(c.id).slice(0, 7)}\` ${umaLinha(truncar(String(c.message ?? '').split('\n')[0], 100))}`);
+  // A mensagem do commit é texto de fora: na issue, uma linha só, sem menção e sem palavra de fechamento (linhaLivre).
+  const lista = orfaos.slice(0, 20).map((c) => `- \`${String(c.id).slice(0, 7)}\` ${linhaLivre(truncar(String(c.message ?? '').split('\n')[0], 100))}`);
   const titulo = forcado
     ? `Push forçado na ${base}`
     : `Push na ${base} sem PR (${orfaos.length} commit${orfaos.length === 1 ? '' : 's'})`;

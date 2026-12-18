@@ -40,6 +40,8 @@ import {
   linhaDoPR,
   marcadorBot,
   neutralizarFechamentos,
+  neutralizarMencoes,
+  neutralizarMencoesNoAviso,
   nomeSeguro,
   normalizarComando,
   numeroDaBranch,
@@ -382,6 +384,16 @@ describe('texto de PR e proposta', () => {
     assert.match(proposta, /^## Proposta da esteira/);
     assert.deepEqual(extrairPartes(corpo), ['Tema base', 'Alternar']);
     assert.deepEqual(separarProposta('só texto'), { original: 'só texto', proposta: null });
+  });
+  it('separarProposta: o pedido é o que vem antes e o que vem depois do bloco (a esteira grava no topo)', () => {
+    const bloco = '<!-- esteira:proposta:inicio -->\n## P\n<!-- esteira:proposta:fim -->';
+    assert.deepEqual(separarProposta(`${bloco}\n\nQuero um modo escuro.\n`), { original: 'Quero um modo escuro.', proposta: '## P' });
+    assert.equal(separarProposta(`Antes.\n\n${bloco}\n\nDepois.`).original, 'Antes.\n\nDepois.');
+    // Do que vem depois saem só as linhas em branco do começo (também com \r\n): o recuo da 1ª linha fica.
+    assert.equal(separarProposta(`${bloco}  \r\n \t\r\n    código\n`).original, '    código');
+    assert.equal(separarProposta(`${bloco}resto`).original, 'resto');
+    // Sem o fim, o bloco vai até o fim do corpo.
+    assert.deepEqual(separarProposta('Antes.\n<!-- esteira:proposta:inicio -->\n## P\nDepois.'), { original: 'Antes.', proposta: '## P\nDepois.' });
   });
 });
 
@@ -1327,5 +1339,349 @@ describe('ehExecucaoDireta', () => {
     } finally {
       rmSync(pasta, { recursive: true, force: true });
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Menções (passo 7c): texto livre do Claude não marca ninguém no GitHub nem no canal do aviso
+// ---------------------------------------------------------------------------
+
+const nm = (texto, opcoes) => neutralizarMencoes(texto, opcoes);
+const LINHA = { emLinha: true };
+const MODOS = Object.freeze([{}, LINHA]);
+/** O sinal de Kelvin e o s longo: o 1º o GitHub lê como "K" (e marca a pessoa). */
+const KELVIN = cp(0x212a);
+const S_LONGO = cp(0x17f);
+
+/** Gerador com semente (mulberry32): os textos sorteados são os mesmos em toda execução. */
+function sorteador(semente) {
+  let a = semente >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Pedaços que juntos formam os casos difíceis: crases, cercas, menções, barras, links, tabela, lista, citação, fórmula. */
+const PEDACOS = Object.freeze(['`', '``', '```', '~~~', '@a', '@o/t', '\\', '<', '<code>@x</code>', '&', '&lt;', '&amp;',
+  '$', ' ', '\n', '\n\n', '  ', '    ', '\t', '|', '](', '][', '://', 'www.', '- ', '1. ', '> ', 'x', 'fixes #3', '[',
+  `@${KELVIN}`, '<span>$</span>', 'math', '$$']);
+
+function textosSorteados(semente, quantos) {
+  const sortear = sorteador(semente);
+  return Array.from({ length: quantos }, () => {
+    const tamanho = 1 + Math.floor(sortear() * 14);
+    return Array.from({ length: tamanho }, () => PEDACOS[Math.floor(sortear() * PEDACOS.length)]).join('');
+  });
+}
+
+/**
+ * Sobra crase sem par fora de escape (o pareamento do CommonMark, escrito de novo aqui, de propósito sem reusar o da
+ * lib), ou o texto acaba num número ímpar de barras? No meio de uma linha do modelo, as duas coisas mexeriam nas
+ * crases da esteira que vêm depois.
+ */
+function deixaPontaSolta(texto) {
+  for (let i = 0; i < texto.length;) {
+    if (texto[i] === '\\' && /[!-\/:-@\[-`{-~]/.test(texto[i + 1] ?? '')) { i += 2; continue; }
+    if (texto[i] !== '`') { i++; continue; }
+    let fim = i;
+    while (texto[fim] === '`') fim++;
+    let fecho = -1;
+    for (let j = fim; j < texto.length;) {
+      if (texto[j] !== '`') { j++; continue; }
+      let k = j;
+      while (texto[k] === '`') k++;
+      if (k - j === fim - i) { fecho = j; break; }
+      j = k;
+    }
+    if (fecho === -1) return true;
+    i = fecho + fim - i;
+  }
+  let barras = 0;
+  while (texto[texto.length - 1 - barras] === '\\') barras++;
+  return barras % 2 === 1;
+}
+
+/** O texto sem as menções neutralizadas e sem o <span>$</span>: o que sobrar de "@login", "<", "&" e "$" está solto. */
+const semInertes = (texto) => texto
+  .replace(new RegExp(`<code>@[A-Za-z0-9${KELVIN}${S_LONGO}][A-Za-z0-9-]*(?:\\/[A-Za-z0-9][A-Za-z0-9_-]*)?<\\/code>`, 'g'), '')
+  .replaceAll('<span>$</span>', '');
+
+describe('neutralizarMencoes: menções e o que muda fora do código', () => {
+  it('@login e @org/time viram <code>, também colados numa letra; "@" sem letra ou número depois fica', () => {
+    assert.equal(nm('oi @fulano, @org/time-x e a@b.invalid'),
+      'oi <code>@fulano</code>, <code>@org/time-x</code> e a<code>@b</code>.invalid');
+    assert.equal(nm('@org/time_x, @org/ e @a-'), '<code>@org/time_x</code>, <code>@org</code>/ e <code>@a-</code>');
+    assert.equal(nm('@ x, @-x, @_x e x@'), '@ x, @-x, @_x e x@');
+    assert.equal(nm('@@x'), '@<code>@x</code>');
+    assert.equal(nm('@1x e @2'), '<code>@1x</code> e <code>@2</code>');
+    assert.equal(nm(null), '');
+    assert.equal(nm(undefined, LINHA), '');
+  });
+  it('todo "<" vira "&lt;" (HTML, link entre <>, comentário); <code>@login</code> já neutralizado fica', () => {
+    assert.equal(nm('a <b> <https://x.invalid> <!-- c'), 'a &lt;b> &lt;https://x.invalid> &lt;!-- c');
+    assert.equal(nm('<code>x</code> e <CODE>@x</CODE>'), '&lt;code>x&lt;/code> e &lt;CODE><code>@x</code>&lt;/CODE>');
+    assert.equal(nm('<code>@x</code> e <code>@o/t</code>'), '<code>@x</code> e <code>@o/t</code>');
+    assert.equal(nm('<code>@x/</code>'), '&lt;code><code>@x</code>/&lt;/code>');
+  });
+  it('"&" vira "&amp;" (nada de entidade que mostra "@"), menos o "&lt;" e o "&amp;" que já estão no texto', () => {
+    assert.equal(nm('a & b &lt; &amp; &#64;x &#x40;y &commat;z &gt;'),
+      'a &amp; b &lt; &amp; &amp;#64;x &amp;#x40;y &amp;commat;z &amp;gt;');
+  });
+  it('o "K" do sinal de Kelvin (o GitHub lê como "K" e marca) e o s longo (U+017F) começam um login; depois da 1ª letra, só o ASCII', () => {
+    assert.equal(nm(`@${KELVIN}elvin e @${S_LONGO}x`), `<code>@${KELVIN}elvin</code> e <code>@${S_LONGO}x</code>`);
+    assert.equal(nm(`@a${KELVIN}b e @o/${KELVIN}t`), `<code>@a</code>${KELVIN}b e <code>@o</code>/${KELVIN}t`);
+    assert.equal(nm(`<code>@${KELVIN}x</code>`), `<code>@${KELVIN}x</code>`);
+    assert.equal(nm(`@${KELVIN}`, LINHA), `<code>@${KELVIN}</code>`);
+  });
+  it('"$" vira <span>$</span>: com "\\$" ou "&#36;" o GitHub ainda forma a fórmula, e a menção de dentro valeria', () => {
+    assert.equal(nm('R$ 10 e $x$ e $$y$$'),
+      'R<span>$</span> 10 e <span>$</span>x<span>$</span> e <span>$</span><span>$</span>y<span>$</span><span>$</span>');
+    assert.equal(nm('custa $@fulano$ e $`@x`$'), 'custa <span>$</span><code>@fulano</code><span>$</span> e <span>$</span>`@x`<span>$</span>');
+    // O <span>$</span> que já está no texto fica (2ª passada); outra grafia não é a da esteira.
+    assert.equal(nm('<span>$</span> e <SPAN>$</SPAN>'), '<span>$</span> e &lt;SPAN><span>$</span>&lt;/SPAN>');
+    assert.equal(nm('`$` e `a $b`'), '`$` e `a $b`');
+  });
+  it('depois de um número ímpar de barras, "<", "&" e a menção perdem uma barra; com número par, nada some', () => {
+    for (const [texto, esperado] of [
+      ['\\@x', '<code>@x</code>'], ['\\\\@x', '\\\\<code>@x</code>'], ['\\\\\\@x', '\\\\<code>@x</code>'],
+      ['\\<b', '&lt;b'], ['\\\\<b', '\\\\&lt;b'], ['\\&lt;', '&amp;lt;'], ['\\&', '&amp;'],
+      ['\\$', '<span>$</span>'], ['\\\\$', '\\\\<span>$</span>'], ['\\<span>$</span>', '&lt;span><span>$</span>&lt;/span>'],
+      ['\\<code>@x</code>', '&lt;code><code>@x</code>&lt;/code>'], ['\\@ x', '\\@ x'], ['fim\\', 'fim\\'],
+    ]) {
+      assert.equal(nm(texto), esperado, texto);
+    }
+  });
+});
+
+describe('neutralizarMencoes: cercas de código', () => {
+  it('a cerca reconhecida fica como está, com o info string; fora dela tudo é neutralizado', () => {
+    assert.equal(nm('antes @a\n```js\n@b <c> & $d\n```\nfim @e'), 'antes <code>@a</code>\n```js\n@b <c> & $d\n```\nfim <code>@e</code>');
+    assert.equal(nm('~~~~ `x`\n@b\n~~~~~\n@c'), '~~~~ `x`\n@b\n~~~~~\n<code>@c</code>');
+    assert.equal(nm('```\n@a\n   ```\n@b'), '```\n@a\n   ```\n<code>@b</code>');
+    assert.equal(nm('```txt @a & <b> $c\n@d\n```'), '```txt @a & <b> $c\n@d\n```');
+  });
+  it('não fecha: marca mais curta, a outra marca, fecho com texto, com 4 espaços ou com tab (k = 0)', () => {
+    for (const texto of ['````\n@b\n```\n@c', '```\n~~~\n@b', '```\n``` x\n@b', '```\n    ```\n@b', '```\n\t```\n@b']) {
+      const fecho = texto.startsWith('````') ? '````' : '```';
+      assert.equal(nm(texto), `${texto}\n${fecho}`, texto);
+    }
+  });
+  it('a cerca que o texto deixa aberta ganha o fechamento com o mesmo recuo, marca e tamanho', () => {
+    assert.equal(nm('texto\n```js\n@a'), 'texto\n```js\n@a\n```');
+    assert.equal(nm('  ~~~~\n  @a'), '  ~~~~\n  @a\n  ~~~~');
+    assert.equal(nm('@a\n```'), '<code>@a</code>\n```\n```');
+  });
+  it('recuo k ≥ 1 (pode estar num item de lista): vale quando as duas leituras concordam', () => {
+    assert.equal(nm('1. passo\n   ```\n   @a\n\n   ```\n@b'), '1. passo\n   ```\n   @a\n\n   ```\n<code>@b</code>');
+    assert.equal(nm('- item\n  ```\n  @a\n   ```'), '- item\n  ```\n  @a\n   ```');
+  });
+  it('cerca ambígua: desarmada da abertura em diante, e todas as cercas depois dela também', () => {
+    for (const [texto, esperado] of [
+      ['  ```\n@a\n  ```', '  \\```\n<code>@a</code>\n  \\```'],
+      ['  ```\n  \t@a\n  ```', '  \\```\n  \t<code>@a</code>\n  \\```'],
+      [' ```\n\t@a\n ```', ' \\```\n\t<code>@a</code>\n \\```'],
+      ['  ```\n    ```\n  @a\n  ```', '  \\```\n    \\```\n  <code>@a</code>\n  \\```'],
+      ['   ```\n   @a\n```\n@b', '   \\```\n   <code>@a</code>\n\\```\n<code>@b</code>'],
+      ['```\n@a\n```\n  ```\n@b\n  ```\n```\n@c\n```', '```\n@a\n```\n  \\```\n<code>@b</code>\n  \\```\n\\```\n<code>@c</code>\n\\```'],
+    ]) {
+      assert.equal(nm(texto), esperado, texto);
+    }
+  });
+  it('linha que parece cerca e não é reconhecida (lista, citação, tab, 4 espaços, crase no info): nenhuma cerca vale dali em diante', () => {
+    for (const [texto, esperado] of [
+      // Tab antes da marca: num item de lista ela abre código no GitHub, e a cerca de 2 espaços logo abaixo a fecharia
+      // (o @x ficaria fora do código).
+      ['- a\n\t```\n  ```\n  @x\n  ```', '- a\n\t\\```\n  \\```\n  <code>@x</code>\n  \\```'],
+      ['- ```\n@a\n```', '- \\```\n<code>@a</code>\n\\```'],
+      ['> ```\n> @a', '> \\```\n> <code>@a</code>'],
+      ['    ```\n@a\n    ```', '    \\```\n<code>@a</code>\n    \\```'],
+      ['    ```\n    @a', '    \\```\n    <code>@a</code>'],
+      ['1) ~~~\n@a', '1) \\~~~\n<code>@a</code>'],
+      ['```\n@a\n```\n```js `x`\n@b\n```', '```\n@a\n```\n\\```js `x`\n<code>@b</code>\n\\```'],
+    ]) {
+      assert.equal(nm(texto), esperado, texto);
+    }
+  });
+  it('cerca de fórmula não é código: 1ª palavra do info string começando por "math" (em qualquer caixa) ou com "&"; dali em diante nenhuma cerca vale', () => {
+    for (const [texto, esperado] of [
+      ['```math\n@a\n```', '\\```math\n<code>@a</code>\n\\```'],
+      ['~~~  math x\n@a\n~~~', '\\~~~  math x\n<code>@a</code>\n\\~~~'],
+      ['```Mathematica\n@a', '\\```Mathematica\n<code>@a</code>'],
+      ['```m&#97;th\n@a\n```', '\\```m&amp;#97;th\n<code>@a</code>\n\\```'],
+      ['   ```math\n   @a\n   ```', '   \\```math\n   <code>@a</code>\n   \\```'],
+      ['```js\n@a\n```\n```math\n@b\n```\n```\n@c\n```', '```js\n@a\n```\n\\```math\n<code>@b</code>\n\\```\n\\```\n<code>@c</code>\n\\```'],
+      // Dentro de uma cerca maior, a linha "```math" é conteúdo, e o GitHub mostra como código.
+      ['````\n```math\n@a\n```\n````', '````\n```math\n@a\n```\n````'],
+      ['```matrix\n@a\n```', '```matrix\n@a\n```'],
+      ['```txt math & x\n@a\n```', '```txt math & x\n@a\n```'],
+    ]) {
+      assert.equal(nm(texto), esperado, texto);
+    }
+  });
+  it('fim de linha \\r\\n e \\r contam como quebra de linha (o GitHub também conta)', () => {
+    assert.equal(nm('```\r\n@a\r\n```\r@b'), '```\n@a\n```\n<code>@b</code>');
+    assert.equal(nm('a\r`b`\r@c'), 'a\n`b`\n<code>@c</code>');
+  });
+});
+
+describe('neutralizarMencoes: crases em linha', () => {
+  it('o código em linha pareado fica como está (com "<", "&", "$" e a menção dentro)', () => {
+    assert.equal(nm('use `@x <y> & $z` e @w'), 'use `@x <y> & $z` e <code>@w</code>');
+    assert.equal(nm('``a ` @x`` e @y'), '``a ` @x`` e <code>@y</code>');
+    assert.equal(nm('`` x `@a` y'), '`` x `@a` y');
+    assert.equal(nm('`a\\` @b'), '`a\\` <code>@b</code>');
+  });
+  it('crase escapada não abre código: o pareamento segue o do GitHub', () => {
+    assert.equal(nm('\\`@x` e `@y`'), '\\`<code>@x</code>` e `<code>@y</code>`');
+  });
+  it('abertura colada numa crase escapada suja a linha dali em diante', () => {
+    assert.equal(nm('`@a` \\``@x`` `@y`'), '`@a` \\``<code>@x</code>`` `<code>@y</code>`');
+    // O 1º ponto sujo é o que vale: nem outra abertura colada nem um link depois dele o empurram para a frente.
+    assert.equal(nm('\\``@a`\\``@b`'), '\\``<code>@a</code>`\\``<code>@b</code>`');
+    assert.equal(nm('\\``@a` `@b` http://y'), '\\``<code>@a</code>` `<code>@b</code>` http://y');
+  });
+  it('crase solta numa linha: o resto do parágrafo não confia; linha em branco e cerca confiável recomeçam', () => {
+    assert.equal(nm('a `b\n`@x`'), 'a `b\n`<code>@x</code>`');
+    assert.equal(nm('`@a` e `b\n`@x`'), '`@a` e `b\n`<code>@x</code>`');
+    assert.equal(nm('a `b\n\n`@x`'), 'a `b\n\n`@x`');
+    assert.equal(nm('a `b\n \t\n`@x`'), 'a `b\n \t\n`@x`');
+    assert.equal(nm('a `b\n```\nc\n```\n`@x`'), 'a `b\n```\nc\n```\n`@x`');
+  });
+  it('link ("](" e "][") e link automático ("://", "www.") sujam a linha dali em diante; dentro do código, não', () => {
+    for (const [texto, esperado] of [
+      ['[a](`) @x `y`', '[a](`) <code>@x</code> `y`'],
+      ['[a][`] @x `y`', '[a][`] <code>@x</code> `y`'],
+      ['`@a` [b](c) `@d`', '`@a` [b](c) `<code>@d</code>`'],
+      ['http://x` @x `', 'http://x` <code>@x</code> `'],
+      ['WWW.x.invalid/` @x `', 'WWW.x.invalid/` <code>@x</code> `'],
+      ['`http://x` e `@x`', '`http://x` e `@x`'],
+      ['`[a](b` `@x`', '`[a](b` `@x`'],
+      ['`www.x` `@x` http://y `@z`', '`www.x` `@x` http://y `<code>@z</code>`'],
+      // Colado no fim do código: o ponto sujo vem depois dele, e o código antes continua valendo.
+      ['`a`](b `@x`)', '`a`](b `<code>@x</code>`)'],
+      ['`@a`](b) x', '`@a`](b) x'],
+    ]) {
+      assert.equal(nm(texto), esperado, texto);
+    }
+  });
+  it('ponto sujo numa linha vale para as linhas seguintes do grupo (o título de um link continua na linha de baixo)', () => {
+    assert.equal(nm('[a](b "titulo\n`@x`"'), '[a](b "titulo\n`<code>@x</code>`"');
+    assert.equal(nm('[a](b "titulo\n\n`@x`"'), '[a](b "titulo\n\n`@x`"');
+  });
+  it('linha com "|" (talvez de uma tabela, que corta as células antes das crases) não confia', () => {
+    assert.equal(nm('a | `@x`'), 'a | `<code>@x</code>`');
+    assert.equal(nm('a | b\n`@x`'), 'a | b\n`@x`');
+    // No meio de uma linha do modelo não há tabela: a regra do "|" não vale no modo emLinha.
+    assert.equal(nm('a | `@x`', LINHA), 'a | `@x`');
+  });
+});
+
+describe('neutralizarMencoes: modo emLinha', () => {
+  it('vira uma linha só, sem cerca', () => {
+    assert.equal(nm('a\n\n  b   @c', LINHA), 'a b <code>@c</code>');
+    assert.equal(nm('```\n@a\n```', LINHA), '``` @a ```');
+    assert.equal(nm('~~~ @a', LINHA), '~~~ <code>@a</code>');
+  });
+  it('crase fora do código ganha barra; a escapada fica', () => {
+    assert.equal(nm('solta ` e `` dupla', LINHA), 'solta \\` e \\`\\` dupla');
+    assert.equal(nm('``` x', LINHA), '\\`\\`\\` x');
+    assert.equal(nm('\\` x', LINHA), '\\` x');
+    assert.equal(nm('`a` e `b` @c', LINHA), '`a` e `b` <code>@c</code>');
+  });
+  it('o "]" de "](" e de "][" ganha barra (o link não se forma); o já escapado fica', () => {
+    assert.equal(nm('[t](u) e [r][s] e ]x', LINHA), '[t\\](u) e [r\\][s] e ]x');
+    assert.equal(nm('[t\\](u)', LINHA), '[t\\](u)');
+    assert.equal(nm('[t](u) `@x`', LINHA), '[t\\](u) `@x`');
+    assert.equal(nm('`a](b` c', LINHA), '`a](b` c');
+  });
+  it('depois de "://" ou "www.", o código em linha vira texto', () => {
+    assert.equal(nm('`a` http://x `@b`', LINHA), '`a` http://x \\`<code>@b</code>\\`');
+    assert.equal(nm('www.x `@b`', LINHA), 'www.x \\`<code>@b</code>\\`');
+    assert.equal(nm('WWW.x `@b`', LINHA), 'WWW.x \\`<code>@b</code>\\`');
+  });
+  it('número ímpar de barras no fim ganha mais uma', () => {
+    assert.equal(nm('fim\\', LINHA), 'fim\\\\');
+    assert.equal(nm('fim\\\\', LINHA), 'fim\\\\');
+    assert.equal(nm('fim\\\\\\', LINHA), 'fim\\\\\\\\');
+    assert.equal(nm('`a\\`', LINHA), '`a\\`');
+  });
+});
+
+describe('neutralizarMencoes: segunda passada, pontas soltas e tamanho', () => {
+  const CASOS = [
+    'oi @a e `@b` e <code>@c</code> e &lt; e &amp; e \\@d', '```js\n@a\n', '  ```\n@a\n  ```', '- ```\n@a\n```',
+    'a `b\n`@x`', '[a](`) @x `y`', 'http://x` @x `', '\\``@x`` `@y`', 'fim\\', '[t](u) `@x` \\` `` $ \\$',
+    '<code>@x/</code>', '\\<code>@x</code>', 'R$ 1 & 2 < 3', 'a | `@x`', 'www.x `@b` http://y',
+    'fixes \\#3', 'fixes \\&#35;3', 'fixes \\&num;3', 'fixes \\@x',
+    '$`@x`$', '```math\n@a\n```', `@${KELVIN}x <code>@${KELVIN}y</code>`, '<span>$</span>', '\\<span>$</span>', '\\$',
+  ];
+  // Sem emLinha, a 2ª passada fecharia a cerca que a 1ª deixasse aberta: passar de novo sem mudar nada também prova que
+  // nenhuma cerca fica aberta.
+  it('passar de novo não muda nada, em todos os modos', () => {
+    for (const texto of [...CASOS, ...textosSorteados(7, 3000)]) {
+      for (const modo of MODOS) {
+        const uma = nm(texto, modo);
+        assert.equal(nm(uma, modo), uma, `${JSON.stringify(texto)} ${JSON.stringify(modo)}`);
+      }
+    }
+  });
+  it('emLinha nunca deixa crase sem par nem barra ímpar no fim', () => {
+    for (const texto of [...CASOS, ...textosSorteados(11, 3000)]) {
+      assert.equal(deixaPontaSolta(nm(texto, LINHA)), false, JSON.stringify(texto));
+    }
+  });
+  it('sem crase nem til, não há código: fora das menções neutralizadas e do <span>$</span>, não sobra menção, "<", "&" solto nem "$"', () => {
+    const semCodigo = [...CASOS, ...textosSorteados(13, 6000)].map((texto) => texto.replace(/[`~]/g, ''));
+    for (const texto of semCodigo) {
+      for (const modo of MODOS) {
+        const resto = semInertes(nm(texto, modo));
+        assert.doesNotMatch(resto, new RegExp(`@[A-Za-z0-9${KELVIN}${S_LONGO}]|<|&(?!lt;|amp;)|\\$`), `${JSON.stringify(texto)} ${JSON.stringify(modo)}`);
+      }
+    }
+  });
+  it('não cria palavra de fechamento que não existia', () => {
+    for (const texto of [...CASOS, ...textosSorteados(17, 2000)]) {
+      if (temFechamento(texto)) continue;
+      for (const modo of MODOS) assert.equal(temFechamento(nm(texto, modo)), false, JSON.stringify(texto));
+    }
+  });
+  it('texto de 1 MB em tempo linear (nada de regex ou laço que relê o texto a cada passo)', () => {
+    const grandes = [
+      'a`'.repeat(5e5), Array.from({ length: 1400 }, (_, i) => `${'`'.repeat((i % 700) + 1)}x`).join(''),
+      `${'\\'.repeat(1e6)}@x`, `<code>@${'a'.repeat(1e6)}`, `@${'a'.repeat(1e6)}`, '](www.://'.repeat(1.1e5),
+      '```\n'.repeat(2.5e5), `  \`\`\`\n${'  x\n'.repeat(2.5e5)}x`, 'x `a\n'.repeat(2e5), 'a&<$'.repeat(2.5e5),
+      `${'1. '.repeat(3e5)}\`\`\``,
+    ];
+    for (const texto of grandes) {
+      const inicio = performance.now();
+      for (const modo of MODOS) nm(texto, modo);
+      const ms = performance.now() - inicio;
+      assert.ok(ms < 5000, `${JSON.stringify(texto.slice(0, 30))}… levou ${Math.round(ms)} ms`);
+    }
+  });
+});
+
+describe('neutralizarMencoesNoAviso', () => {
+  const ARROBA = cp(0xFF20);
+  const MENOR = cp(0xFF1C);
+  it('todo "@" vira a arroba larga e todo "<" o menor-que largo, qualquer que seja o chat atrás do webhook', () => {
+    assert.equal(neutralizarMencoesNoAviso('oi @fulano, @everyone, <@!1>, <@&2>, <!here> e a@b'),
+      `oi ${ARROBA}fulano, ${ARROBA}everyone, ${MENOR}${ARROBA}!1>, ${MENOR}${ARROBA}&2>, ${MENOR}!here> e a${ARROBA}b`);
+    // O @**all** e o @*grupo* do Zulip, o <users/all> do Google Chat, o @room do Matrix e o resto.
+    assert.equal(neutralizarMencoesNoAviso('@**all** @*g* <users/all> @room @ x, @_x, x@ e < !'),
+      `${ARROBA}**all** ${ARROBA}*g* ${MENOR}users/all> ${ARROBA}room ${ARROBA} x, ${ARROBA}_x, x${ARROBA} e ${MENOR} !`);
+    assert.equal(neutralizarMencoesNoAviso(`@${KELVIN}x`), `${ARROBA}${KELVIN}x`);
+    assert.equal(neutralizarMencoesNoAviso(null), '');
+    const uma = neutralizarMencoesNoAviso('@a <!b');
+    assert.equal(neutralizarMencoesNoAviso(uma), uma);
+  });
+  it('o título da 1ª linha do aviso não marca ninguém', () => {
+    const inicio = `${cp(0x1F6E0)} Esteira ·`;
+    assert.equal(linhaAviso('dono/repo', 3, 'Corrige @fulano <!here>'), `${inicio} dono/repo #3 Corrige ${ARROBA}fulano ${MENOR}!here>`);
+    assert.equal(linhaAvisoPR('dono/repo', 4, 'feat: @time'), `${inicio} dono/repo PR #4 feat: ${ARROBA}time`);
   });
 });

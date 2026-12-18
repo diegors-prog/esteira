@@ -33,6 +33,19 @@ describe('montarContexto', () => {
     assert.match(texto, /## Pedido original\n\nQuero esconder as concluídas\./);
     assert.match(texto, /## Proposta atual \(escrita pela esteira\)\n\n## Proposta da esteira/);
   });
+  it('com o bloco no topo (onde a esteira grava), o pedido original é o texto que vem depois dele', () => {
+    const noTopo = {
+      ...issue,
+      body: '<!-- esteira:proposta:inicio -->\n## Proposta da esteira\nTexto da proposta\n<!-- esteira:proposta:fim -->\n\nQuero esconder as concluídas.',
+    };
+    const texto = montarContexto({ issue: noTopo, comentarios: [], config: CONFIG, hashConferido: hashProposta(noTopo.body) });
+    const [pedido, proposta] = texto.split('## Proposta atual (escrita pela esteira)');
+    assert.match(pedido, /## Pedido original\n\nQuero esconder as concluídas\./);
+    assert.doesNotMatch(pedido, /Texto da proposta/);
+    assert.match(proposta, /^\n\n## Proposta da esteira\nTexto da proposta/);
+    // O hash é do conteúdo entre os marcadores: o lugar do bloco não muda nada.
+    assert.equal(hashProposta(noTopo.body), hashProposta(issue.body));
+  });
   it('proposta sem hash conferido não é apresentada como "escrita pela esteira"', () => {
     const editada = montarContexto({ issue, comentarios: [], config: CONFIG, hashConferido: 'f'.repeat(64) });
     assert.match(editada, /## Proposta atual \(texto no corpo da issue; não conferido\)/);
