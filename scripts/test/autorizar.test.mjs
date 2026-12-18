@@ -9,6 +9,7 @@ import {
   MODOS,
   MODOS_COM_ALVO,
   arquivoDoChamador,
+  botsDeEnvioDoConfig,
   erroDaChaveDaApp,
   errosAntesDeRodar,
   errosDeCredencial,
@@ -940,6 +941,8 @@ describe('saidasDoConfig', () => {
       node: '22',
       modelo: 'sonnet',
       canal: 'nenhum',
+      app_id: '1',
+      app_slug: 'app-exemplo',
     });
     assert.ok(!/[\r\n]/.test(saidas.config), saidas.config);
     assert.deepEqual(JSON.parse(saidas.config), CONFIG);
@@ -960,6 +963,7 @@ describe('saidasDoConfig', () => {
       modelos: { triagem: 'haiku', obra: 'claude-opus-5-5' },
       rodadas_perguntas: 4,
       aviso: { canal: 'telegram', origens: {} },
+      app: { id: 98765, slug: 'outra-app' },
     });
     assert.deepEqual(erros, []);
     assert.deepEqual(saidasDoConfig(config, 'triagem'), {
@@ -969,6 +973,8 @@ describe('saidasDoConfig', () => {
       node: '24',
       modelo: 'haiku',
       canal: 'telegram',
+      app_id: '98765',
+      app_slug: 'outra-app',
     });
     assert.equal(saidasDoConfig(config, 'corrigir-ci').modelo, 'claude-opus-5-5');
   });
@@ -985,6 +991,14 @@ describe('saidasDoConfig', () => {
     for (const modo of ['', 'obra', 'TRIAGEM', undefined]) {
       assert.throws(() => saidasDoConfig(CONFIG, modo), /modo desconhecido/, String(modo));
     }
+  });
+});
+
+describe('botsDeEnvioDoConfig', () => {
+  it('só o bot da App de envio do config: <slug>[bot]', () => {
+    assert.deepEqual(botsDeEnvioDoConfig(CONFIG), ['app-exemplo[bot]']);
+    assert.deepEqual(botsDeEnvioDoConfig({ ...CONFIG, app: { id: 2, slug: 'outra-app' } }), ['outra-app[bot]']);
+    for (const bot of botsDeEnvioDoConfig(CONFIG)) assert.ok(ehLoginDeBot(bot), bot);
   });
 });
 
@@ -1137,6 +1151,29 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     assert.equal(r.saidas.pr, '9');
     assert.equal(r.saidas.issue, '7');
     assert.ok(!r.chamadas.some((c) => c.caminho.includes('/issues/20/')), 'leu o PR da pessoa');
+  });
+
+  it('corrigir-ci: o push da App de envio do config (<slug>[bot]) roda; o de outra App, não', async () => {
+    const rotas = {
+      [PRS_DA_BRANCH]: [prCru()],
+      [`GET ${API}/git/matching-refs/heads/esteira/7-filtro`]: [{ ref: 'refs/heads/esteira/7-filtro', object: { sha: 'b'.repeat(40) } }],
+      [`GET ${API}/issues/9/comments?per_page=100&page=1`]: [],
+      [`GET ${API}/rules/branches/trunk`]: REGRAS_OK,
+      [`GET ${API}/issues/7`]: { number: 7, title: 'Filtro de concluídas' },
+    };
+    const pelo = (login) => {
+      const evento = ciQueFalhou();
+      evento.payload.workflow_run.actor = { login, type: 'Bot' };
+      return evento;
+    };
+    const daApp = await rodarDecidir({ modo: 'corrigir-ci', evento: pelo('app-exemplo[bot]'), env: contrato('corrigir-ci'), rotas });
+    assert.equal(daApp.status, 0, daApp.stderr);
+    assert.equal(daApp.saidas.rodar, 'true');
+    assert.equal(daApp.saidas.acao, 'corrigir');
+    const deOutra = await rodarDecidir({ modo: 'corrigir-ci', evento: pelo('outra-app[bot]'), env: contrato('corrigir-ci'), rotas });
+    assert.equal(deOutra.status, 0, deOutra.stderr);
+    assert.equal(deOutra.saidas.rodar, 'false');
+    assert.equal(deOutra.saidas.motivo, 'push de pessoa não autorizada');
   });
 
   it('corrigir-ci: dois PRs da esteira na branch fica verde, com o motivo, sem ler a branch nem os comentários', async () => {

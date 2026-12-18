@@ -57,6 +57,18 @@ export const PERMISSOES = Object.freeze(['pedir', 'responder', 'aprovar']);
 export const CREDENCIAL = 'assinatura';
 
 /**
+ * O nome da App de envio no endereço dela (o slug): letras minúsculas, números e hífen, sem hífen nas pontas, até 34
+ * caracteres. O bot dela é <slug>[bot], que o portão do corrigir-ci reconhece como quem enviou a obra.
+ */
+export const REGEX_APP_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,32}[a-z0-9])?$/;
+
+/**
+ * Slugs que nunca são a App de envio: o bot do GITHUB_TOKEN, o do Dependabot e o app do Claude. A App é do dono do
+ * repositório; com um destes, o portão do corrigir-ci trataria como da esteira um push que não é dela.
+ */
+export const SLUGS_RECUSADOS = Object.freeze(['github-actions', 'dependabot', 'claude']);
+
+/**
  * A base precisa ser a branch padrão do repositório (o decidir confere em execução). A regra do nome mora no lib.mjs,
  * porque a 1ª linha do alerta da guarda usa a mesma; daqui ela só é reexportada.
  */
@@ -160,7 +172,7 @@ export const MAX_ERROS_NO_RESUMO = 50;
 const MAX_ERROS_NA_MENSAGEM = 10;
 
 const CHAVES_RAIZ = Object.freeze([
-  'versao', 'pessoas', 'auth', 'branches', 'stack', 'verificacao', 'caminhos', 'ci', 'modelos', 'rodadas_perguntas',
+  'versao', 'pessoas', 'auth', 'app', 'branches', 'stack', 'verificacao', 'caminhos', 'ci', 'modelos', 'rodadas_perguntas',
   'implementar_tamanhos', 'especialistas', 'comandos', 'aviso',
 ]);
 
@@ -332,6 +344,26 @@ function validarAuth(bruto, pessoas, erros) {
     erros.push('pessoas: com a credencial "assinatura", só o titular entra em pessoas');
   }
   return credencial === CREDENCIAL && titular !== undefined ? { credencial, titular } : undefined;
+}
+
+/**
+ * app: a App de envio, que faz o push das obras (B+), com o número dela (App ID) e o nome no endereço (slug). Sem
+ * padrão: cada repositório usa a sua. O número não é segredo; a chave privada fica no segredo ESTEIRA_APP_PRIVATE_KEY.
+ */
+function validarApp(bruto, erros) {
+  const app = bloco(bruto, 'app', ['id', 'slug'], erros);
+  if (!app) return undefined;
+  const id = proprio(app, 'id');
+  const idOk = Number.isSafeInteger(id) && id > 0;
+  if (!idOk) erros.push('app.id: o número da App de envio (App ID), um inteiro positivo, sem aspas');
+  const slug = proprio(app, 'slug');
+  let slugOk = typeof slug === 'string' && REGEX_APP_SLUG.test(slug);
+  if (!slugOk) erros.push('app.slug: o nome da App de envio no endereço (slug), com letras minúsculas, números e hífen');
+  else if (SLUGS_RECUSADOS.includes(slug)) {
+    erros.push(`app.slug: ${citar(slug)} não é a App de envio; use a App que você criou para a esteira`);
+    slugOk = false;
+  }
+  return idOk && slugOk ? { id, slug } : undefined;
 }
 
 function validarBranches(bruto, erros) {
@@ -738,6 +770,7 @@ export function validarConfig(bruto) {
     versao: VERSAO_CONFIG,
     pessoas,
     auth: validarAuth(bruto, pessoas, erros),
+    app: validarApp(bruto, erros),
     branches: validarBranches(bruto, erros),
     stack: validarStack(bruto, erros),
     verificacao: validarVerificacao(bruto, erros),

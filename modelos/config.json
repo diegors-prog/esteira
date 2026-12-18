@@ -2,6 +2,7 @@
   "versao": 2,
   "pessoas": { "seu-login": { "pode": ["pedir", "responder", "aprovar"] } },
   "auth": { "credencial": "assinatura", "titular": "seu-login" },
+  "app": { "id": 123456, "slug": "sua-app-de-envio" },
   "branches": { "base": "main" },
   "stack": { "node": "22" },
   "verificacao": { "teste": "npm test", "comandos": ["npm test"] },
