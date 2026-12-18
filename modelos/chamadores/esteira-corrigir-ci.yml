@@ -1,0 +1,26 @@
+# Esteira · corrigir-ci. Gerado a partir do núcleo {{VERSAO}}. Não edite à mão: a atualização regenera este arquivo.
+# Lógica e segurança em diegors-prog/esteira. Os filtros do if: fazem parte do contrato 1 (CONTRATO.md).
+name: Esteira · corrigir-ci
+on:
+  workflow_run:
+    workflows: ['{{CI}}']
+    types: [completed]
+permissions: {}
+jobs:
+  esteira:
+    if: >-
+      vars.ESTEIRA_DESLIGADA != 'true' && github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'esteira/')
+    concurrency: { group: esteira-obra, cancel-in-progress: false, queue: max }
+    permissions: { contents: read, issues: write, pull-requests: write, actions: read }
+    uses: diegors-prog/esteira/.github/workflows/esteira-corrigir-ci.yml@{{SHA}} # {{VERSAO}}
+    with: { chamador: '1' }
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      ESTEIRA_WEBHOOK_URL: ${{ secrets.ESTEIRA_WEBHOOK_URL }}
+      ESTEIRA_APP_PRIVATE_KEY: ${{ secrets.ESTEIRA_APP_PRIVATE_KEY }}

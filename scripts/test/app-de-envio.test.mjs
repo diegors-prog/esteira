@@ -9,9 +9,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tokenDeEnvio } from '../enviar-obra.mjs';
-import { corposRun, jobs, ler, passos, valorNoPasso } from './yaml-texto.mjs';
+import { corposRun, jobs, ler, passos, valorNoPasso, workflows } from './yaml-texto.mjs';
 
 const ARQUIVO = '.github/workflows/esteira-implementar.yml';
+/** O passo de id dado no job claude de um workflow, ou undefined. */
+const passoDe = (arquivo, id) => passos(jobs(ler(arquivo)).get('claude') ?? []).find((p) => valorNoPasso(p, 'id') === id);
+/** As obras: os workflows cujo job claude gera o token da App de envio. */
+const OBRAS = workflows().filter((w) => passoDe(w, 'app'));
 const SHELL = '/usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}';
 
 // Só letras, números e "_", como o token de verdade (sem o prefixo dele, que os varredores de segredo procuram).
@@ -28,6 +32,15 @@ function passoDoClaude(id) {
 }
 
 describe('token da App de envio · texto', () => {
+  it('toda obra tem os mesmos passos da App, do token e do revogar, linha por linha: o comportamento abaixo vale para todas', () => {
+    assert.ok(OBRAS.includes(ARQUIVO) && OBRAS.length >= 2, OBRAS.join(', '));
+    // Sem as linhas de comentário: a divisão em passos põe no fim de um passo o comentário do passo seguinte.
+    for (const id of ['app', 'token', 'revogar']) {
+      const [primeiro, ...outros] = OBRAS.map((w) => passoDe(w, id).filter((l) => !l.trim().startsWith('#')));
+      outros.forEach((passo, i) => assert.deepEqual(passo, primeiro, `${id}: ${OBRAS[i + 1]}`));
+    }
+  });
+
   it('os dois passos rodam com o shell fixo que o teste de comportamento usa', () => {
     for (const id of ['token', 'revogar']) assert.equal(valorNoPasso(passoDoClaude(id).passo, 'shell'), SHELL, id);
   });

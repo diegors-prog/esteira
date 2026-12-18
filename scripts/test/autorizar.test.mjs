@@ -15,6 +15,7 @@ import {
   errosDeCredencial,
   podeAcionar,
   decidir,
+  divergenciaDaCi,
   erroDaCredencial,
   errosDoContrato,
   exigirBaseProtegida,
@@ -344,6 +345,7 @@ describe('unicoPrDaEsteira (o PR da issue e o PR da branch)', () => {
 });
 
 describe('decidir · corrigir-ci', () => {
+  const SHA_CI = 'c'.repeat(40);
   const wr = (extra = {}) => ({
     nome: 'workflow_run',
     payload: {
@@ -353,7 +355,8 @@ describe('decidir · corrigir-ci', () => {
         conclusion: 'failure',
         event: 'push',
         head_branch: 'esteira/7-filtro',
-        head_sha: 'abc',
+        head_sha: SHA_CI,
+        id: 4242,
         head_repository: { full_name: 'dono/repo' },
         head_commit: { message: 'feat: filtro' },
         actor: { login: 'app-de-envio[bot]', type: 'Bot' },
@@ -363,15 +366,34 @@ describe('decidir · corrigir-ci', () => {
   });
   const BOTS = ['app-de-envio[bot]'];
   const corrigir = (evento, extra = {}) => decidir({
-    modo: 'corrigir-ci', evento, config: CONFIG, botsDeEnvio: BOTS, prs: [prCru()], topoAtual: 'abc', comentarios: [], ...extra,
+    modo: 'corrigir-ci', evento, config: CONFIG, botsDeEnvio: BOTS, prs: [prCru()], topoAtual: SHA_CI, comentarios: [], ...extra,
   });
 
-  it('falha de push da App de envio numa branch da esteira → corrige', () => {
+  it('falha de push da App de envio numa branch da esteira → corrige, com o commit e o run da CI', () => {
     const r = corrigir(wr());
     assert.equal(r.rodar, true);
     assert.equal(r.acao, 'corrigir');
     assert.equal(r.pr, 9);
     assert.equal(r.issue, 7);
+    assert.equal(r.sha, SHA_CI);
+    assert.equal(r.runId, 4242);
+  });
+  it('evento sem o commit (40 hexadecimais) ou sem o número do run → ignora, com o motivo', () => {
+    const motivo = 'o evento da CI veio sem o commit ou sem o número do run';
+    for (const extra of [{ head_sha: 'abc' }, { head_sha: SHA_CI.toUpperCase() }, { head_sha: undefined }, { id: undefined },
+      { id: '4242' }, { id: 0 }, { id: -1 }, { id: 1.5 }]) {
+      const r = corrigir(wr(extra), { topoAtual: extra.head_sha ?? SHA_CI });
+      assert.equal(r.rodar, false, JSON.stringify(extra));
+      assert.equal(r.motivo, motivo, JSON.stringify(extra));
+      assert.equal(r.sha, undefined);
+    }
+  });
+  it('só avisar de novo, ou ignorar: sem o commit e sem o run (nada para o job claude baixar)', () => {
+    const deNovo = corrigir(wr({ head_commit: { message: 'fix: teste\n\nEsteira-Correcao: ci' } }));
+    assert.equal(deNovo.acao, 'avisar_de_novo');
+    assert.equal(deNovo.sha, undefined);
+    assert.equal(deNovo.runId, undefined);
+    assert.equal(corrigir(wr(), { topoAtual: 'd'.repeat(40) }).sha, undefined);
   });
   it('o app do Claude não é mais quem envia: claude[bot] é recusado, e sem a lista de bots de envio a App também', () => {
     assert.equal(corrigir(wr({ actor: { login: 'claude[bot]', type: 'Bot' } })).motivo, 'push de pessoa não autorizada');
@@ -411,6 +433,16 @@ describe('decidir · corrigir-ci', () => {
     assert.equal(dois.rodar, false);
     assert.equal(dois.motivo, 'mais de um PR da esteira aberto para a branch (#9, #11): feche os que sobram');
   });
+  it('a CI do evento precisa ser a do config (ci.workflow): igual, nada; diferente ou faltando, o motivo', () => {
+    assert.equal(divergenciaDaCi({ name: CONFIG.ci.workflow }, CONFIG), '');
+    assert.equal(divergenciaDaCi({ name: 'Outra CI' }, CONFIG),
+      'chamador e config divergem: o chamador ouve a CI "Outra CI", mas o ci.workflow do config é Checagem');
+    for (const [wr, config] of [[{ name: 'checagem' }, CONFIG], [{ name: `${CONFIG.ci.workflow} ` }, CONFIG], [{}, CONFIG],
+      [undefined, CONFIG], [{ name: '' }, { ...CONFIG, ci: { ...CONFIG.ci, workflow: '' } }], [{ name: 'Checagem' }, {}]]) {
+      assert.match(divergenciaDaCi(wr, config), /^chamador e config divergem: /, JSON.stringify(wr));
+    }
+  });
+
   it('CI de branch que não é esteira/<n>-<slug> → ignora, com o motivo', () => {
     for (const branch of ['feature/7-filtro', 'fix/7-filtro', 'main', 'trunk', undefined]) {
       const r = corrigir(wr({ head_branch: branch }));
@@ -798,13 +830,13 @@ describe('titular: com a assinatura, só ele aciona', () => {
         action: 'completed',
         repository: { full_name: REPOSITORIO },
         workflow_run: {
-          conclusion: 'failure', event: 'push', head_branch: 'esteira/7-filtro', head_sha: 'abc',
+          conclusion: 'failure', event: 'push', head_branch: 'esteira/7-filtro', head_sha: 'c'.repeat(40), id: 4242,
           head_repository: { full_name: REPOSITORIO }, actor: b,
         },
       },
     };
-    assert.equal(decidir({ modo: 'corrigir-ci', evento: push, config: COM_SEGUNDA, prs: [prCru()], topoAtual: 'abc', comentarios: [] }).motivo, 'push de pessoa não autorizada');
-    assert.equal(decidir({ modo: 'corrigir-ci', evento: push, config: { ...COM_SEGUNDA, auth: { ...CONFIG.auth, titular: 'pessoa-b' } }, prs: [prCru()], topoAtual: 'abc', comentarios: [] }).rodar, true);
+    assert.equal(decidir({ modo: 'corrigir-ci', evento: push, config: COM_SEGUNDA, prs: [prCru()], topoAtual: 'c'.repeat(40), comentarios: [] }).motivo, 'push de pessoa não autorizada');
+    assert.equal(decidir({ modo: 'corrigir-ci', evento: push, config: { ...COM_SEGUNDA, auth: { ...CONFIG.auth, titular: 'pessoa-b' } }, prs: [prCru()], topoAtual: 'c'.repeat(40), comentarios: [] }).rodar, true);
   });
   it('ehTitular sem diferenciar maiúsculas, e nunca sem login ou sem titular', () => {
     assert.equal(ehTitular(CONFIG, 'Pessoa-A'), true);
@@ -1121,6 +1153,8 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
         event: 'push',
         head_branch: 'esteira/7-filtro',
         head_sha: 'b'.repeat(40),
+        id: 4242,
+        name: CONFIG.ci.workflow,
         head_repository: { full_name: REPOSITORIO },
         head_commit: { message: 'feat: filtro' },
         actor: { ...TITULAR },
@@ -1147,7 +1181,45 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     assert.equal(r.saidas.acao, 'corrigir');
     assert.equal(r.saidas.pr, '9');
     assert.equal(r.saidas.issue, '7');
+    // O job claude baixa o commit em que a CI falhou (igual ao topo da branch), e o preparo lê o log deste run.
+    assert.equal(r.saidas.sha, 'b'.repeat(40));
+    assert.equal(r.saidas.run_id, '4242');
     assert.ok(!r.chamadas.some((c) => c.caminho.includes('/issues/20/')), 'leu o PR da pessoa');
+  });
+
+  it('corrigir-ci: a CI do evento não é a do config → vermelho, com o motivo, antes de qualquer chamada à API', async () => {
+    for (const nome of ['Outra CI', undefined]) {
+      const evento = ciQueFalhou();
+      evento.payload.workflow_run.name = nome;
+      const r = await rodarDecidir({ modo: 'corrigir-ci', evento, env: contrato('corrigir-ci') });
+      assert.equal(r.status, 1, String(nome));
+      assert.deepEqual(r.erros, [`::error::chamador e config divergem: o chamador ouve a CI ${nome ? `"${nome}"` : '""'}, `
+        + 'mas o ci.workflow do config é Checagem']);
+      assert.deepEqual(r.chamadas, []);
+      assert.equal(r.output, '');
+    }
+  });
+
+  it('corrigir-ci: só avisar de novo (a CI falhou depois da correção) sai sem sha e sem run', async () => {
+    const evento = ciQueFalhou();
+    evento.payload.workflow_run.head_commit = { message: 'fix: teste\n\nEsteira-Correcao: ci' };
+    const r = await rodarDecidir({
+      modo: 'corrigir-ci',
+      evento,
+      env: contrato('corrigir-ci'),
+      rotas: {
+        [PRS_DA_BRANCH]: [prCru()],
+        [`GET ${API}/git/matching-refs/heads/esteira/7-filtro`]: [{ ref: 'refs/heads/esteira/7-filtro', object: { sha: 'b'.repeat(40) } }],
+        [`GET ${API}/issues/9/comments?per_page=100&page=1`]: [],
+        [`GET ${API}/issues/7`]: { number: 7, title: 'Filtro de concluídas' },
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.saidas.rodar, 'false');
+    assert.equal(r.saidas.acao, 'avisar_de_novo');
+    assert.equal(r.saidas.sha, '');
+    assert.equal(r.saidas.run_id, '');
+    assert.equal(r.saidas.pr, '9');
   });
 
   it('corrigir-ci: o push da App de envio do config (<slug>[bot]) roda; o de outra App, não', async () => {

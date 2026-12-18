@@ -66,8 +66,8 @@ export const TRAILER_CI = /^Esteira-Correcao:\s*ci\s*$/im;
 export const MODOS_OBRA = Object.freeze(['implementar', 'ajustar', 'corrigir-ci']);
 /**
  * Modos em que o job claude baixa o commit que o decidir tem no disco (o topo da branch padrão): só neles o alvo é
- * conferido aqui e a saída sha existe. No ajustar e no corrigir-ci o Claude trabalha na ponta do PR, que os passos 8 e
- * 9 conferem.
+ * conferido aqui. No ajustar e no corrigir-ci o Claude trabalha na ponta do PR: a saída sha é o topo que o portão leu
+ * (no corrigir-ci, o commit em que a CI falhou, igual ao topo da branch), e o preparar-claude confere a árvore dele.
  */
 export const MODOS_COM_ALVO = Object.freeze(['triagem', 'implementar']);
 
@@ -278,6 +278,9 @@ function decidirAjustar({ config, pr }) {
 function decidirCorrigirCi({ evento, config, prs, topoAtual, comentarios }) {
   const wr = evento.payload?.workflow_run ?? {};
   const base = { branch: wr.head_branch ?? '' };
+  if (!/^[0-9a-f]{40}$/.test(String(wr.head_sha ?? '')) || !Number.isSafeInteger(wr.id) || wr.id <= 0) {
+    return ignorar('o evento da CI veio sem o commit ou sem o número do run', base);
+  }
   const escolha = unicoPrDaEsteira(prs, config, { branch: wr.head_branch });
   if (!escolha.pr) return ignorar(escolha.motivo, base);
   Object.assign(base, { pr: escolha.pr.number, issue: escolha.issue });
@@ -289,7 +292,19 @@ function decidirCorrigirCi({ evento, config, prs, topoAtual, comentarios }) {
   if (contarMarcadores(comentarios, 'ci', { acao: 'corrigi' }) >= MAX_CORRECOES_CI) {
     return ignorar('limite de correções automáticas neste PR', { ...base, acao: 'avisar_de_novo' });
   }
-  return rodar('corrigir', base);
+  return rodar('corrigir', { ...base, sha: wr.head_sha, runId: wr.id });
+}
+
+/**
+ * A CI do evento (a do workflows: do chamador) precisa ser a do config (ci.workflow): se diferem, o run fica vermelho
+ * com o motivo, antes de qualquer chamada à API. '' quando batem.
+ */
+export function divergenciaDaCi(workflowRun, config) {
+  const nome = String(workflowRun?.name ?? '');
+  const doConfig = String(config?.ci?.workflow ?? '');
+  if (nome && nome === doConfig) return '';
+  return `chamador e config divergem: o chamador ouve a CI ${nomeSeguro(nome)}, mas o ci.workflow do config é `
+    + `${nomeSeguro(doConfig)}`;
 }
 
 /**
@@ -603,6 +618,8 @@ async function main() {
       if (resultado.rodar) saidas.linha = await linhaPara(resumirPR(pr));
     } else {
       const wr = evento.payload.workflow_run;
+      const divergencia = divergenciaDaCi(wr, config);
+      if (divergencia) throw new Error(divergencia);
       const dono = repo().split('/')[0];
       const abertos = await gh('GET', `${caminhoRepo()}/pulls?state=open&head=${encodeURIComponent(`${dono}:${wr.head_branch}`)}`);
       const escolhido = unicoPrDaEsteira(abertos, config, { branch: wr.head_branch }).pr;
@@ -632,7 +649,7 @@ async function main() {
     });
     if (antes.problemas.length) anexarResumo(resumoDoAlvo(antes.problemas));
     if (antes.erros.length) throw new Error(antes.erros.join(' · '));
-    sha = antes.sha;
+    sha = antes.sha || resultado.sha || '';
   }
   if (resultado.rodar && MODOS_OBRA.includes(modo)) await exigirBaseProtegida(config.branches.base, config.ci.checks);
 
@@ -647,8 +664,11 @@ async function main() {
   // O ajustar passa esta lista ao include_comments_by_actor: só comentários dessas pessoas entram no prompt.
   escreverSaida('pessoas_responder', pessoasCom(config, 'responder').join(','));
   for (const [nome, valor] of Object.entries(saidas)) escreverSaida(nome, valor);
-  // O job claude baixa exatamente o commit que este portão conferiu (o topo da base, aqui), nunca um nome de branch.
+  // O job claude baixa exatamente o commit que este portão conferiu (o topo da base, aqui, ou o topo do PR em que a CI
+  // falhou), nunca um nome de branch.
   escreverSaida('sha', sha);
+  // corrigir-ci: o run da CI que falhou, de onde o preparo do Claude baixa o log.
+  escreverSaida('run_id', resultado.runId ?? '');
   // base, max_rodadas, config, node, modelo e canal: todos do config (nada fixo no código).
   for (const [nome, valor] of Object.entries(doConfig)) escreverSaida(nome, valor);
 }
