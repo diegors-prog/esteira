@@ -1,0 +1,409 @@
+name: Esteira · corrigir-ci (núcleo)
+
+# Workflow reutilizável, chamado pelo .github/workflows/esteira-corrigir-ci.yml do repositório alvo (o chamador, que
+# acorda quando a CI do config termina, filtra a falha de push numa branch da esteira e põe a corrida na fila
+# esteira-obra). Três jobs:
+#   decidir  → portão, sem Claude: freio, config da branch padrão, a CI do evento igual à do config, quem fez o push,
+#              o PR da esteira da branch, o topo igual ao commit da CI, o trailer, o teto de correções, contrato,
+#              credenciais e base protegida.
+#   claude   → o único job com o Claude: baixa o commit em que a CI falhou, confere o PR, lê o log dos jobs que
+#              falharam, gera o token da App de envio (só o gancho o usa, no git push) e roda a correção no
+#              isolamento, com o trailer Esteira-Correcao: ci em todo commit.
+#   concluir → runner novo, sem a credencial do Claude: se a CI falhou de novo depois da correção, só comenta e avisa;
+#              senão confere se o Claude rodou e os commits novos, comenta no PR e avisa. Na falha, comenta a pausa
+#              no PR e avisa.
+# Texto de commit, log e comentário entra só como dado, por env: (nenhum ${{ }} dentro de run:).
+
+on:
+  workflow_call:
+    inputs:
+      chamador:
+        description: Versão do contrato do chamador (CONTRATO.md)
+        type: string
+        required: false
+        default: '0'
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      TELEGRAM_BOT_TOKEN:
+        required: false
+      TELEGRAM_CHAT_ID:
+        required: false
+      ESTEIRA_WEBHOOK_URL:
+        required: false
+      # Chave da App de envio (B+): o job claude gera com ela o token do push, que só o gancho usa.
+      ESTEIRA_APP_PRIVATE_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  decidir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      rodar: ${{ steps.portao.outputs.rodar }}
+      acao: ${{ steps.portao.outputs.acao }}
+      motivo: ${{ steps.portao.outputs.motivo }}
+      issue: ${{ steps.portao.outputs.issue }}
+      pr: ${{ steps.portao.outputs.pr }}
+      linha: ${{ steps.portao.outputs.linha }}
+      sha: ${{ steps.portao.outputs.sha }}
+      run_id: ${{ steps.portao.outputs.run_id }}
+      branch: ${{ steps.portao.outputs.branch }}
+      base: ${{ steps.portao.outputs.base }}
+      config: ${{ steps.portao.outputs.config }}
+      node: ${{ steps.portao.outputs.node }}
+      modelo: ${{ steps.portao.outputs.modelo }}
+      canal: ${{ steps.portao.outputs.canal }}
+      app_id: ${{ steps.portao.outputs.app_id }}
+      app_slug: ${{ steps.portao.outputs.app_slug }}
+    steps:
+      - name: Localiza o núcleo
+        id: nucleo
+        uses: $/acoes/localizar
+        with:
+          sha: ${{ job.workflow_sha }}
+
+      - name: Baixa a branch padrão
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Instala o Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      # A credencial do Claude e a chave da App só aparecem aqui dentro de expressões, que devolvem códigos (ok, falta,
+      # quebra, espaco; ok, falta, formato). O freio é a variável ESTEIRA_DESLIGADA do repositório que chamou: o portão
+      # a confere antes de tudo. A CI do evento diferente do ci.workflow do config deixa o run vermelho.
+      - name: Portão (freio, CI, pessoa, PR da esteira, topo, trailer, contrato, credenciais, base protegida)
+        id: portao
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHAMADOR: ${{ inputs.chamador }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          ESTEIRA_DESLIGADA: ${{ vars.ESTEIRA_DESLIGADA }}
+          CREDENCIAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && 'falta' || (contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('"\n"')) || contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('"\r"'))) && 'quebra' || (contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, ' ') || contains(secrets.CLAUDE_CODE_OAUTH_TOKEN, fromJSON('"\t"'))) && 'espaco' || 'ok' }}
+          CHAVE_APP: ${{ secrets.ESTEIRA_APP_PRIVATE_KEY == '' && 'falta' || (contains(secrets.ESTEIRA_APP_PRIVATE_KEY, '-----BEGIN') && contains(secrets.ESTEIRA_APP_PRIVATE_KEY, 'PRIVATE KEY-----')) && 'ok' || 'formato' }}
+        run: node "$NUCLEO/scripts/autorizar.mjs" corrigir-ci
+
+  claude:
+    needs: decidir
+    if: needs.decidir.outputs.rodar == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    env:
+      # Tira as credenciais (OAuth do Claude) do ambiente dos subprocessos que o Claude abrir.
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+    outputs:
+      conclusao: ${{ steps.claude.outputs.conclusion }}
+      preparo: ${{ steps.preparar.outputs.motivo || steps.isolamento.outputs.motivo || steps.token.outputs.motivo }}
+      envio: ${{ steps.fim.outputs.envio }}
+      erro_api: ${{ steps.fim.outputs.erro_api }}
+      subtipo: ${{ steps.fim.outputs.subtipo }}
+      libera: ${{ steps.fim.outputs.libera }}
+      modo: ${{ steps.fim.outputs.modo }}
+    steps:
+      - name: Localiza o núcleo
+        id: nucleo
+        uses: $/acoes/localizar
+        with:
+          sha: ${{ job.workflow_sha }}
+
+      # Pelo SHA que o portão conferiu (o commit em que a CI falhou, igual ao topo da branch), nunca pelo nome da
+      # branch; com o histórico, para conferir o PR contra a base e para o gancho enviar a branch.
+      - name: Baixa o commit conferido
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.decidir.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Instala o Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ needs.decidir.outputs.node }}
+          package-manager-cache: false
+
+      # O GITHUB_TOKEN do job lê o log dos jobs que falharam (actions: read); o log vai para o ci.md, como dado.
+      - name: Confere o checkout e o PR, cria a branch, baixa o log da CI e monta o pedido
+        id: preparar
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ESTEIRA_CONFIG: ${{ needs.decidir.outputs.config }}
+          SHA: ${{ needs.decidir.outputs.sha }}
+          PR: ${{ needs.decidir.outputs.pr }}
+          BRANCH: ${{ needs.decidir.outputs.branch }}
+          BASE: ${{ needs.decidir.outputs.base }}
+          RUN_ID: ${{ needs.decidir.outputs.run_id }}
+          MODELO: ${{ needs.decidir.outputs.modelo }}
+          # O freio de novo: o "Re-run failed jobs" roda este job com as saídas antigas do decidir, sem rodá-lo.
+          ESTEIRA_DESLIGADA: ${{ vars.ESTEIRA_DESLIGADA }}
+        run: node "$NUCLEO/scripts/preparar-claude.mjs" corrigir-ci
+
+      # O trailer marca todo commit da correção: se a CI falhar de novo, o portão só avisa (não corrige em ciclo).
+      - name: Isolamento, gancho de envio e trailer
+        id: isolamento
+        if: steps.preparar.outputs.pronto == 'true'
+        uses: $/acoes/isolamento
+        with:
+          bwrap: obrigatorio
+          gancho: sim
+          trailer: 'Esteira-Correcao: ci'
+
+      # B+: o token do push é da App de envio (app.id do config), só com Contents de escrita e só neste repositório
+      # (sem owner). Revogado logo depois do Claude pelo passo revogar (o action não o revoga no fim do job).
+      - name: Gera o token da App de envio
+        id: app
+        if: steps.isolamento.outputs.pronto == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ needs.decidir.outputs.app_id }}
+          private-key: ${{ secrets.ESTEIRA_APP_PRIVATE_KEY }}
+          permission-contents: write
+          skip-token-revoke: true
+
+      # O token vai para um arquivo na pasta do gancho, que o isolamento esconde do código dos testes: só o gancho o
+      # lê, no ambiente do git push. Nunca derruba o passo: sem token, pronto=false com o motivo, e o concluir pausa.
+      - name: Guarda o token para o gancho
+        id: token
+        if: steps.isolamento.outputs.pronto == 'true'
+        shell: /usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        env:
+          APP: ${{ steps.app.outcome }}
+          TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+          SLUG_CONFIG: ${{ needs.decidir.outputs.app_slug }}
+        run: |
+          falha() { { echo "pronto=false"; echo "motivo=$1"; } >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ "$APP" != "success" ]; then
+            falha "não consegui gerar o token da App de envio: confira o segredo ESTEIRA_APP_PRIVATE_KEY, o app.id do config e se a App está instalada neste repositório"
+          fi
+          if [ -z "$SLUG" ] || [ "$SLUG" != "$SLUG_CONFIG" ]; then
+            falha "a chave ESTEIRA_APP_PRIVATE_KEY não é da App do app.slug do config"
+          fi
+          # O mesmo formato que o gancho aceita (tokenDeEnvio): o que ele recusaria falha aqui, com o motivo certo.
+          case "$TOKEN" in
+            *[!A-Za-z0-9_]*) falha "o token da App de envio veio num formato inesperado" ;;
+          esac
+          if [ "${#TOKEN}" -lt 20 ] || [ "${#TOKEN}" -gt 255 ]; then
+            falha "o token da App de envio veio num formato inesperado"
+          fi
+          pasta="$RUNNER_TEMP/esteira-gancho"
+          umask 077
+          if ! { [ -d "$pasta" ] && printf '%s\n' "$TOKEN" > "$pasta/token" && chmod 600 "$pasta/token"; }; then
+            falha "não consegui guardar o token da App de envio para o gancho"
+          fi
+          echo "pronto=true" >> "$GITHUB_OUTPUT"
+
+      # O GITHUB_TOKEN só de leitura do job vai para o action, que pula a troca OIDC: nenhum job pede o token OIDC. A
+      # sessão do Claude não recebe token de escrita: o push é do gancho, com o token da App. Quem fez o push que a CI
+      # testou é a App de envio do config (ou uma pessoa com aprovar, que o portão conferiu): o action só aceita um
+      # bot listado.
+      - name: Claude corrige a CI
+        id: claude
+        if: steps.token.outputs.pronto == 'true'
+        timeout-minutes: 30
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        env:
+          CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: '1'
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
+          CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1'
+          ESTEIRA_OBRA_BRANCH: ${{ needs.decidir.outputs.branch }}
+          ESTEIRA_OBRA_BASE: ${{ needs.decidir.outputs.base }}
+          ESTEIRA_OBRA_SHA: ${{ needs.decidir.outputs.sha }}
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          allowed_bots: ${{ needs.decidir.outputs.app_slug }}[bot]
+          prompt: ${{ steps.preparar.outputs.prompt }}
+          claude_args: ${{ steps.preparar.outputs.claude_args }}
+
+      # Apaga o arquivo e revoga o token. Nunca derruba o passo: sem a revogação, o token expira sozinho em 1 hora. O
+      # cabeçalho vai pela entrada padrão do curl, nunca na linha de comando (que outro processo poderia ler).
+      - name: Revoga o token da App
+        id: revogar
+        if: always() && steps.app.outcome == 'success'
+        shell: /usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          rm -f -- "$RUNNER_TEMP/esteira-gancho/token" || true
+          if [ -n "$TOKEN" ]; then
+            printf 'Authorization: Bearer %s\n' "$TOKEN" \
+              | /usr/bin/curl -sS --fail --max-time 30 -X DELETE -H @- \
+                  -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+                  "$GITHUB_API_URL/installation/token" > /dev/null 2>&1 \
+              || echo "::warning::não consegui revogar o token da App de envio (ele expira sozinho em 1 hora)"
+          fi
+
+      - name: Descarta o .git e lê o resultado
+        id: fim
+        if: always()
+        shell: /usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        env:
+          EXECUCAO: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          # 1. Neutraliza o git da limpeza do actions/checkout antes de qualquer coisa que possa falhar.
+          { echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_0=core.fsmonitor"; echo "GIT_CONFIG_VALUE_0=false"
+            echo "GIT_CONFIG_KEY_1=core.hooksPath"; echo "GIT_CONFIG_VALUE_1=/dev/null"; } >> "$GITHUB_ENV"
+          # 2. Devolve as permissões e apaga o .git. Nada aqui derruba o passo.
+          chmod u+rwx "$GITHUB_WORKSPACE" 2>/dev/null || true
+          chmod -R u+rwX "$GITHUB_WORKSPACE/.git" 2>/dev/null || true
+          rm -rf -- "$GITHUB_WORKSPACE/.git" || true
+          # 3. Só códigos, com regex estrita: do gancho e do arquivo de execução do action.
+          r="$RUNNER_TEMP/esteira-gancho/resultado"
+          for chave in envio erro_api; do
+            v=$(sed -n "s/^${chave}=\([a-z_]\{1,40\}\)\$/\1/p" "$r" 2>/dev/null | tail -n 1) || v=
+            echo "${chave}=${v}" >> "$GITHUB_OUTPUT"
+          done
+          cod() { jq -r "$1" "$EXECUCAO" 2>/dev/null | head -n 1 | grep -xE "$2" || true; }
+          echo "subtipo=$(cod '[.[]|select(.type=="result")]|last|.subtype//empty' '[a-z_]{1,40}')" >> "$GITHUB_OUTPUT"
+          echo "libera=$(cod '[.[]|select(.type=="rate_limit_event" and .rate_limit_info.status=="rejected")]|last|.rate_limit_info.resetsAt//empty' '[0-9]{1,13}')" >> "$GITHUB_OUTPUT"
+          echo "modo=$(cod '[.[]|select(.type=="system" and .subtype=="init")]|first|.permissionMode//empty' '[A-Za-z]{1,20}')" >> "$GITHUB_OUTPUT"
+          # 4. Só isto falha o passo.
+          if pgrep -f esteira-canario >/dev/null; then echo "::error::um processo do isolamento sobreviveu ao Claude"; exit 1; fi
+          if [ -e "$GITHUB_WORKSPACE/.git" ]; then echo "::error::o .git do job não pôde ser apagado"; exit 1; fi
+
+  concluir:
+    needs: [decidir, claude]
+    if: always() && (needs.decidir.outputs.rodar == 'true' || needs.decidir.outputs.acao == 'avisar_de_novo')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Localiza o núcleo
+        id: nucleo
+        uses: $/acoes/localizar
+        with:
+          sha: ${{ job.workflow_sha }}
+
+      # O Node é o do núcleo (o mesmo da CI dele), não o stack.node do alvo: aqui só rodam scripts do núcleo.
+      - name: Instala o Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      # A CI falhou de novo depois da correção (o trailer no topo), ou o teto de correções chegou: só comenta e avisa.
+      - name: A CI falhou de novo
+        id: de_novo
+        if: needs.decidir.outputs.acao == 'avisar_de_novo'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ needs.decidir.outputs.pr }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: node "$NUCLEO/scripts/ci.mjs" de-novo
+
+      # Um decidir que não deu success vence tudo (DECIDIR): o Claude nem rodou, e a pausa leva o motivo dele.
+      - name: O Claude rodou de verdade?
+        id: resultado
+        if: needs.decidir.outputs.acao != 'avisar_de_novo'
+        env:
+          FLUXO: corrigir-ci
+          ISSUE: ${{ needs.decidir.outputs.issue }}
+          DECIDIR: ${{ needs.decidir.result }}
+          MOTIVO_DECIDIR: ${{ needs.decidir.outputs.motivo }}
+          RESULTADO_JOB: ${{ needs.claude.result }}
+          CONCLUSAO: ${{ needs.claude.outputs.conclusao }}
+          PREPARO: ${{ needs.claude.outputs.preparo }}
+          ENVIO: ${{ needs.claude.outputs.envio }}
+          ERRO_API: ${{ needs.claude.outputs.erro_api }}
+          SUBTIPO: ${{ needs.claude.outputs.subtipo }}
+          LIBERA: ${{ needs.claude.outputs.libera }}
+          MODO: ${{ needs.claude.outputs.modo }}
+        run: node "$NUCLEO/scripts/resultado.mjs"
+
+      # A base, com o histórico: a branch do PR (enviada pelo gancho) entra só como objetos do git, nunca roda.
+      - name: Baixa a base
+        if: steps.resultado.outputs.rodou == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.decidir.outputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Só os commits novos (do commit em que a CI falhou até o topo): caminho protegido, fora da lista branca ou
+      # commit com palavra de fechamento pausam.
+      - name: Confere os caminhos e os commits da correção
+        id: caminhos
+        if: steps.resultado.outputs.rodou == 'true'
+        env:
+          ESTEIRA_CONFIG: ${{ needs.decidir.outputs.config }}
+          BASE: ${{ needs.decidir.outputs.base }}
+          BRANCH: ${{ needs.decidir.outputs.branch }}
+          DESDE: ${{ needs.decidir.outputs.sha }}
+        run: node "$NUCLEO/scripts/caminhos.mjs" "$BASE" "$BRANCH" "$DESDE"
+
+      # Diz no PR se houve commit novo (o topo da branch mudou desde o commit em que a CI falhou).
+      - name: Comenta no PR
+        id: corrigi
+        if: steps.caminhos.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ needs.decidir.outputs.pr }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ needs.decidir.outputs.sha }}
+        run: node "$NUCLEO/scripts/ci.mjs" corrigi
+
+      # O canal vem do config (aviso.canal, pela saída do decidir); a ação recebe os segredos de todos os canais.
+      - name: Avisa
+        if: steps.de_novo.outputs.aviso != '' || steps.corrigi.outputs.aviso != ''
+        uses: $/acoes/avisar
+        with:
+          canal: ${{ needs.decidir.outputs.canal }}
+          texto: ${{ steps.de_novo.outputs.aviso || steps.corrigi.outputs.aviso }}
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          chat: ${{ secrets.TELEGRAM_CHAT_ID }}
+          url: ${{ secrets.ESTEIRA_WEBHOOK_URL }}
+
+      # ---- falha: comenta a pausa no PR e avisa (um aviso só) ----
+      - name: Pausa no PR
+        id: pausar
+        if: always() && needs.decidir.outputs.acao != 'avisar_de_novo' && (steps.resultado.outputs.rodou != 'true' || steps.caminhos.outcome == 'failure' || steps.corrigi.outcome == 'failure')
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ needs.decidir.outputs.pr }}
+          MOTIVO: ${{ steps.resultado.outputs.rodou != 'true' && steps.resultado.outputs.motivo || steps.caminhos.outputs.motivo || 'erro inesperado na correção da CI' }}
+        run: node "$NUCLEO/scripts/pausar.mjs" "$PR" corrigir-ci "$MOTIVO"
+
+      - name: Avisa a pausa
+        if: always() && steps.pausar.outputs.aviso != ''
+        uses: $/acoes/avisar
+        with:
+          canal: ${{ needs.decidir.outputs.canal }}
+          texto: ${{ steps.pausar.outputs.aviso }}
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          chat: ${{ secrets.TELEGRAM_CHAT_ID }}
+          url: ${{ secrets.ESTEIRA_WEBHOOK_URL }}
+
+      - name: Avisa que nem o PR deu para comentar
+        if: always() && (steps.pausar.outcome == 'failure' || steps.de_novo.outcome == 'failure')
+        uses: $/acoes/avisar
+        with:
+          canal: ${{ needs.decidir.outputs.canal }}
+          texto: |-
+            ${{ needs.decidir.outputs.linha }}
+            A correção da CI falhou e não consegui comentar no PR. Veja: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          chat: ${{ secrets.TELEGRAM_CHAT_ID }}
+          url: ${{ secrets.ESTEIRA_WEBHOOK_URL }}

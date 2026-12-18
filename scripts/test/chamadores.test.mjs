@@ -1,6 +1,7 @@
 // Os modelos de chamador (modelos/chamadores/): o que vai no repositório alvo. Um job só, o freio primeiro, a fila,
 // o teto igual ao que o núcleo pede, o uses com SHA e versão, o contrato e os segredos por nome. A guarda não tem fila
-// nem filtro além do freio, passa só os segredos de aviso e leva a base ({{BASE}}) no filtro do push.
+// nem filtro além do freio, passa só os segredos de aviso e leva a base ({{BASE}}) no filtro do push. O corrigir-ci
+// leva o nome da CI ({{CI}}, o ci.workflow do config) no filtro do workflow_run.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
@@ -16,8 +17,9 @@ const FILAS = Object.freeze({
   triagem: 'esteira-conversa', implementar: 'esteira-obra', ajustar: 'esteira-obra', 'corrigir-ci': 'esteira-obra', guarda: null,
 });
 
-/** Os marcadores que o instalador preenche: a base só no chamador da guarda (o filtro do push). */
-const marcadoresDo = (fluxo) => (fluxo === 'guarda' ? ['{{BASE}}', '{{SHA}}', '{{VERSAO}}'] : ['{{SHA}}', '{{VERSAO}}']);
+/** Os marcadores que o instalador preenche: a base só no da guarda (o filtro do push), a CI só no do corrigir-ci. */
+const marcadoresDo = (fluxo) => ({ guarda: ['{{BASE}}'], 'corrigir-ci': ['{{CI}}'] }[fluxo] ?? []).concat(['{{SHA}}', '{{VERSAO}}'])
+  .sort();
 
 const NIVEL = Object.freeze({ read: 1, write: 2 });
 
@@ -99,11 +101,11 @@ describe('modelos de chamador', () => {
         for (const [s, valor] of passados) assert.equal(valor, `\${{ secrets.${s} }}`, s);
       });
 
-      it('só os marcadores {{SHA}} e {{VERSAO}} (e {{BASE}} na guarda); preenchidos, o uses passa no esteira-pin', () => {
+      it('só os marcadores {{SHA}} e {{VERSAO}} ({{BASE}} na guarda, {{CI}} no corrigir-ci); preenchidos, o uses passa no esteira-pin', () => {
         const marcadores = [...new Set(texto.match(/\{\{[A-Z]+\}\}/g))].sort();
         assert.deepEqual(marcadores, marcadoresDo(fluxo));
         const pronto = texto.replaceAll('{{SHA}}', '0123456789abcdef0123456789abcdef01234567').replaceAll('{{VERSAO}}', 'v0.1.0')
-          .replaceAll('{{BASE}}', 'main');
+          .replaceAll('{{BASE}}', 'main').replaceAll('{{CI}}', 'CI');
         assert.doesNotMatch(pronto, /\{\{[A-Z]+\}\}/);
         const l = pronto.split('\n').find((x) => /^\s/.test(x) && x.trimStart().startsWith('uses: diegors-prog/esteira/'));
         assert.match(l, /@([0-9a-f]{40}) # (v[0-9]+\.[0-9]+\.[0-9]+)$/);
@@ -170,5 +172,23 @@ describe('chamador da guarda', () => {
     const texto = ler('modelos/chamadores/esteira-guarda.yml');
     const on = texto.slice(texto.indexOf('\non:\n'), texto.indexOf('\npermissions:'));
     assert.equal(on, "\non:\n  push:\n    branches: ['{{BASE}}']");
+  });
+});
+
+describe('chamador do corrigir-ci: o filtro barato', () => {
+  const texto = ler('modelos/chamadores/esteira-corrigir-ci.yml');
+  const se = chaveDoJob(jobs(texto).get('esteira'), 'if').join(' ');
+
+  it('acorda só quando a CI do config termina ({{CI}}: o instalador põe o ci.workflow)', () => {
+    const on = texto.slice(texto.indexOf('\non:\n'), texto.indexOf('\npermissions:'));
+    assert.equal(on, "\non:\n  workflow_run:\n    workflows: ['{{CI}}']\n    types: [completed]");
+  });
+
+  it('só a falha de um push neste repositório numa branch da esteira (o decidir confere tudo de novo)', () => {
+    assert.match(se, /github\.event\.workflow_run\.conclusion == 'failure'/);
+    assert.match(se, /github\.event\.workflow_run\.event == 'push'/);
+    assert.match(se, /github\.event\.workflow_run\.head_repository\.full_name == github\.repository/);
+    assert.match(se, /startsWith\(github\.event\.workflow_run\.head_branch, 'esteira\/'\)/);
+    assert.equal((se.match(/ && /g) ?? []).length, 4, 'o freio e as quatro condições, nada mais');
   });
 });
