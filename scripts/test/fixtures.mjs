@@ -22,6 +22,7 @@ export const CONFIG = congelar({
   versao: 2,
   pessoas: { 'pessoa-a': { pode: ['pedir', 'responder', 'aprovar'] } },
   auth: { credencial: 'assinatura', titular: 'pessoa-a' },
+  app: { id: 1, slug: 'app-exemplo' },
   branches: { base: 'trunk' },
   stack: { node: '22' },
   verificacao: { teste: 'make check', comandos: ['make check'] },

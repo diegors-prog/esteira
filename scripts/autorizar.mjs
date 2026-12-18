@@ -6,7 +6,7 @@
 // Freio primeiro: com ESTEIRA_DESLIGADA ligado, o portão só grava rodar, acao e motivo e sai verde, sem ler o config
 // nem chamar a API (o freio para tudo, até um repositório com o config quebrado).
 // Saídas: rodar, issue, motivo, acao, rodada, titulo, linha, pr, branch, pessoas_responder, sha e, do config v2
-// (saidasDoConfig), base, max_rodadas, config, node, modelo e canal.
+// (saidasDoConfig), base, max_rodadas, config, node, modelo, canal, app_id e app_slug.
 // O decidir é um dos leitores do .esteira/config.json (lido da branch padrão, antes do evento e da API). Config
 // inválida: a lista de erros vai para o resumo da execução, os primeiros viram anotação ::error:: e o passo falha sem
 // gravar nenhuma saída, então o Claude não acorda e nenhum aviso sai.
@@ -335,7 +335,8 @@ export function pessoasCom(config, permissao) {
  *  - base: branches.base; max_rodadas: rodadas_perguntas; config: o JSON normalizado, numa linha;
  *  - node: stack.node, o Node do alvo, que o job do Claude instala;
  *  - modelo: modelos.triagem na triagem e modelos.obra nas obras;
- *  - canal: aviso.canal, o canal da ação avisar.
+ *  - canal: aviso.canal, o canal da ação avisar;
+ *  - app_id e app_slug: a App de envio (app.id e app.slug), que o job claude das obras usa para gerar o token do push.
  */
 export function saidasDoConfig(config, modo) {
   if (!MODOS.includes(modo)) throw new Error(`modo desconhecido: ${String(modo).slice(0, 20)}`);
@@ -348,7 +349,14 @@ export function saidasDoConfig(config, modo) {
     node: normal.stack.node,
     modelo: modo === 'triagem' ? normal.modelos.triagem : normal.modelos.obra,
     canal: normal.aviso.canal,
+    app_id: String(normal.app.id),
+    app_slug: normal.app.slug,
   };
+}
+
+/** Os bots que enviam as obras: só o da App de envio do config (<slug>[bot]). O corrigir-ci confia no push deles. */
+export function botsDeEnvioDoConfig(config) {
+  return [`${config.app.slug}[bot]`];
 }
 
 /**
@@ -578,7 +586,8 @@ async function main() {
   const disparador = process.env.GITHUB_TRIGGERING_ACTOR;
   const saidas = { titulo: '', linha: '' };
 
-  let resultado = filtroInicial({ modo, evento, config, ator, disparador });
+  const botsDeEnvio = botsDeEnvioDoConfig(config);
+  let resultado = filtroInicial({ modo, evento, config, ator, disparador, botsDeEnvio });
   if (!resultado) {
     // Só agora (pessoa autorizada) busca o estado fresco na API.
     if (modo === 'triagem' || modo === 'implementar') {
@@ -606,7 +615,7 @@ async function main() {
         topoAtual = (refs ?? []).find((r) => r.ref === `refs/heads/${wr.head_branch}`)?.object?.sha ?? null;
         comentarios = await paginar(`${caminhoRepo()}/issues/${pr.numero}/comments`);
       }
-      resultado = decidir({ modo, evento, config, ator, disparador, prs: abertos, topoAtual, comentarios });
+      resultado = decidir({ modo, evento, config, ator, disparador, botsDeEnvio, prs: abertos, topoAtual, comentarios });
       if (pr && (resultado.rodar || resultado.acao === 'avisar_de_novo')) saidas.linha = await linhaPara(pr);
     }
   }

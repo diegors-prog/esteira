@@ -13,7 +13,9 @@ import {
   ErroDeConfig,
   PADROES,
   PRIMEIRAS_PALAVRAS_PROIBIDAS,
+  REGEX_APP_SLUG,
   REGEX_MODELO,
+  SLUGS_RECUSADOS,
   lerConfig,
   lerConfigDoArquivo,
   resumoDosErros,
@@ -42,6 +44,7 @@ const MINIMO = congelado({
   versao: 2,
   pessoas: { 'pessoa-a': { pode: ['pedir', 'responder', 'aprovar'] } },
   auth: { credencial: 'assinatura', titular: 'pessoa-a' },
+  app: { id: 1, slug: 'app-exemplo' },
   branches: { base: 'trunk' },
   verificacao: { teste: 'make check', comandos: ['make check'] },
   caminhos: { editaveis: ['lib/**'] },
@@ -54,6 +57,7 @@ const FUMACA = congelado({
   versao: 2,
   pessoas: { 'pessoa-a': { pode: ['pedir', 'responder', 'aprovar'] } },
   auth: { credencial: 'assinatura', titular: 'pessoa-a' },
+  app: { id: 1, slug: 'app-exemplo' },
   branches: { base: 'main' },
   stack: { node: '22' },
   verificacao: { teste: 'npm test', comandos: ['npm test'] },
@@ -86,13 +90,14 @@ const BAGUNCADO = congelado({
   verificacao: { comandos: ['make check', 'make lint', 'make check'], teste: 'make check' },
   stack: { node: '24' },
   branches: { base: 'trunk' },
+  app: { slug: 'app-exemplo', id: 1 },
   auth: { titular: 'PESSOA-A', credencial: 'assinatura' },
   pessoas: { 'pessoa-a': { pode: ['aprovar', 'pedir', 'aprovar'] } },
   versao: 2,
 });
 
 const ORDEM_DAS_CHAVES = [
-  'versao', 'pessoas', 'auth', 'branches', 'stack', 'verificacao', 'caminhos', 'ci', 'modelos', 'rodadas_perguntas',
+  'versao', 'pessoas', 'auth', 'app', 'branches', 'stack', 'verificacao', 'caminhos', 'ci', 'modelos', 'rodadas_perguntas',
   'implementar_tamanhos', 'especialistas', 'comandos', 'aviso',
 ];
 
@@ -178,6 +183,7 @@ describe('config v2 · válida e normalizada', () => {
     assert.deepEqual(erros, []);
     assert.deepEqual(Object.keys(config), ORDEM_DAS_CHAVES);
     assert.deepEqual(Object.keys(config.auth), ['credencial', 'titular']);
+    assert.deepEqual(Object.keys(config.app), ['id', 'slug']);
     assert.deepEqual(Object.keys(config.verificacao), ['teste', 'comandos']);
     assert.deepEqual(Object.keys(config.caminhos), ['editaveis', 'protegidos']);
     assert.deepEqual(Object.keys(config.ci), ['workflow', 'checks']);
@@ -259,6 +265,8 @@ describe('config v2 · versao e forma', () => {
         'pessoas: precisa de pelo menos uma pessoa',
         'auth.credencial: use "assinatura"',
         'auth.titular: precisa ser a pessoa de pessoas',
+        'app.id: o número da App de envio (App ID), um inteiro positivo, sem aspas',
+        'app.slug: o nome da App de envio no endereço (slug), com letras minúsculas, números e hífen',
         'branches.base: nome de branch inválido',
         'verificacao.comandos: de 1 a 10 comandos',
         'verificacao.teste: precisa ser um dos verificacao.comandos',
@@ -275,6 +283,7 @@ describe('config v2 · versao e forma', () => {
     const esperado = [
       'pessoas: precisa de pelo menos uma pessoa',
       'auth: precisa ser um objeto',
+      'app: precisa ser um objeto',
       'branches: precisa ser um objeto',
       'stack: precisa ser um objeto',
       'verificacao: precisa ser um objeto',
@@ -297,13 +306,13 @@ describe('config v2 · versao e forma', () => {
 describe('config v2 · chaves desconhecidas', () => {
   it('chave desconhecida na raiz e em cada nível', () => {
     assert.deepEqual(errosCom('extra', 1), ['chave desconhecida: "extra"']);
-    for (const bloco of ['auth', 'branches', 'stack', 'verificacao', 'caminhos', 'ci', 'modelos', 'comandos', 'aviso']) {
+    for (const bloco of ['auth', 'app', 'branches', 'stack', 'verificacao', 'caminhos', 'ci', 'modelos', 'comandos', 'aviso']) {
       assert.deepEqual(errosCom(`${bloco}.extra`, 1), [`chave desconhecida: "${bloco}.extra"`], bloco);
     }
     assert.deepEqual(errosCom('pessoas.pessoa-a.nome', 'x'), ['chave desconhecida: "pessoas.pessoa-a.nome"']);
   });
 
-  it('as chaves que mudaram ou saíram têm dica; app (que ainda não existe) e limites têm a sua frase', () => {
+  it('as chaves que mudaram ou saíram têm dica; limites tem a sua frase', () => {
     assert.deepEqual(errosCom('max_rodadas_perguntas', 2), [
       'chave desconhecida: "max_rodadas_perguntas" (max_rodadas_perguntas virou rodadas_perguntas)',
     ]);
@@ -311,7 +320,6 @@ describe('config v2 · chaves desconhecidas', () => {
     assert.deepEqual(errosCom('branches.prefixos', { feature: 'feature/', fix: 'fix/' }), [
       'chave desconhecida: "branches.prefixos" (branches.prefixos saiu: as branches da esteira são sempre esteira/<n>-<slug>)',
     ]);
-    assert.deepEqual(errosCom('app', { id: 1, slug: 'app-exemplo' }), ['chave desconhecida: "app"']);
     assert.deepEqual(errosCom('limites', { turnos: 10 }), ['limites chega na v0.2']);
   });
 
@@ -322,6 +330,51 @@ describe('config v2 · chaves desconhecidas', () => {
       erros: ['chave desconhecida: "__proto__"', 'chave desconhecida: "constructor"'],
       config: null,
     });
+  });
+});
+
+describe('config v2 · app (a App de envio)', () => {
+  const ERRO_ID = 'app.id: o número da App de envio (App ID), um inteiro positivo, sem aspas';
+  const ERRO_SLUG = 'app.slug: o nome da App de envio no endereço (slug), com letras minúsculas, números e hífen';
+
+  it('número inteiro positivo e slug no formato do GitHub passam e saem como vieram', () => {
+    for (const [id, slug] of [[1, 'a'], [123456, 'minha-app'], [Number.MAX_SAFE_INTEGER, 'a1--b2'], [7, 'x'.repeat(34)]]) {
+      const { erros, config } = validarConfig(variar('app', { id, slug }));
+      assert.deepEqual(erros, [], `${id} ${slug}`);
+      assert.deepEqual(config.app, { id, slug });
+      assert.ok(REGEX_APP_SLUG.test(slug), slug);
+    }
+  });
+
+  it('número que não é um inteiro positivo de JSON é erro (zero, negativo, fração, texto, null, booleano, grande demais)', () => {
+    for (const id of [0, -1, 1.5, '123', null, true, Number.MAX_SAFE_INTEGER + 1, Number.NaN, [1], {}]) {
+      assert.deepEqual(errosCom('app.id', id), [ERRO_ID], String(id));
+    }
+  });
+
+  it('slug fora do formato é erro: maiúscula, hífen na ponta, sublinhado, espaço, vazio, longo demais ou outro tipo', () => {
+    for (const slug of ['Minha-app', '-app', 'app-', 'minha_app', 'minha app', ' app', '', 'x'.repeat(35), 'app\n', 7, null]) {
+      assert.deepEqual(errosCom('app.slug', slug), [ERRO_SLUG], JSON.stringify(slug));
+    }
+  });
+
+  it('o bot do GITHUB_TOKEN, o do Dependabot e o app do Claude nunca são a App de envio', () => {
+    assert.deepEqual([...SLUGS_RECUSADOS], ['github-actions', 'dependabot', 'claude']);
+    assert.ok(Object.isFrozen(SLUGS_RECUSADOS));
+    for (const slug of SLUGS_RECUSADOS) {
+      assert.deepEqual(errosCom('app.slug', slug), [
+        `app.slug: "${slug}" não é a App de envio; use a App que você criou para a esteira`,
+      ], slug);
+    }
+  });
+
+  it('sem app ou com app vazio, os dois erros; app que não é objeto; chave a mais', () => {
+    assert.deepEqual(errosCom('app', undefined), [ERRO_ID, ERRO_SLUG]);
+    assert.deepEqual(errosCom('app', {}), [ERRO_ID, ERRO_SLUG]);
+    for (const valor of [null, 'app-exemplo', 7, [1]]) {
+      assert.deepEqual(errosCom('app', valor), ['app: precisa ser um objeto'], JSON.stringify(valor));
+    }
+    assert.deepEqual(errosCom('app.dono', 'x'), ['chave desconhecida: "app.dono"']);
   });
 });
 
