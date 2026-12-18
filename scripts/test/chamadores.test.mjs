@@ -167,6 +167,24 @@ describe('chamador do implementar: o filtro barato', () => {
   });
 });
 
+describe('chamador do ajustar: o filtro barato', () => {
+  const texto = ler('modelos/chamadores/esteira-ajustar.yml');
+  const se = chaveDoJob(jobs(texto).get('esteira'), 'if').join(' ');
+
+  it('acorda só num comentário novo', () => {
+    const on = texto.slice(texto.indexOf('\non:\n'), texto.indexOf('\npermissions:'));
+    assert.equal(on, '\non:\n  issue_comment:\n    types: [created]');
+  });
+
+  it('só num PR, de pessoa de confiança, sem marcador da esteira e com @claude (o decidir confere tudo de novo)', () => {
+    // O contains do GitHub não diferencia maiúsculas: @Claude e @CLAUDE passam (a regra exata é a do portão).
+    assert.equal(se.replace(/\s+/g, ' ').trim(), "if: >- vars.ESTEIRA_DESLIGADA != 'true' && github.event.issue.pull_request && "
+      + "github.event.comment.user.type != 'Bot' && !contains(github.event.comment.body, '<!-- esteira:bot') && "
+      + `contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) && `
+      + "contains(github.event.comment.body, '@claude')");
+  });
+});
+
 describe('chamador da guarda', () => {
   it('só o push na base (o instalador preenche {{BASE}} com o branches.base do config)', () => {
     const texto = ler('modelos/chamadores/esteira-guarda.yml');

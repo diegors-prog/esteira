@@ -35,7 +35,7 @@ export const LABEL_ALERTA = Object.freeze({
 export const ESTADOS = Object.freeze(LABELS.filter((l) => l.estado).map((l) => l.nome));
 
 export const TIPOS_MARCADOR = Object.freeze([
-  'perguntas', 'proposta', 'recusa', 'grande', 'bloqueada', 'comecei', 'pr', 'pausa', 'ci', 'alerta',
+  'perguntas', 'proposta', 'recusa', 'grande', 'bloqueada', 'comecei', 'pr', 'pausa', 'ci', 'alerta', 'ajuste',
 ]);
 
 export const PROPOSTA_INICIO = '<!-- esteira:proposta:inicio -->';

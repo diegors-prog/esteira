@@ -424,9 +424,11 @@ jobs:
           url: ${{ secrets.ESTEIRA_WEBHOOK_URL }}
 
       # ---- falha: pausa a issue com o motivo e avisa (um aviso só) ----
+      # Pausa sempre que o PR não saiu: falhou nos caminhos ou no PR, ou antes deles (a base que não baixou deixa
+      # os dois skipped, e olhar só o failure deixaria o run vermelho sem pausa e sem aviso).
       - name: Pausa a issue
         id: pausar
-        if: always() && (steps.resultado.outputs.rodou != 'true' || steps.caminhos.outcome == 'failure' || steps.pr.outcome == 'failure')
+        if: always() && (steps.resultado.outputs.rodou != 'true' || steps.pr.outcome != 'success')
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ISSUE: ${{ needs.decidir.outputs.issue }}

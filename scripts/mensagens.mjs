@@ -450,13 +450,44 @@ export function avisoCi(acao, { linha, pr, urlPR, runUrl, mudou }) {
   return finalizarAviso([linha, `A CI falhou de novo depois da correção; precisa de você: ${runUrl}`]);
 }
 
+// ---------------------------------------------------------------------------
+// Ajuste
+// ---------------------------------------------------------------------------
+
+/**
+ * Comentário do fim do ajuste, no PR. A 1ª linha diz o que aconteceu de fato: "Ajustei" só com commit novo na branch
+ * (mudou); sem commit novo, "Respondi". Depois, o resumo e os testes da saída do Claude, com as limpezas do texto
+ * livre. Se o Claude disse "ajustei" e nenhum commit novo chegou, o comentário diz isso também.
+ */
+export function comentarioAjuste(saida, { mudou, runUrl }) {
+  const testes = saida.testes;
+  // Os detalhes começam um parágrafo próprio (como no corpo do PR): colados na linha do comando, uma linha "|---|"
+  // faria dela o cabeçalho de uma tabela.
+  const detalhes = livre(testes.detalhes);
+  return [
+    marcadorBot('ajuste'),
+    mudou ? '**Ajustei**: enviei commit novo nesta branch.' : '**Respondi**, sem commit novo.',
+    !mudou && saida.status === 'ajustei' ? '_O Claude disse que ajustou, mas nenhum commit novo chegou à branch._' : null,
+    '',
+    livre(saida.resumo),
+    '',
+    testes.rodou ? `Testes: ${emCodigo(testes.comando)} → ${testes.passou ? 'passou ✅' : 'falhou ❌'}` : 'Testes: não rodaram.',
+    ...(detalhes ? ['', detalhes] : []),
+    runUrl ? `\n[Execução](${runUrl})` : '',
+  ].filter((l) => l !== null).join('\n').trimEnd();
+}
+
 /**
  * mudou = o topo da branch do PR mudou durante o ajuste (fail-closed: sem commit novo, não diz "ajustei").
  * Sem commit novo, aponta para o resumo da execução: se o ajuste devia ter mudado algo, o gancho de envio diz lá
- * se a branch foi enviada e por quê.
+ * se a branch foi enviada e por quê. saida (a do Claude, já conferida): a mensagem_aviso e os testes, quando rodaram.
  */
-export function avisoAjuste({ linha, pr, urlPR, mudou, runUrl }) {
-  if (mudou) return finalizarAviso([linha, `Ajustei o PR #${pr}: ${urlPR}`]);
+export function avisoAjuste({ linha, pr, urlPR, mudou, runUrl, saida = null }) {
+  const extras = [
+    textoDoAviso(saida?.mensagem_aviso),
+    saida?.testes?.rodou ? `Testes: ${saida.testes.passou ? 'passaram ✅' : 'falharam ❌ (veja o PR)'}` : null,
+  ];
+  if (mudou) return finalizarAviso([linha, `Ajustei o PR #${pr}: ${urlPR}`, ...extras]);
   const resumo = runUrl ? ` Se eu devia ter mudado algo, o resumo da execução diz se o envio falhou: ${runUrl}` : '';
-  return finalizarAviso([linha, `Respondi no PR #${pr}, sem commit novo: ${urlPR}.${resumo}`]);
+  return finalizarAviso([linha, `Respondi no PR #${pr}, sem commit novo: ${urlPR}.${resumo}`, ...extras]);
 }
