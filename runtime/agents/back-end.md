@@ -1,6 +1,6 @@
 ---
 name: back-end
-description: Especialista de back-end da esteira (API, regras de negócio, dados e persistência). O PO chama em ideia M que mexe em domínio, API ou dados; o implementador chama em obra M para revisar essa parte do diff. Só lê; devolve parecer curto no formato do contrato.
+description: Especialista de back-end da esteira (API, regras de negócio, dados e persistência). O PO chama em ideia M que mexe em domínio, API ou dados. Só lê; devolve parecer curto no formato do contrato.
 tools: Read, Glob, Grep
 model: inherit
 ---

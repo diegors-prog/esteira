@@ -22,7 +22,7 @@ import { posix } from 'node:path';
 import {
   PROTEGIDOS_EM_QUALQUER_PASTA, PROTEGIDOS_RAIZ, REGEX_BASE, REGEX_BRANCH_ESTEIRA,
 } from './lib.mjs';
-import { AJUSTE_SCHEMA, IMPLEMENTACAO_SCHEMA, TRIAGEM_SCHEMA } from './schemas.mjs';
+import { AJUSTE_SCHEMA, ESPECIALISTAS, IMPLEMENTACAO_SCHEMA, TRIAGEM_SCHEMA } from './schemas.mjs';
 
 export const FLUXOS = Object.freeze(['triagem', 'implementar', 'ajustar', 'corrigir-ci']);
 /** Os fluxos que mexem no código (a mesma lista do resultado.mjs; o teste confere). */
@@ -154,6 +154,15 @@ export function negacoesFixas() {
     'Read(./.env.*)',
     ...AGENTES_EMBUTIDOS.map((a) => `Agent(${a})`),
   ];
+}
+
+/**
+ * Os especialistas do plugin que o config não ligou, negados pelo nome completo, em todo fluxo. Agent(x) no
+ * --allowedTools não restringe nada (lançar um agente não pede permissão; resultado (5) do passo 0b): só a
+ * negação segura o que o repositório deixou de fora.
+ */
+export function negacoesDosEspecialistas(ligados) {
+  return ESPECIALISTAS.filter((e) => !ligados.includes(e)).map((e) => `Agent(esteira-ci:${e})`);
 }
 
 /**
@@ -310,7 +319,9 @@ export function montarArgs({ fluxo, config, nucleo, runnerTemp, modelo, dados = 
   const { texto, branch, base } = argumentosDoPrompt(fluxo, config, dados);
   const skill = `esteira-ci:${SKILL[fluxo]}`;
   const permitidos = ['Read(./**)', 'Glob', 'Grep', `Skill(${skill})`, ...especialistas.map((e) => `Agent(esteira-ci:${e})`)];
-  const negados = [...negacoesFixas(), ...negacoesForaDoWorkspace(runnerTemp)];
+  const negados = [
+    ...negacoesFixas(), ...negacoesDosEspecialistas(especialistas), ...negacoesForaDoWorkspace(runnerTemp),
+  ];
   if (obra) {
     const editaveis = config?.caminhos?.editaveis ?? [];
     exigir(Array.isArray(editaveis) && editaveis.length > 0, 'o config não tem caminhos.editaveis');

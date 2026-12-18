@@ -5,10 +5,10 @@ import { ehProtegido, PROTEGIDOS_EM_QUALQUER_PASTA, PROTEGIDOS_RAIZ } from '../l
 import {
   AGENTES_EMBUTIDOS, CONTEXTO, FLUXOS, FLUXOS_OBRA, INSTRUCOES_NA_RAIZ, SCHEMAS, SKILL, TURNOS, ganchos,
   gitFechado, montarArgs, montarSettings, negacoesDeDisco, negacoesDoGit, negacoesDosProtegidos, negacoesFixas,
-  negacoesForaDoWorkspace, regrasDaSessao,
+  negacoesDosEspecialistas, negacoesForaDoWorkspace, regrasDaSessao,
 } from '../montar-args.mjs';
 import { FLUXOS_OBRA as FLUXOS_OBRA_DO_RESULTADO } from '../resultado.mjs';
-import { AJUSTE_SCHEMA, IMPLEMENTACAO_SCHEMA, TRIAGEM_SCHEMA, validarSchema } from '../schemas.mjs';
+import { AJUSTE_SCHEMA, ESPECIALISTAS, IMPLEMENTACAO_SCHEMA, TRIAGEM_SCHEMA, validarSchema } from '../schemas.mjs';
 import { CONFIG } from './fixtures.mjs';
 
 const NUCLEO = '/home/runner/work/_actions/diegors-prog/esteira/0123456789abcdef0123456789abcdef01234567';
@@ -394,6 +394,26 @@ describe('montar-args · sanidade', () => {
       const negados = opcoes(montarArgs(entrada).claudeArgs).get('--disallowedTools').split(',');
       assert.ok(negados.includes('Bash(dangerouslyDisableSandbox:true)'), entrada.fluxo);
       for (const n of negacoesForaDoWorkspace(RUNNER_TEMP)) assert.ok(negados.includes(n), `${entrada.fluxo}: ${n}`);
+    }
+  });
+
+  it('em todo fluxo: o especialista que o config não ligou é negado pelo nome (liberar Agent(x) não restringe nada)', () => {
+    assert.deepEqual(negacoesDosEspecialistas([...ESPECIALISTAS]), []);
+    assert.deepEqual(negacoesDosEspecialistas(['arquiteto']), [
+      'Agent(esteira-ci:ux)', 'Agent(esteira-ci:front-web)', 'Agent(esteira-ci:back-end)', 'Agent(esteira-ci:seguranca)',
+    ]);
+    for (const ligados of [[], ['arquiteto'], ['ux', 'seguranca'], [...ESPECIALISTAS]]) {
+      for (const entrada of [BASE, ...Object.values(OBRAS)]) {
+        const o = opcoes(montarArgs({ ...entrada, config: { ...CONFIG, especialistas: ligados } }).claudeArgs);
+        const permitidos = o.get('--allowedTools').split(',');
+        const negados = o.get('--disallowedTools').split(',');
+        for (const e of ESPECIALISTAS) {
+          const regra = `Agent(esteira-ci:${e})`;
+          const ligado = ligados.includes(e);
+          assert.equal(permitidos.includes(regra), ligado, `${entrada.fluxo} [${ligados}]: ${regra} liberado?`);
+          assert.equal(negados.includes(regra), !ligado, `${entrada.fluxo} [${ligados}]: ${regra} negado?`);
+        }
+      }
     }
   });
 });

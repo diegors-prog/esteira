@@ -1,6 +1,6 @@
 ---
 name: front-web
-description: Especialista de front-end web da esteira (telas, componentes, estado e chamadas à API no navegador). O PO chama em ideia M que mexe na interface; o implementador chama em obra M para revisar essa parte do diff. Só lê; devolve parecer curto no formato do contrato.
+description: Especialista de front-end web da esteira (telas, componentes, estado e chamadas à API no navegador). O PO chama em ideia M que mexe na interface. Só lê; devolve parecer curto no formato do contrato.
 tools: Read, Glob, Grep
 model: inherit
 ---

@@ -1,6 +1,6 @@
 ---
 name: seguranca
-description: Especialista de segurança da esteira. O PO chama quando a mudança toca entrada de usuário, HTML gerado, cabeçalhos, arquivos servidos, autenticação ou dados pessoais; o implementador chama para revisar o diff nesses casos. Só lê; devolve parecer curto no formato do contrato.
+description: Especialista de segurança da esteira. O PO chama quando a mudança toca entrada de usuário, HTML gerado, cabeçalhos, arquivos servidos, autenticação ou dados pessoais; o implementador chama em obra M para revisar o diff nesses casos. Só lê; devolve parecer curto no formato do contrato.
 tools: Read, Glob, Grep
 model: inherit
 ---
