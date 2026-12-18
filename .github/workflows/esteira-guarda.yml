@@ -1,0 +1,82 @@
+name: Esteira · guarda (núcleo)
+
+# Workflow reutilizável, chamado pelo .github/workflows/esteira-guarda.yml do repositório alvo a cada push na base. Um
+# job só, sem Claude e sem fila: todo commit que chega na base precisa ser de um PR mergeado nela; se não for, abre
+# uma issue esteira:alerta e avisa. Só alerta, não reverte. Recebe só os 3 segredos de aviso.
+# Texto de commit entra só como dado, pela API (nenhum ${{ }} dentro de run:).
+
+on:
+  workflow_call:
+    inputs:
+      chamador:
+        description: Versão do contrato do chamador (CONTRATO.md)
+        type: string
+        required: false
+        default: '0'
+    secrets:
+      TELEGRAM_BOT_TOKEN:
+        required: false
+      TELEGRAM_CHAT_ID:
+        required: false
+      ESTEIRA_WEBHOOK_URL:
+        required: false
+
+permissions: {}
+
+jobs:
+  guarda:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Localiza o núcleo
+        id: nucleo
+        uses: $/acoes/localizar
+        with:
+          sha: ${{ job.workflow_sha }}
+
+      # O config é o de antes do push (github.event.before): um push não pode calar o próprio alerta mudando o config.
+      # Sem esse commit (branch criada agora, ou um push forçado que apagou o histórico), a guarda segue sem config.
+      - name: Baixa o config de antes do push
+        if: github.event.before != '0000000000000000000000000000000000000000'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.before }}
+          persist-credentials: false
+
+      - name: Instala o Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      # Num repositório novo, cria os labels no primeiro push.
+      - name: Garante os labels
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node "$NUCLEO/scripts/labels.mjs"
+
+      # Freio, branch criada agora, config (canal e base: push fora da branches.base é o alerta de divergência) e os
+      # commits. Config que não dá para ler não cala a guarda: ela confere sem ele, só sem aviso.
+      - name: Confere os commits da base
+        id: guarda
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ESTEIRA_DESLIGADA: ${{ vars.ESTEIRA_DESLIGADA }}
+        run: node "$NUCLEO/scripts/guarda-main.mjs"
+
+      # Sem decidir: o canal vem do config do checkout, pela saída do guarda-main.
+      - name: Avisa
+        if: steps.guarda.outputs.aviso != ''
+        uses: $/acoes/avisar
+        with:
+          canal: ${{ steps.guarda.outputs.canal }}
+          texto: ${{ steps.guarda.outputs.aviso }}
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          chat: ${{ secrets.TELEGRAM_CHAT_ID }}
+          url: ${{ secrets.ESTEIRA_WEBHOOK_URL }}

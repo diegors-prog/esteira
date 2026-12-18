@@ -27,6 +27,11 @@ describe('passo final · texto', () => {
     assert.ok(COM_CLAUDE.length >= 1);
   });
 
+  it('todo job claude tem o mesmo passo final, linha por linha: o comportamento testado abaixo vale para todos', () => {
+    const [primeiro, ...outros] = COM_CLAUDE.map((arquivo) => passoFinal(arquivo).passo);
+    outros.forEach((passo, i) => assert.deepEqual(passo, primeiro, COM_CLAUDE[i + 1]));
+  });
+
   for (const arquivo of COM_CLAUDE) {
     const { passo, corpo } = passoFinal(arquivo);
 
