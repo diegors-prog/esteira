@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   CONTRATO,
+  ESTADO_PR_ABERTO,
   FLUXOS,
   MAX_ANOTACOES_CONFIG,
   MODOS,
@@ -50,6 +51,7 @@ import {
   eventoComentario,
   eventoDispatch,
   eventoLabel,
+  issueCrua,
   prCru,
   saidaImplementacao,
 } from './fixtures.mjs';
@@ -268,10 +270,20 @@ describe('decidir · ajustar', () => {
     assert.equal(ajustar(evento('@claude oi', BOT_ACTIONS)).motivo, 'autor é bot');
     assert.equal(ajustar(evento('<!-- esteira:bot tipo=pr -->\n@claude oi')).motivo, 'comentário da esteira');
   });
-  it('comentário numa linha do código e comentário numa issue → não roda, sem chegar ao contrato', () => {
+  it('comentário numa linha do código → não roda, sem chegar ao contrato', () => {
     const revisao = { nome: 'pull_request_review_comment', payload: { ...evento('@claude oi').payload } };
     assert.equal(ajustar(revisao).motivo, 'evento não tratado: pull_request_review_comment');
-    assert.equal(ajustar(eventoComentario('@claude oi')).motivo, 'comentário não é em PR');
+  });
+  it('evento sem o número da issue (ou do PR), ou com um que não é inteiro positivo → não roda, no filtro', () => {
+    for (const numero of [undefined, null, 0, -1, 1.5, '9', 2 ** 53, Number.NaN]) {
+      for (const pr of [true, false]) {
+        const ev = eventoComentario('@claude troca', { pr });
+        ev.payload.issue.number = numero;
+        const r = ajustar(ev);
+        assert.equal(r.motivo, 'o evento veio sem o número da issue', `${numero} ${pr}`);
+        assert.equal(r.rodar, false);
+      }
+    }
   });
   it('PR que não é da esteira → não roda, com o motivo de motivoForaDaEsteira, e sem branch nem issue', () => {
     const casos = [
@@ -298,6 +310,95 @@ describe('decidir · ajustar', () => {
       assert.equal(r.rodar, false, ref);
       assert.equal(r.motivo, 'branch não é da esteira (esteira/<n>-<slug>)', ref);
     }
+  });
+});
+
+describe('decidir · ajustar pela issue', () => {
+  const evento = (body, user = TITULAR) => eventoComentario(body, { user, numero: 7 });
+  const ajustar = (ev, { issueDaApi = issueCrua(), prs = [prCru()], comentario: agora = comentarioDaApi() } = {}) => decidir({
+    modo: 'ajustar', evento: ev, config: CONFIG, ator: TITULAR.login, issueDaApi, prs, comentario: agora,
+  });
+  // Um PR de pessoa e um PR da esteira de outra issue: nenhum dos dois é o PR da issue #7.
+  const daPessoa = () => prCru({ number: 3, user: { ...TITULAR } });
+  const deOutraIssue = () => prCru({
+    number: 12, head: { ...prCru().head, ref: 'esteira/8-outra' }, body: '<!-- esteira:bot tipo=pr -->\nCloses #8\n',
+  });
+
+  it('@claude na issue em esteira:pr-aberto → roda pela issue, no topo do único PR da esteira dela', () => {
+    const r = ajustar(evento('@claude troca o texto do botão'), { prs: [daPessoa(), prCru(), deOutraIssue()] });
+    assert.deepEqual(r, {
+      rodar: true, acao: 'ajustar', motivo: '', rodada: null, onde: 'issue', pr: 9, issue: 7, branch: 'esteira/7-filtro',
+      sha: 'a'.repeat(40),
+    });
+    assert.equal(ESTADO_PR_ABERTO, 'esteira:pr-aberto');
+  });
+  it('labels em texto (o outro formato da API) também valem', () => {
+    assert.equal(ajustar(evento('@claude troca'), { issueDaApi: issueCrua({ labels: ['esteira:pr-aberto'] }) }).rodar, true);
+  });
+  it('issue que não existe, que a API diz ser PR, fechada ou fora de esteira:pr-aberto → não roda, com o motivo', () => {
+    const foraDoEstado = 'a issue não está em esteira:pr-aberto';
+    const casos = [
+      [null, 'issue não encontrada'],
+      [issueCrua({ pull_request: { url: 'x' } }), 'é um PR, não uma issue'],
+      [issueCrua({ state: 'closed' }), 'issue fechada'],
+      [issueCrua({ labels: [{ name: 'esteira:implementando' }] }), foraDoEstado],
+      [issueCrua({ labels: [{ name: 'esteira:pausada' }] }), foraDoEstado],
+      [issueCrua({ labels: [] }), foraDoEstado],
+      [issueCrua({ labels: undefined }), foraDoEstado],
+    ];
+    for (const [issueDaApi, motivo] of casos) {
+      const r = ajustar(evento('@claude troca'), { issueDaApi });
+      assert.deepEqual(r, { rodar: false, acao: 'ignorar', motivo, rodada: null, issue: 7 }, motivo);
+    }
+  });
+  it('nenhum PR da esteira aberto para a issue, ou mais de um → não roda, com o motivo de unicoPrDaEsteira', () => {
+    const nenhum = 'nenhum PR da esteira aberto para a issue #7';
+    const segundo = prCru({ number: 10, head: { ...prCru().head, ref: 'esteira/7-outro' } });
+    const casos = [
+      [[], nenhum],
+      [null, nenhum],
+      [[daPessoa(), deOutraIssue()], nenhum],
+      [[prCru({ state: 'closed' })], nenhum],
+      [[prCru(), segundo], 'mais de um PR da esteira aberto para a issue #7 (#9, #10): feche os que sobram'],
+    ];
+    for (const [prs, motivo] of casos) {
+      const r = ajustar(evento('@claude troca'), { prs });
+      assert.deepEqual(r, { rodar: false, acao: 'ignorar', motivo, rodada: null, issue: 7 }, motivo);
+    }
+  });
+  it('o comentário relido na API: apagado ou editado → não roda, com a issue e o PR', () => {
+    const casos = [
+      [null, 'o comentário do pedido foi apagado'],
+      [comentarioDaApi({ updated_at: '2026-12-18T10:00:05Z' }), 'o comentário do pedido foi editado; comente de novo'],
+    ];
+    for (const [agora, motivo] of casos) {
+      const r = ajustar(evento('@claude troca'), { comentario: agora });
+      assert.deepEqual(r, { rodar: false, acao: 'ignorar', motivo, rodada: null, issue: 7, pr: 9 }, motivo);
+    }
+  });
+  it('o PR da issue sem o commit do topo em 40 hex minúsculos → não roda, com a issue e o PR', () => {
+    for (const sha of [undefined, 'A'.repeat(40), `${'a'.repeat(40)}\n`]) {
+      const r = ajustar(evento('@claude troca'), { prs: [prCru({ head: { ...prCru().head, sha } })] });
+      assert.deepEqual(r, {
+        rodar: false, acao: 'ignorar', motivo: 'o PR veio sem o commit do topo', rodada: null, issue: 7, pr: 9,
+      }, String(sha));
+    }
+  });
+  it('o filtro é o mesmo do PR: estranho, bot, marcador, sem gatilho e o número do comentário', () => {
+    assert.equal(ajustar(evento('@claude oi', ESTRANHO)).motivo, 'pessoa não autorizada');
+    assert.equal(ajustar(evento('@claude oi', BOT_ACTIONS)).motivo, 'autor é bot');
+    assert.equal(ajustar(evento('<!-- esteira:bot tipo=pausa etapa=ajustar -->\n@claude oi')).motivo, 'comentário da esteira');
+    assert.equal(ajustar(evento('troca o texto')).motivo, 'sem @claude');
+    const semId = evento('@claude troca');
+    semId.payload.comment.id = '4401';
+    assert.equal(ajustar(semId).motivo, 'o evento veio sem o número do comentário');
+  });
+  it('com o PR na entrada, mas o evento numa issue, decide pela issue (o evento diz onde foi o pedido)', () => {
+    const r = decidir({
+      modo: 'ajustar', evento: evento('@claude troca'), config: CONFIG, ator: TITULAR.login, pr: prCru(),
+      comentario: comentarioDaApi(),
+    });
+    assert.deepEqual(r, { rodar: false, acao: 'ignorar', motivo: 'issue não encontrada', rodada: null, issue: 7 });
   });
 });
 
@@ -376,6 +477,13 @@ describe('unicoPrDaEsteira (o PR da issue e o PR da branch)', () => {
     assert.equal(unicoPrDaEsteira([prCru(), daIssue(7, 11, 'esteira/7-filtro-t2')], CONFIG, { issue: 7 }).motivo,
       'mais de um PR da esteira aberto para a issue #7 (#9, #11): feche os que sobram');
     assert.equal(unicoPrDaEsteira(undefined, CONFIG, { issue: 7 }).pr, null);
+  });
+  it('o mesmo PR duas vezes na lista (paginada) conta uma; dois PRs diferentes seguem sendo dois', () => {
+    const r = unicoPrDaEsteira([prCru(), doDono, prCru()], CONFIG, { issue: 7 });
+    assert.deepEqual({ numero: r.pr?.number, issue: r.issue, motivo: r.motivo }, { numero: 9, issue: 7, motivo: '' });
+    assert.equal(unicoPrDaEsteira([prCru(), prCru()], CONFIG, { branch: 'esteira/7-filtro' }).pr.number, 9);
+    assert.equal(unicoPrDaEsteira([prCru(), daIssue(7, 11, 'esteira/7-filtro-t2'), prCru()], CONFIG, { issue: 7 }).motivo,
+      'mais de um PR da esteira aberto para a issue #7 (#9, #11): feche os que sobram');
   });
   it('pela branch: só o PR daquela branch', () => {
     const lista = [prCru(), daIssue(7, 11, 'esteira/7-filtro-t2')];
@@ -1219,6 +1327,148 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
       assert.equal(r.status, 0, r.stderr);
       assert.deepEqual(r.chamadas, [], motivo);
       assert.equal(r.saidas.motivo, motivo);
+    }
+  });
+
+  const comentarioNaIssue = (texto, user = TITULAR) => comRepositorio(eventoComentario(texto, { user, numero: 7 }));
+  const prsAbertos = (pagina) => `GET ${API}/pulls?state=open&per_page=100&page=${pagina}`;
+
+  it('ajustar pela issue: lê a issue, o comentário e os PRs abertos, e roda no PR da esteira da issue', async () => {
+    const r = await rodarDecidir({
+      modo: 'ajustar',
+      evento: comentarioNaIssue('@claude troca o texto do botão'),
+      env: contrato('ajustar'),
+      rotas: {
+        [`GET ${API}/issues/7`]: issueCrua(),
+        [`GET ${API}/issues/comments/${ID_COMENTARIO}`]: comentarioDaApi(),
+        [prsAbertos(1)]: [prCru({ number: 3, user: { ...TITULAR } }), prCru()],
+        [`GET ${API}/rules/branches/trunk`]: REGRAS_OK,
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.chamadas.map((c) => `${c.metodo} ${c.caminho}`), [
+      `GET ${API}/issues/7`, `GET ${API}/issues/comments/${ID_COMENTARIO}`, prsAbertos(1),
+      `GET ${API}/rules/branches/trunk`,
+    ]);
+    assert.deepEqual(
+      {
+        rodar: r.saidas.rodar, acao: r.saidas.acao, onde: r.saidas.onde, pr: r.saidas.pr, branch: r.saidas.branch,
+        issue: r.saidas.issue, sha: r.saidas.sha,
+      },
+      { rodar: 'true', acao: 'ajustar', onde: 'issue', pr: '9', branch: 'esteira/7-filtro', issue: '7', sha: 'a'.repeat(40) },
+    );
+    assert.match(r.saidas.linha, / #7 Filtro de concluídas$/);
+  });
+
+  it('ajustar pela issue: com mais de 100 PRs abertos, o da esteira na 2ª página também é achado', async () => {
+    const pessoas = Array.from({ length: 100 }, (_, i) => prCru({ number: 100 + i, user: { ...TITULAR } }));
+    const r = await rodarDecidir({
+      modo: 'ajustar',
+      evento: comentarioNaIssue('@claude troca'),
+      env: contrato('ajustar'),
+      rotas: {
+        [`GET ${API}/issues/7`]: issueCrua(),
+        [`GET ${API}/issues/comments/${ID_COMENTARIO}`]: comentarioDaApi(),
+        [prsAbertos(1)]: pessoas,
+        [prsAbertos(2)]: [prCru()],
+        [`GET ${API}/rules/branches/trunk`]: REGRAS_OK,
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.saidas.rodar, 'true');
+    assert.equal(r.saidas.pr, '9');
+  });
+
+  it('ajustar pela issue: o PR repetido entre duas páginas (um PR aberto no meio da leitura) conta uma vez', async () => {
+    const pessoas = Array.from({ length: 99 }, (_, i) => prCru({ number: 100 + i, user: { ...TITULAR } }));
+    const r = await rodarDecidir({
+      modo: 'ajustar',
+      evento: comentarioNaIssue('@claude troca'),
+      env: contrato('ajustar'),
+      rotas: {
+        [`GET ${API}/issues/7`]: issueCrua(),
+        [`GET ${API}/issues/comments/${ID_COMENTARIO}`]: comentarioDaApi(),
+        [prsAbertos(1)]: [...pessoas, prCru()],
+        [prsAbertos(2)]: [prCru()],
+        [`GET ${API}/rules/branches/trunk`]: REGRAS_OK,
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual({ rodar: r.saidas.rodar, pr: r.saidas.pr, motivo: r.saidas.motivo }, { rodar: 'true', pr: '9', motivo: '' });
+  });
+
+  it('ajustar pela issue: issue que não existe mais (404, ou 410 da apagada) fica verde, com o motivo, sem listar os PRs', async () => {
+    for (const status of [404, 410]) {
+      const r = await rodarDecidir({
+        modo: 'ajustar',
+        evento: comentarioNaIssue('@claude troca'),
+        rotas: {
+          [`GET ${API}/issues/7`]: () => ({ status, corpo: { message: 'x' } }),
+          [`GET ${API}/issues/comments/${ID_COMENTARIO}`]: comentarioDaApi(),
+        },
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(r.chamadas.map((c) => c.caminho), [`${API}/issues/7`, `${API}/issues/comments/${ID_COMENTARIO}`], String(status));
+      assert.deepEqual({ rodar: r.saidas.rodar, motivo: r.saidas.motivo, issue: r.saidas.issue },
+        { rodar: 'false', motivo: 'issue não encontrada', issue: '7' }, String(status));
+      assert.deepEqual(r.avisos, ['::notice::ajustar: não roda (ignorar: issue não encontrada)'], String(status));
+    }
+  });
+
+  it('ajustar pela issue: fechada ou fora de esteira:pr-aberto fica verde, com o motivo, sem listar os PRs', async () => {
+    const casos = [
+      [issueCrua({ state: 'closed' }), 'issue fechada'],
+      [issueCrua({ labels: [{ name: 'esteira:proposta' }] }), 'a issue não está em esteira:pr-aberto'],
+    ];
+    for (const [issue, motivo] of casos) {
+      const r = await rodarDecidir({
+        modo: 'ajustar',
+        evento: comentarioNaIssue('@claude troca'),
+        rotas: { [`GET ${API}/issues/7`]: issue, [`GET ${API}/issues/comments/${ID_COMENTARIO}`]: comentarioDaApi() },
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(r.chamadas.map((c) => c.caminho), [`${API}/issues/7`, `${API}/issues/comments/${ID_COMENTARIO}`]);
+      assert.deepEqual({ rodar: r.saidas.rodar, motivo: r.saidas.motivo, onde: r.saidas.onde, sha: r.saidas.sha },
+        { rodar: 'false', motivo, onde: '', sha: '' }, motivo);
+      assert.deepEqual(r.avisos, [`::notice::ajustar: não roda (ignorar: ${motivo})`]);
+    }
+  });
+
+  it('ajustar pela issue: nenhum PR da esteira, ou dois, fica verde, com o motivo, sem contrato nem base', async () => {
+    const segundo = prCru({ number: 10, head: { ...prCru().head, ref: 'esteira/7-outro' } });
+    const casos = [
+      [[], 'nenhum PR da esteira aberto para a issue #7'],
+      [[prCru(), segundo], 'mais de um PR da esteira aberto para a issue #7 (#9, #10): feche os que sobram'],
+    ];
+    for (const [prs, motivo] of casos) {
+      const r = await rodarDecidir({
+        modo: 'ajustar',
+        evento: comentarioNaIssue('@claude troca'),
+        rotas: {
+          [`GET ${API}/issues/7`]: issueCrua(),
+          [`GET ${API}/issues/comments/${ID_COMENTARIO}`]: comentarioDaApi(),
+          [prsAbertos(1)]: prs,
+        },
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.chamadas.length, 3, motivo);
+      assert.deepEqual({ rodar: r.saidas.rodar, motivo: r.saidas.motivo, pr: r.saidas.pr, issue: r.saidas.issue },
+        { rodar: 'false', motivo, pr: '', issue: '7' }, motivo);
+    }
+  });
+
+  it('ajustar pela issue: erro da API ao ler a issue ou os PRs deixa o run vermelho, sem saída', async () => {
+    const erro = () => ({ status: 500, corpo: { message: 'erro' } });
+    for (const quebrada of [`GET ${API}/issues/7`, prsAbertos(1)]) {
+      const rotas = {
+        [`GET ${API}/issues/7`]: issueCrua(),
+        [`GET ${API}/issues/comments/${ID_COMENTARIO}`]: comentarioDaApi(),
+        [prsAbertos(1)]: [prCru()],
+        [quebrada]: erro,
+      };
+      const r = await rodarDecidir({ modo: 'ajustar', evento: comentarioNaIssue('@claude troca'), env: contrato('ajustar'), rotas });
+      assert.equal(r.status, 1, quebrada);
+      assert.equal(r.output, '', quebrada);
     }
   });
 

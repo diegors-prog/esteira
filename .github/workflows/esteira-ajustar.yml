@@ -1,15 +1,16 @@
 name: Esteira · ajustar (núcleo)
 
 # Workflow reutilizável, chamado pelo .github/workflows/esteira-ajustar.yml do repositório alvo (o chamador, que
-# acorda num comentário novo com @claude num PR, filtra o óbvio e põe a corrida na fila esteira-obra). Três jobs:
+# acorda num comentário novo com @claude num PR ou numa issue em esteira:pr-aberto, filtra o óbvio e põe a corrida na
+# fila esteira-obra). Três jobs:
 #   decidir  → portão, sem Claude: freio, config da branch padrão, quem comentou (responder), o gatilho, o PR da
-#              esteira, o comentário relido na API (apagado ou editado não roda), o topo do PR, contrato, credenciais
-#              e base protegida.
+#              esteira (pela issue: aberta, em esteira:pr-aberto e com um único PR da esteira aberto), o comentário
+#              relido na API (apagado ou editado não roda), o topo do PR, contrato, credenciais e base protegida.
 #   claude   → o único job com o Claude: baixa o topo do PR que o portão leu, confere o PR contra a base, grava o
 #              pedido (o texto do evento, o mesmo que passou no portão), a proposta e o PR no ajuste.md, gera o token
 #              da App de envio (só o gancho o usa, no git push) e roda o ajuste no isolamento.
 #   concluir → runner novo, sem a credencial do Claude: confere se o Claude rodou e os commits novos, comenta o
-#              resultado no PR e avisa. Na falha, comenta a pausa no PR e avisa.
+#              resultado onde o pedido foi feito (no PR ou na issue) e avisa. Na falha, comenta a pausa ali e avisa.
 # Texto de comentário, de commit e do Claude entra só como dado, por env: (nenhum ${{ }} dentro de run:).
 
 on:
@@ -343,14 +344,16 @@ jobs:
           DESDE: ${{ needs.decidir.outputs.sha }}
         run: node "$NUCLEO/scripts/caminhos.mjs" "$BASE" "$BRANCH" "$DESDE"
 
-      # Diz no PR o que aconteceu ("Ajustei" só com commit novo), com o resumo e os testes do Claude.
-      - name: Comenta o resultado no PR
+      # Diz onde o pedido foi feito (no PR ou na issue) o que aconteceu ("Ajustei" só com commit novo), com o resumo e
+      # os testes do Claude.
+      - name: Comenta o resultado
         id: ajuste
         if: steps.caminhos.outcome == 'success'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ONDE: ${{ needs.decidir.outputs.onde }}
           PR: ${{ needs.decidir.outputs.pr }}
+          ISSUE: ${{ needs.decidir.outputs.issue }}
           SHA_ANTES: ${{ needs.decidir.outputs.sha }}
           SAIDA: ${{ needs.claude.outputs.saida }}
         run: node "$NUCLEO/scripts/ajuste.mjs"
@@ -366,17 +369,18 @@ jobs:
           chat: ${{ secrets.TELEGRAM_CHAT_ID }}
           url: ${{ secrets.ESTEIRA_WEBHOOK_URL }}
 
-      # ---- falha: comenta a pausa no PR e avisa (um aviso só) ----
+      # ---- falha: comenta a pausa onde o pedido foi feito (no PR ou na issue) e avisa (um aviso só) ----
       # Pausa sempre que o comentário do resultado não saiu: falhou nos caminhos ou no comentário, ou antes deles (a base que não baixou deixa
       # os dois skipped, e olhar só o failure deixaria o run vermelho sem pausa e sem aviso).
-      - name: Pausa no PR
+      - name: Pausa
         id: pausar
         if: always() && (steps.resultado.outputs.rodou != 'true' || steps.ajuste.outcome != 'success')
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PR: ${{ needs.decidir.outputs.pr }}
+          ONDE: ${{ needs.decidir.outputs.onde }}
+          NUMERO: ${{ needs.decidir.outputs.onde == 'issue' && needs.decidir.outputs.issue || needs.decidir.outputs.pr }}
           MOTIVO: ${{ steps.resultado.outputs.rodou != 'true' && steps.resultado.outputs.motivo || steps.caminhos.outputs.motivo || steps.ajuste.outputs.motivo || 'erro inesperado no ajuste' }}
-        run: node "$NUCLEO/scripts/pausar.mjs" "$PR" ajustar "$MOTIVO"
+        run: node "$NUCLEO/scripts/pausar.mjs" "$NUMERO" ajustar "$MOTIVO"
 
       - name: Avisa a pausa
         if: always() && steps.pausar.outputs.aviso != ''
@@ -395,7 +399,7 @@ jobs:
           canal: ${{ needs.decidir.outputs.canal }}
           texto: |-
             ${{ needs.decidir.outputs.linha }}
-            O ajuste falhou e não consegui registrar a pausa no PR. Veja: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            O ajuste falhou e não consegui registrar a pausa. Veja: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat: ${{ secrets.TELEGRAM_CHAT_ID }}
           url: ${{ secrets.ESTEIRA_WEBHOOK_URL }}

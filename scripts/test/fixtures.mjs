@@ -116,6 +116,21 @@ export function prCru(extra = {}) {
   };
 }
 
+/**
+ * A issue #7 como a API devolve (GET issues/7): aberta, em esteira:pr-aberto, com o PR #9 da esteira (prCru). extra
+ * troca campos inteiros (state, labels...).
+ */
+export function issueCrua(extra = {}) {
+  return {
+    number: 7,
+    state: 'open',
+    title: 'Filtro de concluídas',
+    labels: [{ name: 'tamanho:M' }, { name: 'esteira:pr-aberto' }],
+    html_url: `https://github.com/${REPOSITORIO}/issues/7`,
+    ...extra,
+  };
+}
+
 export function saidaTriagemProposta(extra = {}) {
   return {
     acao: 'propor',

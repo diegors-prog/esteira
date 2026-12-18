@@ -176,9 +176,11 @@ describe('chamador do ajustar: o filtro barato', () => {
     assert.equal(on, '\non:\n  issue_comment:\n    types: [created]');
   });
 
-  it('só num PR, de pessoa de confiança, sem marcador da esteira e com @claude (o decidir confere tudo de novo)', () => {
-    // O contains do GitHub não diferencia maiúsculas: @Claude e @CLAUDE passam (a regra exata é a do portão).
-    assert.equal(se.replace(/\s+/g, ' ').trim(), "if: >- vars.ESTEIRA_DESLIGADA != 'true' && github.event.issue.pull_request && "
+  it('num PR ou numa issue em esteira:pr-aberto, de pessoa de confiança, sem marcador e com @claude (o decidir confere tudo)', () => {
+    // O contains do GitHub não diferencia maiúsculas: @Claude e @CLAUDE passam (a regra exata é a do portão). O label é
+    // o do evento: o portão relê a issue na API.
+    assert.equal(se.replace(/\s+/g, ' ').trim(), "if: >- vars.ESTEIRA_DESLIGADA != 'true' && (github.event.issue.pull_request || "
+      + "contains(github.event.issue.labels.*.name, 'esteira:pr-aberto')) && "
       + "github.event.comment.user.type != 'Bot' && !contains(github.event.comment.body, '<!-- esteira:bot') && "
       + `contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) && `
       + "contains(github.event.comment.body, '@claude')");

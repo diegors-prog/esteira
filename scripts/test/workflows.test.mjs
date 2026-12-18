@@ -983,7 +983,7 @@ describe('esteira-ajustar.yml', () => {
       Object.fromEntries(paresDoBloco(chaveDoJob(implementar.get('claude'), 'outputs'))));
   });
 
-  it('o concluir: resultado, a base com o histórico, os caminhos desde o topo lido e o comentário no PR; na falha, pausa no PR', () => {
+  it('o concluir: resultado, a base com o histórico, os caminhos desde o topo lido e o comentário onde foi o pedido; na falha, a pausa ali', () => {
     const concluir = lista.get('concluir');
     assert.deepEqual(idsDosPassos(concluir), ['nucleo', null, 'resultado', null, 'caminhos', 'ajuste', null, 'pausar', null, null]);
     assert.equal(valorNoPasso(passo('concluir', 'resultado'), 'if'), null);
@@ -1011,13 +1011,16 @@ describe('esteira-ajustar.yml', () => {
     assert.equal(valorNoPasso(passo('concluir', 'ajuste'), 'run'), 'node "$NUCLEO/scripts/ajuste.mjs"');
     assert.deepEqual(Object.fromEntries(envDe('concluir', 'ajuste')), {
       GITHUB_TOKEN: '${{ github.token }}', ONDE: '${{ needs.decidir.outputs.onde }}', PR: '${{ needs.decidir.outputs.pr }}',
-      SHA_ANTES: '${{ needs.decidir.outputs.sha }}', SAIDA: '${{ needs.claude.outputs.saida }}',
+      ISSUE: '${{ needs.decidir.outputs.issue }}', SHA_ANTES: '${{ needs.decidir.outputs.sha }}',
+      SAIDA: '${{ needs.claude.outputs.saida }}',
     });
     assert.equal(valorNoPasso(passo('concluir', 'pausar'), 'if'),
       "always() && (steps.resultado.outputs.rodou != 'true' || steps.ajuste.outcome != 'success')");
-    assert.equal(valorNoPasso(passo('concluir', 'pausar'), 'run'), 'node "$NUCLEO/scripts/pausar.mjs" "$PR" ajustar "$MOTIVO"');
+    assert.equal(valorNoPasso(passo('concluir', 'pausar'), 'run'), 'node "$NUCLEO/scripts/pausar.mjs" "$NUMERO" ajustar "$MOTIVO"');
+    // A pausa fica onde o pedido foi feito: na issue (o número da issue, com ONDE=issue) ou no PR.
     assert.deepEqual(Object.fromEntries(envDe('concluir', 'pausar')), {
-      GITHUB_TOKEN: '${{ github.token }}', PR: '${{ needs.decidir.outputs.pr }}',
+      GITHUB_TOKEN: '${{ github.token }}', ONDE: '${{ needs.decidir.outputs.onde }}',
+      NUMERO: "${{ needs.decidir.outputs.onde == 'issue' && needs.decidir.outputs.issue || needs.decidir.outputs.pr }}",
       MOTIVO: "${{ steps.resultado.outputs.rodou != 'true' && steps.resultado.outputs.motivo || steps.caminhos.outputs.motivo"
         + " || steps.ajuste.outputs.motivo || 'erro inesperado no ajuste' }}",
     });
@@ -1033,7 +1036,7 @@ describe('esteira-ajustar.yml', () => {
     const reserva = avisos[2].map((l) => l.trim());
     const iTexto = reserva.indexOf('texto: |-');
     assert.deepEqual(reserva.slice(iTexto + 1, iTexto + 3), ['${{ needs.decidir.outputs.linha }}',
-      'O ajuste falhou e não consegui registrar a pausa no PR. Veja: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}']);
+      'O ajuste falhou e não consegui registrar a pausa. Veja: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}']);
   });
 
   it('Node: o do núcleo no decidir e no concluir; o stack.node (saída node do decidir) no claude', () => {

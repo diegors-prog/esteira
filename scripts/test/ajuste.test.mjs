@@ -1,5 +1,5 @@
-// O fim do ajuste (ajuste.mjs) rodando de verdade, com um GitHub falso: o comentário no PR, o aviso e as falhas que
-// não publicam nada (segredo, saída fora do formato, "não consegui").
+// O fim do ajuste (ajuste.mjs) rodando de verdade, com um GitHub falso: o comentário onde o pedido foi feito (no PR
+// ou na issue), o aviso e as falhas que não publicam nada (segredo, saída fora do formato, "não consegui").
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,6 +15,7 @@ const ANTES = 'a'.repeat(40);
 const DEPOIS = 'b'.repeat(40);
 const RUN = `https://github.com/${REPOSITORIO}/actions/runs/77`;
 const LINHA = `🛠 Esteira · ${REPOSITORIO} #7 Filtro de concluídas`;
+const URL_ISSUE = `https://github.com/${REPOSITORIO}/issues/7`;
 // Montado em pedaços: o arquivo nunca traz um token com o formato inteiro.
 const TOKEN_FALSO = ['gh', 'p_', 'A1b2C3d4'.repeat(5)].join('');
 
@@ -31,6 +32,7 @@ function rodar({ saida = saidaAjuste(), topo = DEPOIS, env = {} } = {}) {
       [`GET ${API}/pulls/9`]: prCru({ head: { ...prCru().head, sha: topo } }),
       [`GET ${API}/issues/7`]: { number: 7, title: 'Filtro de concluídas' },
       [`POST ${API}/issues/9/comments`]: () => ({ status: 201, corpo: { id: 1 } }),
+      [`POST ${API}/issues/7/comments`]: () => ({ status: 201, corpo: { id: 2 } }),
     },
   });
 }
@@ -77,8 +79,12 @@ describe('ajuste.mjs (fim do ajuste, no PR)', () => {
     }
   });
 
-  it('ONDE que não é pr, ou PR que não é número: falha antes da API, sem motivo de pausa', async () => {
-    for (const env of [{ ONDE: 'issue' }, { ONDE: '' }, { PR: 'x' }, { PR: '0' }]) {
+  it('ONDE que não é pr nem issue, PR ou ISSUE (pela issue) que não é número: falha antes da API, sem motivo', async () => {
+    const envs = [
+      { ONDE: '' }, { ONDE: 'PR' }, { ONDE: 'issues' }, { PR: 'x' }, { PR: '0' },
+      { ONDE: 'issue' }, { ONDE: 'issue', ISSUE: '' }, { ONDE: 'issue', ISSUE: '7a' }, { ONDE: 'issue', ISSUE: '0' },
+    ];
+    for (const env of envs) {
       const r = await rodar({ env });
       assert.equal(r.status, 1, JSON.stringify(env));
       assert.deepEqual(r.chamadas, [], JSON.stringify(env));
@@ -99,6 +105,43 @@ describe('ajuste.mjs (fim do ajuste, no PR)', () => {
     });
     assert.equal(r.status, 1);
     assert.equal(r.saidas.aviso, undefined);
+  });
+});
+
+describe('ajuste.mjs pela issue (o pedido feito na issue)', () => {
+  const naIssue = { ONDE: 'issue', ISSUE: '7' };
+
+  it('com commit novo: comenta na issue, citando o PR, e o aviso diz "Ajustei o PR"', async () => {
+    const r = await rodar({ env: naIssue });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.chamadas.map((c) => `${c.metodo} ${c.caminho}`),
+      [`GET ${API}/pulls/9`, `GET ${API}/issues/7`, `POST ${API}/issues/7/comments`]);
+    const corpo = comentarioAjuste(saidaAjuste(), { mudou: true, runUrl: RUN, citarPr: 9 });
+    assert.deepEqual(r.chamadas[2].corpo, { body: corpo });
+    assert.match(corpo, /^\*\*Ajustei\*\*: enviei commit novo no PR #9\.$/m);
+    assert.equal(r.saidas.mudou, 'true');
+    assert.equal(r.saidas.aviso, avisoAjuste({
+      linha: LINHA, pr: 9, urlPR: prCru().html_url, mudou: true, runUrl: RUN, saida: saidaAjuste(), issue: 7, urlIssue: URL_ISSUE,
+    }));
+    assert.match(r.saidas.aviso, /^Ajustei o PR #9: /m);
+  });
+
+  it('sem commit novo: "Respondi" na issue, e o aviso aponta a issue', async () => {
+    const r = await rodar({ topo: ANTES, env: naIssue });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.saidas.mudou, 'false');
+    assert.equal(r.chamadas[2].caminho, `${API}/issues/7/comments`);
+    assert.deepEqual(r.chamadas[2].corpo, { body: comentarioAjuste(saidaAjuste(), { mudou: false, runUrl: RUN, citarPr: 9 }) });
+    assert.match(r.saidas.aviso, new RegExp(`Respondi na issue #7, sem commit novo: ${URL_ISSUE}\\.`));
+  });
+
+  it('as mesmas travas antes da API: segredo e "não consegui" não comentam nada na issue', async () => {
+    for (const saida of [saidaAjuste({ resumo: `a chave é ${TOKEN_FALSO}` }), saidaAjuste({ status: 'nao_consegui' })]) {
+      const r = await rodar({ saida, env: naIssue });
+      assert.equal(r.status, 1);
+      assert.deepEqual(r.chamadas, []);
+      assert.ok(r.saidas.motivo);
+    }
   });
 });
 

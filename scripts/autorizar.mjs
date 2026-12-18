@@ -71,7 +71,9 @@ export const MODOS_OBRA = Object.freeze(['implementar', 'ajustar', 'corrigir-ci'
  */
 export const MODOS_COM_ALVO = Object.freeze(['triagem', 'implementar']);
 
-const ESTADOS_DE_OBRA = ['esteira:implementando', 'esteira:pr-aberto', 'esteira:bloqueada'];
+/** O estado em que a issue tem o PR da esteira aberto: o único em que o ajuste pela issue roda. */
+export const ESTADO_PR_ABERTO = 'esteira:pr-aberto';
+const ESTADOS_DE_OBRA = ['esteira:implementando', ESTADO_PR_ABERTO, 'esteira:bloqueada'];
 
 function ignorar(motivo, extra = {}) {
   return { rodar: false, issue: null, motivo, acao: 'ignorar', rodada: null, ...extra };
@@ -159,10 +161,11 @@ export function filtroInicial({ modo, evento, config, ator, disparador, botsDeEn
   if (modo === 'ajustar') {
     // Só issue_comment: o comentário numa linha do código (pull_request_review_comment) roda de refs/pull/N/merge, que
     // o contrato sempre recusaria, e fica de fora (desenho 1.2).
+    // Num PR ou numa issue: o caminho sai do evento (issue.pull_request), e a decisão confere o PR ou a issue na API.
     if (nome !== 'issue_comment') return ignorar(`evento não tratado: ${nome}`);
     if (p.action !== 'created') return ignorar('ação de comentário não tratada');
-    if (!p.issue?.pull_request) return ignorar('comentário não é em PR');
-    // O número do comentário entra no caminho da API (o portão relê o comentário): só inteiro positivo.
+    // Os números do evento entram no caminho da API (o PR ou a issue, e o comentário relido): só inteiro positivo.
+    if (!Number.isSafeInteger(p.issue?.number) || p.issue.number <= 0) return ignorar('o evento veio sem o número da issue');
     if (!Number.isSafeInteger(p.comment?.id) || p.comment.id <= 0) return ignorar('o evento veio sem o número do comentário');
     if (ehBot(p.comment?.user)) return ignorar('autor é bot');
     if (temMarcadorBot(p.comment?.body)) return ignorar('comentário da esteira');
@@ -281,17 +284,38 @@ export function motivoDoComentario(comentario) {
   return '';
 }
 
-/** pr: o PR cru (GET pulls/N); comentario: o comentário do pedido, relido na API (null se não existe mais). */
-function decidirAjustar({ config, pr, comentario }) {
-  const motivo = motivoForaDaEsteira(pr, config);
-  if (motivo) return ignorar(motivo, { pr: Number.isInteger(pr?.number) ? pr.number : null });
+/**
+ * O ajuste, pelo PR ou pela issue: o evento diz onde o pedido foi feito (issue.pull_request). Nos dois, comentario é
+ * o comentário do pedido, relido na API (null se não existe mais).
+ *  - pr (pelo PR): o PR cru (GET pulls/N), que precisa ser da esteira (motivoForaDaEsteira, do lib);
+ *  - issueDaApi e prs (pela issue): a issue crua (GET issues/N) e os PRs abertos do repositório, crus.
+ */
+function decidirAjustar({ evento, config, pr, issueDaApi, prs, comentario }) {
+  const numero = evento.payload.issue.number;
+  if (evento.payload.issue.pull_request) {
+    const motivo = motivoForaDaEsteira(pr, config);
+    if (motivo) return ignorar(motivo, { pr: Number.isInteger(pr?.number) ? pr.number : null });
+    return ajusteNoTopo({ onde: 'pr', pr, issue: numeroDaBranch(pr.head.ref), comentario, base: { pr: pr.number } });
+  }
+  // Pela issue: aberta e em esteira:pr-aberto, e o PR é o único PR da esteira aberto para ela. Nenhum, ou mais de um,
+  // não roda, com o motivo (unicoPrDaEsteira, do lib).
+  const base = { issue: numero };
+  if (!issueDaApi) return ignorar('issue não encontrada', base);
+  if (issueDaApi.pull_request) return ignorar('é um PR, não uma issue', base);
+  if (issueDaApi.state !== 'open') return ignorar('issue fechada', base);
+  if (!nomesLabels(issueDaApi.labels).includes(ESTADO_PR_ABERTO)) return ignorar(`a issue não está em ${ESTADO_PR_ABERTO}`, base);
+  const escolha = unicoPrDaEsteira(prs, config, { issue: numero });
+  if (!escolha.pr) return ignorar(escolha.motivo, base);
+  return ajusteNoTopo({ onde: 'issue', pr: escolha.pr, issue: numero, comentario, base: { ...base, pr: escolha.pr.number } });
+}
+
+/** O PR da esteira já achado: confere o comentário do pedido e o topo do PR, e roda nesse topo. */
+function ajusteNoTopo({ onde, pr, issue, comentario, base }) {
   const motivoComentario = motivoDoComentario(comentario);
-  if (motivoComentario) return ignorar(motivoComentario, { pr: pr.number });
+  if (motivoComentario) return ignorar(motivoComentario, base);
   // O Claude trabalha no topo do PR que o portão leu: o job claude baixa este commit, nunca o nome da branch.
-  if (!/^[0-9a-f]{40}$/.test(String(pr.head?.sha ?? ''))) return ignorar('o PR veio sem o commit do topo', { pr: pr.number });
-  return rodar('ajustar', {
-    onde: 'pr', pr: pr.number, branch: pr.head.ref, issue: numeroDaBranch(pr.head.ref), sha: pr.head.sha,
-  });
+  if (!/^[0-9a-f]{40}$/.test(String(pr.head?.sha ?? ''))) return ignorar('o PR veio sem o commit do topo', base);
+  return rodar('ajustar', { onde, pr: pr.number, branch: pr.head.ref, issue, sha: pr.head.sha });
 }
 
 /** prs: os PRs abertos da branch, crus (GET pulls?state=open&head=...). Só o único PR da esteira da branch conta. */
@@ -336,7 +360,9 @@ export function divergenciaDaCi(workflowRun, config) {
  *  - ator: github.actor
  *  - disparador: GITHUB_TRIGGERING_ACTOR; botsDeEnvio (corrigir-ci): os bots de envio (veja filtroInicial)
  *  - issue (opcional): { numero, estado, ehPR }
- *  - pr (ajustar): o PR cru da API (GET pulls/{n})
+ *  - pr (ajustar pelo PR): o PR cru da API (GET pulls/{n})
+ *  - issueDaApi e prs (ajustar pela issue): a issue crua (GET issues/{n}) e os PRs abertos, crus
+ *  - comentario (ajustar): o comentário do pedido, relido na API (null se não existe mais)
  *  - prs (corrigir-ci): os PRs abertos da branch, crus (GET pulls?state=open&head=...)
  *  - topoAtual (corrigir-ci): sha atual da branch
  * Saída: { rodar, issue, motivo, acao, rodada, ... }
@@ -575,6 +601,19 @@ async function tituloDaIssue(numero, opcoes) {
   }
 }
 
+/**
+ * A issue do pedido de ajuste feito na issue, como está agora (número já conferido no filtro); null se ela não existe
+ * mais (404, ou 410 da issue apagada): o portão ignora, com o motivo, como uma issue fechada.
+ */
+async function lerIssue(numero) {
+  try {
+    return await gh('GET', `${caminhoRepo()}/issues/${numero}`);
+  } catch (erro) {
+    if (erro.status === 404 || erro.status === 410) return null;
+    throw erro;
+  }
+}
+
 /** O comentário do pedido de ajuste, como está agora (id já conferido no filtro); null se foi apagado. */
 async function lerComentario(id) {
   try {
@@ -642,12 +681,23 @@ async function main() {
       saidas.titulo = contexto.issue.titulo ?? '';
       saidas.linha = linhaAviso(repo(), numero, saidas.titulo);
     } else if (modo === 'ajustar') {
-      // O filtro garante um issue_comment num PR: o número da issue é o do PR. O comentário é relido agora (apagado ou
-      // editado depois do evento, não roda).
-      const pr = await gh('GET', `${caminhoRepo()}/pulls/${numeroDoEvento(evento)}`);
-      const comentario = await lerComentario(evento.payload.comment.id);
-      resultado = decidir({ modo, evento, config, ator, disparador, pr, comentario });
-      if (resultado.rodar) saidas.linha = await linhaPara(resumirPR(pr));
+      // O filtro garante um issue_comment com os dois números válidos. O comentário é relido agora (apagado ou editado
+      // depois do evento, não roda).
+      const numero = evento.payload.issue.number;
+      if (evento.payload.issue.pull_request) {
+        const pr = await gh('GET', `${caminhoRepo()}/pulls/${numero}`);
+        const comentario = await lerComentario(evento.payload.comment.id);
+        resultado = decidir({ modo, evento, config, ator, disparador, pr, comentario });
+        if (resultado.rodar) saidas.linha = await linhaPara(resumirPR(pr));
+      } else {
+        // Pela issue: os PRs abertos só são listados quando a issue pode ter o PR da esteira (aberta, em pr-aberto).
+        const issueDaApi = await lerIssue(numero);
+        const comentario = await lerComentario(evento.payload.comment.id);
+        const podeTerPr = issueDaApi?.state === 'open' && nomesLabels(issueDaApi.labels).includes(ESTADO_PR_ABERTO);
+        const prs = podeTerPr ? await paginar(`${caminhoRepo()}/pulls?state=open`) : [];
+        resultado = decidir({ modo, evento, config, ator, disparador, issueDaApi, prs, comentario });
+        if (resultado.rodar) saidas.linha = linhaAviso(repo(), numero, issueDaApi.title);
+      }
     } else {
       const wr = evento.payload.workflow_run;
       const divergencia = divergenciaDaCi(wr, config);
@@ -692,7 +742,7 @@ async function main() {
   escreverSaida('acao', resultado.acao ?? '');
   escreverSaida('rodada', resultado.rodada ?? '');
   escreverSaida('pr', resultado.pr ?? '');
-  // ajustar: onde o pedido foi feito (pr), onde o resultado e a pausa são comentados.
+  // ajustar: onde o pedido foi feito (pr ou issue), onde o resultado e a pausa são comentados.
   escreverSaida('onde', resultado.onde ?? '');
   escreverSaida('branch', resultado.branch ?? '');
   // O ajustar passa esta lista ao include_comments_by_actor: só comentários dessas pessoas entram no prompt.
