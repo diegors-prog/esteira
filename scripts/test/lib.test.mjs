@@ -163,7 +163,8 @@ describe('truncar e 1ª linha dos avisos', () => {
     assert.throws(() => linhaAvisoPR(3, 'feat: x'), { message: ERRO_REPOSITORIO });
   });
   it('número fora de inteiro positivo lança', () => {
-    for (const numero of [0, -1, '12a', 1.5, '', null, undefined, '0012', 'x', 12345678901]) {
+    // 2 ** 53 passa do inteiro seguro do JavaScript, o teto do inteiroPositivo.
+    for (const numero of [0, -1, '12a', 1.5, '', null, undefined, '0012', 'x', 2 ** 53]) {
       assert.throws(() => linhaAviso(REPOSITORIO, numero, 'T'), /número inválido/, String(numero));
       assert.throws(() => linhaAvisoPR(REPOSITORIO, numero, 'T'), /número inválido/, String(numero));
     }
@@ -254,9 +255,24 @@ describe('permissões e números', () => {
   });
   it('inteiroPositivo só aceita número de verdade', () => {
     assert.equal(inteiroPositivo('12'), 12);
+    assert.equal(inteiroPositivo(' 12 '), 12);
     assert.throws(() => inteiroPositivo('12; rm -rf /'));
     assert.throws(() => inteiroPositivo('0'));
     assert.throws(() => inteiroPositivo(''));
+    // Os dois últimos são dígitos de outras escritas (arábicos e de largura cheia): só 0-9 contam.
+    for (const torto of ['01', '+1', '-1', '1.0', '1e3', '0x10', '1 2', '\u0661\u0662', '\uFF11\uFF12']) {
+      assert.throws(() => inteiroPositivo(torto), /inválido/, torto);
+    }
+  });
+  it('inteiroPositivo aceita os ids grandes do GitHub, até o inteiro seguro do JavaScript', () => {
+    // O run da CI que falhou na fumaça em 19/12/2026 tinha 11 dígitos, e os ids de job já têm 12.
+    assert.equal(inteiroPositivo('50534401654', 'RUN_ID'), 50534401654);
+    assert.equal(inteiroPositivo('155928088307'), 155928088307);
+    assert.equal(inteiroPositivo(String(Number.MAX_SAFE_INTEGER)), Number.MAX_SAFE_INTEGER);
+    // Depois dele o Number arredonda (9007199254740993 viraria 9007199254740992): recusa em vez de trocar o número.
+    assert.throws(() => inteiroPositivo('9007199254740992'), /inválido/);
+    assert.throws(() => inteiroPositivo('9007199254740993'), /inválido/);
+    assert.throws(() => inteiroPositivo('9'.repeat(400)), /inválido/);
   });
 });
 

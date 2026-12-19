@@ -495,6 +495,28 @@ describe('preparar-claude: corrigir-ci', () => {
     assert.doesNotMatch(r.saidas.claude_args, /--json-schema/);
   });
 
+  it('run e job com ids do tamanho de hoje (11 e 12 dígitos): prepara, e a API recebe os ids inteiros', async () => {
+    // O teto antigo, de 10 dígitos, pausou a prova do corrigir-ci na fumaça em 19/12/2026, com o run 50534401654.
+    const run = '50534401654';
+    const job = 155928088307;
+    const r = await rodarPreparar({
+      fluxo: 'corrigir-ci',
+      env: { RUN_ID: run },
+      rotas: (urlDoLog) => ({
+        [`GET ${API}/actions/runs/${run}/jobs?filter=latest&per_page=100&page=1`]: { total_count: 1, jobs: [{ ...JOBS[0], id: job }] },
+        [`GET ${API}/actions/jobs/${job}/logs`]: () => ({ status: 302, cabecalhos: { Location: `${urlDoLog}/log/${job}` }, texto: '' }),
+      }),
+      rotasDoLog: { [`GET /log/${job}`]: () => ({ texto: LOG }) },
+    });
+    pronto(r);
+    assert.deepEqual(r.chamadas, [
+      `GET ${API}/actions/runs/${run}/jobs?filter=latest&per_page=100&page=1`,
+      `GET ${API}/actions/jobs/${job}/logs`,
+    ]);
+    assert.match(r.contexto, /^# CI que falhou \(run 50534401654\)\n/);
+    assert.match(r.contexto, /AssertionError: 1 !== 2\n```\n$/);
+  });
+
   it('log maior que o teto de bytes: só o fim chega, mesmo quando a limpeza encolheria o resto', async () => {
     // Quase tudo é cor, que some na limpeza: sem o corte em bytes na leitura, o começo caberia no contexto.
     const cor = `${ESC}[0m`;
@@ -660,6 +682,8 @@ describe('preparar-claude: funções', () => {
     assert.deepEqual(lerEntrada('ajustar', { ...obra, ONDE: 'issue', PR: '12', ISSUE: '7', GITHUB_EVENT_PATH: '/e.json' }, CONFIG),
       { onde: 'issue', pr: 12, issue: 7, branch: BRANCH, base: 'trunk', eventoPath: '/e.json' });
     assert.deepEqual(lerEntrada('corrigir-ci', { ...obra, PR: '12', RUN_ID: '99' }, CONFIG), { pr: 12, runId: 99, branch: BRANCH, base: 'trunk' });
+    assert.deepEqual(lerEntrada('corrigir-ci', { ...obra, PR: '12', RUN_ID: '50534401654' }, CONFIG),
+      { pr: 12, runId: 50534401654, branch: BRANCH, base: 'trunk' });
     assert.throws(() => lerEntrada('triagem', { ISSUE: '7' }, CONFIG), /RODADA/);
     assert.throws(() => lerEntrada('implementar', { ...obra, BASE: 'main', ISSUE: '7', PROPOSTA_HASH: HASH }, CONFIG), /base da obra/);
     assert.throws(() => lerEntrada('implementar', { ...obra, BASE: 'trunk ', ISSUE: '7', PROPOSTA_HASH: HASH }, CONFIG), /base da obra/);

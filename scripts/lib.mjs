@@ -210,10 +210,16 @@ export function ehPessoaDaConfig(config, login) {
   return Object.keys(config?.pessoas ?? {}).some((nome) => nome.toLowerCase() === alvo);
 }
 
+/**
+ * O número de um texto só de dígitos, sem zero à esquerda: issue, PR, rodada, run. Sem teto de dígitos: os ids do
+ * GitHub já passam de 10 (o run da CI que falhou tinha 11 em 19/12/2026, e o teto antigo, de 10, pausou o corrigir-ci).
+ * O limite é o inteiro seguro do JavaScript, o mesmo que o portão confere no número do run (Number.isSafeInteger).
+ */
 export function inteiroPositivo(valor, nome = 'número') {
   const texto = String(valor ?? '').trim();
-  if (!/^[1-9]\d{0,9}$/.test(texto)) throw new Error(`${nome} inválido: "${texto.slice(0, 20)}"`);
-  return Number(texto);
+  const numero = /^[1-9]\d*$/.test(texto) ? Number(texto) : NaN;
+  if (!Number.isSafeInteger(numero)) throw new Error(`${nome} inválido: "${texto.slice(0, 20)}"`);
+  return numero;
 }
 
 // ---------------------------------------------------------------------------
