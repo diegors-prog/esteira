@@ -215,8 +215,11 @@ jobs:
           echo "pronto=true" >> "$GITHUB_OUTPUT"
 
       # O GITHUB_TOKEN só de leitura do job vai para o action, que pula a troca OIDC: nenhum job pede o token OIDC. A
-      # sessão do Claude não recebe token de escrita: o push é do gancho, com o token da App. Quem comentou é uma
-      # pessoa (o portão recusa bot): sem allowed_bots, o action não aceita bot nenhum.
+      # sessão do Claude não recebe token de escrita: o push é do gancho, com o token da App. O allowed_bots, com o bot
+      # da App de envio, é o que o push do gancho precisa: com ele, o action entrega ao git um ajudante de credencial
+      # que lê o GH_TOKEN, onde o gancho põe o token da App; sem ele, o action grava o próprio token, só de leitura, na
+      # URL do origin, e o GitHub recusa o push (foi assim que a primeira prova do ajustar pausou, em 19/12/2026). A
+      # lista não deixa ninguém novo disparar o ajuste: quem comentou é sempre uma pessoa (o portão recusa bot).
       - name: Claude ajusta o PR
         id: claude
         if: steps.token.outputs.pronto == 'true'
@@ -232,6 +235,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          allowed_bots: ${{ needs.decidir.outputs.app_slug }}[bot]
           prompt: ${{ steps.preparar.outputs.prompt }}
           claude_args: ${{ steps.preparar.outputs.claude_args }}
 

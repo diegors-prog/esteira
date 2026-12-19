@@ -243,11 +243,19 @@ describe('workflows do núcleo', () => {
         assert.match(corpo, /^\s+prompt: \$\{\{ steps\.preparar\.outputs\.prompt \}\}$/m);
         assert.match(corpo, /^\s+claude_args: \$\{\{ steps\.preparar\.outputs\.claude_args \}\}$/m);
         // Os bots que podem ter disparado o run: fixos (o github-actions[bot] do desbloquear); no corrigir-ci, a App
-        // de envio do config, que fez o push que a CI testou (o slug é validado no config); no ajustar, nenhum (quem
-        // comentou é uma pessoa: o portão recusa bot).
-        if (fluxo === 'corrigir-ci') assert.match(corpo, /^\s+allowed_bots: \$\{\{ needs\.decidir\.outputs\.app_slug \}\}\[bot\]$/m);
-        else if (fluxo === 'ajustar') assert.doesNotMatch(corpo, /allowed_bots/);
-        else assert.match(corpo, /^\s+allowed_bots: '[a-z0-9-]+\[bot\](,[a-z0-9-]+\[bot\])*'$/m);
+        // de envio do config, que fez o push que a CI testou (o slug é validado no config); no ajustar, também a App de
+        // envio, embora quem comentou seja sempre uma pessoa (o portão recusa bot). Nas obras, o allowed_bots é também
+        // o que o push do gancho precisa: com ele, o action entrega ao git um ajudante de credencial que lê o GH_TOKEN,
+        // onde o gancho põe o token da App; sem ele, grava o próprio token, só de leitura, na URL do origin, e o GitHub
+        // recusa o push (a primeira prova do ajustar, em 19/12/2026, pausou assim).
+        if (MODOS_OBRA.includes(fluxo)) {
+          assert.match(corpo, /^\s+allowed_bots: \S/m, `${fluxo}: sem allowed_bots, o GitHub recusa o push do gancho`);
+        }
+        if (fluxo === 'corrigir-ci' || fluxo === 'ajustar') {
+          assert.match(corpo, /^\s+allowed_bots: \$\{\{ needs\.decidir\.outputs\.app_slug \}\}\[bot\]$/m);
+        } else {
+          assert.match(corpo, /^\s+allowed_bots: '[a-z0-9-]+\[bot\](,[a-z0-9-]+\[bot\])*'$/m);
+        }
         // Nas obras, o Claude só roda com o token da App guardado (que só roda com o isolamento pronto).
         const depois = MODOS_OBRA.includes(fluxo) ? 'token' : 'isolamento';
         assert.equal(valorNoPasso(passo, 'if'), `steps.${depois}.outputs.pronto == 'true'`);
@@ -963,7 +971,7 @@ describe('esteira-ajustar.yml', () => {
     assert.deepEqual(Object.fromEntries(entradasDoPasso(iso)), { bwrap: 'obrigatorio', gancho: 'sim' });
   });
 
-  it('o Claude: só com o token da App guardado, vendo só a branch, a base e o commit, sem aceitar bot nenhum', () => {
+  it('o Claude: só com o token da App guardado, vendo só a branch, a base e o commit, e com o bot da App (pelo push do gancho)', () => {
     const claude = passo('claude', 'claude');
     assert.equal(valorNoPasso(claude, 'if'), "steps.token.outputs.pronto == 'true'");
     assert.equal(valorNoPasso(claude, 'timeout-minutes'), '35');
@@ -974,7 +982,8 @@ describe('esteira-ajustar.yml', () => {
     });
     assert.deepEqual(Object.fromEntries(entradasDoPasso(claude)), {
       claude_code_oauth_token: '${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}', github_token: '${{ github.token }}',
-      prompt: '${{ steps.preparar.outputs.prompt }}', claude_args: '${{ steps.preparar.outputs.claude_args }}',
+      allowed_bots: '${{ needs.decidir.outputs.app_slug }}[bot]', prompt: '${{ steps.preparar.outputs.prompt }}',
+      claude_args: '${{ steps.preparar.outputs.claude_args }}',
     });
   });
 
