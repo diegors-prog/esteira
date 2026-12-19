@@ -38,7 +38,10 @@ export const PADROES_SEGREDO = Object.freeze([
     nome: 'chave da Anthropic',
     regex: /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{10,}|sk-ant-(?=[A-Za-z0-9_-]{0,199}?[A-Z])[A-Za-z0-9_-]{40,}/,
   },
-  { nome: 'token do GitHub', regex: /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}/ },
+  // Também o formato de 2026 do token da App, ghs_<id da App>_<JWT>. O JWT de dentro já cai no "JWT" abaixo, mas só
+  // se o cabeçalho dele começar como o de sempre; esta regra não depende disso. Nada vem depois da classe com {20,}:
+  // com um "." depois dela, a busca fica quadrática com "ghs_1_" repetido (64 KB levam mais de 1 s).
+  { nome: 'token do GitHub', regex: /(?<![A-Za-z0-9])gh[pousr]_(?:[A-Za-z0-9]{20,}|[0-9]{1,20}_[A-Za-z0-9_-]{20,})/ },
   { nome: 'token fino do GitHub', regex: /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}/ },
   // De trás para a frente: começa no "." e só ali confere o cabeçalho, então cada trecho é lido uma vez. A forma
   // direta, que começa em cada "eyJ", relê o resto do trecho a cada um e fica quadrática ("_eyJ" repetido).

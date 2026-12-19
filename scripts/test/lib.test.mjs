@@ -625,14 +625,39 @@ describe('acharSegredos', () => {
     assert.deepEqual(acharSegredos(`x${token}`), []);
     assert.deepEqual(acharSegredos(`o robot${token}, o chatbot${token} e o x-bot${token}`), []);
   });
+  it('o token da App no formato de 2026 (ghs_<id da App>_<JWT>) é achado pelo prefixo, com ou sem o JWT de cabeçalho comum', () => {
+    const jwt = `ey${'J'}${repetir('h', 30)}.ey${'J'}${repetir('p', 300)}.${repetir('s-_', 28)}`;
+    const outro = `${repetir('Hq-_', 9)}.${repetir('Pz_-', 75)}.${repetir('s-_', 28)}`;
+    assert.deepEqual(acharSegredos(`texto antes gh${'s'}_1234567_${jwt} texto depois`), ['token do GitHub', 'JWT']);
+    assert.deepEqual(acharSegredos(`texto antes gh${'s'}_1234567_${outro} texto depois`), ['token do GitHub']);
+    assert.deepEqual(acharSegredos(`GH_TOKEN=gh${'s'}_42_${outro}`), ['token do GitHub']);
+    assert.deepEqual(acharSegredos(`gh${'s'}_1_${repetir('a', 20)}`), ['token do GitHub'], 'na borda: 20 depois do número');
+    assert.deepEqual(acharSegredos(JSON.stringify({ como: `passo\ngh${'s'}_42_${outro}` })), ['token do GitHub']);
+  });
+  it('formato de 2026: sem o número da App, com o trecho curto ou com letra grudada antes, não conta', () => {
+    for (const texto of [`gh${'s'}_1_${repetir('a', 19)}`, `gh${'s'}_x_${repetir('a', 30)}`, `gh${'s'}__${repetir('a', 30)}`,
+      `agh${'s'}_1_${repetir('a', 30)}`, `gh${'s'}_1_${repetir('a', 5)}.${repetir('b', 30)}`]) {
+      assert.deepEqual(acharSegredos(texto), [], texto);
+    }
+  });
   it('não fica quadrático: 256 KB hostis levam menos de 2 s', () => {
-    for (const peca of ['_eyJ', '-eyJ', 'eyJ.', 'sk-ant-', 'sk-proj-a', '<!--', '%25', '\\u00', 'fixes:', '<wbr', '<WBR x']) {
+    for (const peca of ['_eyJ', '-eyJ', 'eyJ.', 'sk-ant-', 'sk-proj-a', '<!--', '%25', '\\u00', 'fixes:', '<wbr', '<WBR x',
+      `gh${'s'}_1_a.`, `gh${'s'}_${'1'.repeat(25)}_`, `gh${'s'}_1_${'a'.repeat(19)}.`]) {
       const texto = `${peca.repeat(Math.ceil((256 * 1024) / peca.length))}.eyJ`;
       const inicio = performance.now();
       acharSegredos(texto);
       const ms = performance.now() - inicio;
       assert.ok(ms < 2000, `${JSON.stringify(peca)}: ${Math.round(ms)} ms`);
     }
+  });
+  it('não fica quadrático no formato de 2026: "ghs_1_" repetido, sem ponto no fim, leva menos de 2 s', () => {
+    // Sem ponto depois, a regra do token da App para no primeiro achado; com um "." exigido depois do trecho, cada
+    // "ghs_1_" releria o resto do texto.
+    const texto = `${`gh${'s'}_1_`.repeat(Math.ceil((256 * 1024) / 6))}!`;
+    const inicio = performance.now();
+    assert.deepEqual(acharSegredos(texto), ['token do GitHub']);
+    const ms = performance.now() - inicio;
+    assert.ok(ms < 2000, `${Math.round(ms)} ms`);
   });
   it('texto comum passa, também como JSON', () => {
     assert.deepEqual(acharSegredos('Adiciona filtro de concluídas em src/tarefas.js (#12). Testes: 42 ok.'), []);

@@ -18,8 +18,10 @@ const passoDe = (arquivo, id) => passos(jobs(ler(arquivo)).get('claude') ?? []).
 const OBRAS = workflows().filter((w) => passoDe(w, 'app'));
 const SHELL = '/usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}';
 
-// Só letras, números e "_", como o token de verdade (sem o prefixo dele, que os varredores de segredo procuram).
+// Só letras, números e "_", como o token de antes de 2026 (sem o prefixo dele, que os varredores de segredo procuram).
 const VALIDO = `teste_${'A1b2C3d4'.repeat(4)}`;
+// O formato de 2026 (ghs_<id da App>_<JWT>, uns 520 caracteres), com o ponto e o hífen do JWT. Também sem o prefixo.
+const NOVO = `teste_1234567_${'Ab-9_x'.repeat(6)}.${'cD_8-y'.repeat(63)}.${'Ef9-_z'.repeat(14)}`;
 const SLUG = 'app-de-teste';
 
 /** O passo do job claude e o corpo do run dele, sem o recuo. */
@@ -86,15 +88,17 @@ describe('token da App de envio · comportamento', { skip: PODE_RODAR ? false : 
     APP: 'success', TOKEN: VALIDO, SLUG, SLUG_CONFIG: SLUG, ...opcoes,
   }, extra);
 
-  /** Recusou: passo verde, pronto=false com o motivo, nenhum arquivo e o token em lugar nenhum. */
-  function recusou(r, motivo) {
+  /** Recusou: passo verde, pronto=false com o motivo, nenhum arquivo e o token (o dado, se longo) em lugar nenhum. */
+  function recusou(r, motivo, token = VALIDO) {
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(r.linhas, ['pronto=false', `motivo=${motivo}`]);
     assert.ok(!existsSync(r.arquivo), 'nenhum arquivo de token');
-    assert.ok(![r.stdout, r.stderr, ...r.linhas].some((t) => t.includes(VALIDO)), 'o token não aparece');
+    const vazou = (t) => t.includes(VALIDO) || (token.length >= 20 && t.includes(token));
+    assert.ok(![r.stdout, r.stderr, ...r.linhas].some(vazou), 'o token não aparece');
   }
 
-  const FORMATO = 'o token da App de envio veio num formato inesperado';
+  const CARACTERE = 'o token da App de envio veio num formato inesperado (um caractere que o núcleo não aceita)';
+  const TAMANHO = (n) => `o token da App de envio veio num formato inesperado (${n} caracteres; o núcleo aceita de 20 a 4096)`;
 
   it('guarda o token: só o token e a quebra de linha, modo 600, e o gancho lê exatamente ele', async () => {
     const r = await guardar();
@@ -106,6 +110,17 @@ describe('token da App de envio · comportamento', { skip: PODE_RODAR ? false : 
     assert.ok(![r.stdout, r.stderr].some((t) => t.includes(VALIDO)), 'o token não vai para o log');
   });
 
+  it('guarda o token no formato de 2026 (ghs_<id da App>_<JWT>, uns 520 caracteres), e o gancho lê exatamente ele', async () => {
+    assert.ok(NOVO.length > 500 && /[.]/.test(NOVO) && /-/.test(NOVO), 'o caso de teste tem a cara do formato novo');
+    const r = await guardar({ TOKEN: NOVO });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.linhas, ['pronto=true']);
+    assert.equal(readFileSync(r.arquivo, 'utf8'), `${NOVO}\n`);
+    assert.equal(statSync(r.arquivo).mode & 0o777, 0o600);
+    assert.equal(tokenDeEnvio({ RUNNER_TEMP: r.temp }), NOVO);
+    assert.ok(![r.stdout, r.stderr].some((t) => t.includes(NOVO)), 'o token não vai para o log');
+  });
+
   it('um arquivo que sobrou é trocado, não emendado, e volta ao modo 600', async () => {
     const r = await guardar({}, { tokenAntigo: `antigo_${'x'.repeat(30)}\n` });
     assert.deepEqual(r.linhas, ['pronto=true']);
@@ -113,8 +128,8 @@ describe('token da App de envio · comportamento', { skip: PODE_RODAR ? false : 
     assert.equal(statSync(r.arquivo).mode & 0o777, 0o600);
   });
 
-  it('nas bordas do tamanho (20 e 255) guarda, e o gancho aceita o mesmo', async () => {
-    for (const token of ['a'.repeat(20), 'B'.repeat(255)]) {
+  it('nas bordas do tamanho (20 e 4096), e com ponto, hífen e "_" depois do 1º caractere: guarda, e o gancho aceita o mesmo', async () => {
+    for (const token of ['a'.repeat(20), 'B'.repeat(4096), `9${'-'.repeat(19)}`, `Z${'.'.repeat(19)}`, `q${'_'.repeat(19)}`]) {
       const r = await guardar({ TOKEN: token });
       assert.deepEqual(r.linhas, ['pronto=true'], `${token.length}`);
       assert.equal(tokenDeEnvio({ RUNNER_TEMP: r.temp }), token);
@@ -138,20 +153,25 @@ describe('token da App de envio · comportamento', { skip: PODE_RODAR ? false : 
   });
 
   it('o que o gancho recusaria, o passo recusa antes, com o motivo certo', async () => {
-    const ruins = [
-      '', 'a'.repeat(19), 'a'.repeat(256), `${VALIDO}-x`, `${VALIDO} x`, `${VALIDO}\nlinha2`, `${VALIDO}ção`,
-      `${VALIDO}$(id)`, `${VALIDO}*`, `${VALIDO}[a]`, `'${VALIDO}'`,
+    // Começo que não é letra nem número, ou um caractere fora de letras, números, "_", "." e "-": quebraria o arquivo,
+    // o ambiente do push ou o cabeçalho. Vem antes do tamanho: longo demais e com caractere ruim diz o caractere.
+    const porCaractere = [
+      `-${VALIDO}`, `.${VALIDO}`, `_${VALIDO}`, `${VALIDO} x`, `${VALIDO}\nlinha2`, `${VALIDO}ção`, `${VALIDO}$(id)`,
+      `${VALIDO}*`, `${VALIDO}[a]`, `'${VALIDO}'`, `${VALIDO}/x`, `${VALIDO}:x`, `${VALIDO}@x`, `${VALIDO}+x`, `${VALIDO}=`,
+      `${VALIDO}%2e`, `${NOVO}=`, `${'a'.repeat(4096)}!`,
     ];
-    for (const TOKEN of ruins) {
+    const porTamanho = ['', 'a'.repeat(19), 'a'.repeat(4097), `${NOVO}${'x'.repeat(4097 - NOVO.length)}`];
+    const casos = [...porCaractere.map((t) => [t, CARACTERE]), ...porTamanho.map((t) => [t, TAMANHO(t.length)])];
+    for (const [TOKEN, motivo] of casos) {
       const r = await guardar({ TOKEN });
-      recusou(r, FORMATO);
+      recusou(r, motivo, TOKEN);
       writeFileSync(r.arquivo, `${TOKEN}\n`);
-      assert.equal(tokenDeEnvio({ RUNNER_TEMP: r.temp }), '', `o gancho também recusa ${JSON.stringify(TOKEN)}`);
+      assert.equal(tokenDeEnvio({ RUNNER_TEMP: r.temp }), '', `o gancho também recusa ${JSON.stringify(TOKEN.slice(0, 40))}`);
     }
   });
 
   it('com espaço em volta, que o gancho apararia: o passo recusa (o action nunca manda assim)', async () => {
-    for (const TOKEN of [`${VALIDO}\n`, ` ${VALIDO}`, `${VALIDO}\t`]) recusou(await guardar({ TOKEN }), FORMATO);
+    for (const TOKEN of [`${VALIDO}\n`, ` ${VALIDO}`, `${VALIDO}\t`]) recusou(await guardar({ TOKEN }), CARACTERE);
   });
 
   it('sem a pasta do gancho: recusa sem criar nada', async () => {
@@ -188,6 +208,20 @@ describe('token da App de envio · comportamento', { skip: PODE_RODAR ? false : 
       assert.equal(cabecalhos.authorization, `Bearer ${VALIDO}`);
       assert.equal(cabecalhos.accept, 'application/vnd.github+json');
       assert.equal(cabecalhos['x-github-api-version'], '2022-11-28');
+    } finally {
+      await api.fechar();
+    }
+  });
+
+  it('revoga também o token no formato de 2026: o cabeçalho leva os uns 520 caracteres inteiros', async () => {
+    const api = await servidor(204);
+    try {
+      const r = await rodar('revogar', { TOKEN: NOVO, GITHUB_API_URL: api.url }, { tokenAntigo: `${NOVO}\n` });
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(!existsSync(r.arquivo));
+      assert.equal(r.stdout, '');
+      assert.equal(api.pedidos.length, 1);
+      assert.equal(api.pedidos[0].cabecalhos.authorization, `Bearer ${NOVO}`);
     } finally {
       await api.fechar();
     }

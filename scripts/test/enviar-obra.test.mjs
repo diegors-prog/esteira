@@ -929,8 +929,17 @@ describe('enviar-obra: códigos no arquivo de resultado', () => {
     assert.equal(tokenDeEnvio({ RUNNER_TEMP: temp }), '');
     writeFileSync(arquivo, `ghs_${'a'.repeat(36)}\n`);
     assert.equal(tokenDeEnvio({ RUNNER_TEMP: temp }), `ghs_${'a'.repeat(36)}`);
-    writeFileSync(arquivo, 'token com espaço e quebra\nde linha');
-    assert.equal(tokenDeEnvio({ RUNNER_TEMP: temp }), '');
+    // O formato de 2026, ghs_<id da App>_<JWT> (uns 520 caracteres, com o ponto e o hífen do JWT), montado em pedaços.
+    const novo = `gh${'s'}_1234567_${'Ab-9_x'.repeat(6)}.${'cD_8-y'.repeat(63)}.${'Ef9-_z'.repeat(14)}`;
+    writeFileSync(arquivo, `${novo}\n`);
+    assert.equal(tokenDeEnvio({ RUNNER_TEMP: temp }), novo);
+    writeFileSync(arquivo, 'x'.repeat(4096));
+    assert.equal(tokenDeEnvio({ RUNNER_TEMP: temp }), 'x'.repeat(4096));
+    for (const ruim of ['token com espaço e quebra\nde linha', 'x'.repeat(4097), 'x'.repeat(19), `-${novo}`, `.${novo}`,
+      `${novo}=`, `${novo}/x`]) {
+      writeFileSync(arquivo, ruim);
+      assert.equal(tokenDeEnvio({ RUNNER_TEMP: temp }), '', JSON.stringify(ruim.slice(0, 30)));
+    }
     assert.equal(tokenDeEnvio({}), '');
   });
 });
