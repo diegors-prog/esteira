@@ -257,11 +257,14 @@ jobs:
             falha "a chave ESTEIRA_APP_PRIVATE_KEY não é da App do app.slug do config"
           fi
           # O mesmo formato que o gancho aceita (tokenDeEnvio): o que ele recusaria falha aqui, com o motivo certo.
+          # Desde 2026 o token da App é ghs_<id da App>_<JWT>, de uns 520 caracteres, com o ponto e o hífen do JWT. O
+          # núcleo o trata como opaco: só recusa o que quebraria o arquivo, o ambiente do push ou o cabeçalho.
           case "$TOKEN" in
-            *[!A-Za-z0-9_]*) falha "o token da App de envio veio num formato inesperado" ;;
+            [!A-Za-z0-9]* | *[!A-Za-z0-9_.-]*)
+              falha "o token da App de envio veio num formato inesperado (um caractere que o núcleo não aceita)" ;;
           esac
-          if [ "${#TOKEN}" -lt 20 ] || [ "${#TOKEN}" -gt 255 ]; then
-            falha "o token da App de envio veio num formato inesperado"
+          if [ "${#TOKEN}" -lt 20 ] || [ "${#TOKEN}" -gt 4096 ]; then
+            falha "o token da App de envio veio num formato inesperado (${#TOKEN} caracteres; o núcleo aceita de 20 a 4096)"
           fi
           pasta="$RUNNER_TEMP/esteira-gancho"
           umask 077

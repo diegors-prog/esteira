@@ -308,7 +308,11 @@ export function registrarCodigo(chave, valor, env = process.env) {
   }
 }
 
-/** Token de envio (App própria), lido do arquivo que um passo antes do Claude gravou; '' quando não há. */
+/**
+ * Token de envio (App própria), lido do arquivo que um passo antes do Claude gravou; '' quando não há. O mesmo formato
+ * que o passo "token" das obras confere antes de gravar. Desde 2026 o token da App é ghs_<id da App>_<JWT>, de uns 520
+ * caracteres, com o ponto e o hífen do JWT: opaco, só sem o que quebraria o ambiente do push.
+ */
 export function tokenDeEnvio(env = process.env) {
   const pasta = pastaDoGancho(env);
   if (!pasta) return '';
@@ -316,7 +320,7 @@ export function tokenDeEnvio(env = process.env) {
   if (!existsSync(arquivo)) return '';
   try {
     const token = readFileSync(arquivo, 'utf8').trim();
-    return /^[A-Za-z0-9_]{20,255}$/.test(token) ? token : '';
+    return /^[A-Za-z0-9][A-Za-z0-9_.-]{19,4095}$/.test(token) ? token : '';
   } catch {
     return '';
   }
