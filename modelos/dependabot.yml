@@ -1,0 +1,23 @@
+# Esteira · Dependabot. Vai em .github/dependabot.yml (junte com o seu, se já tiver um).
+# As versões novas do núcleo chegam como 1 PR só, com os 5 chamadores, cada um com o SHA da tag e o "# vX.Y.Z". Com o
+# núcleo em 0.x, só as correções (patch) vêm por aqui: uma versão minor pode mudar o contrato dos chamadores e vem
+# com instruções no CHANGELOG do núcleo. As outras actions do repositório vêm num PR separado, 3 dias depois de
+# saírem (dá tempo de uma versão ruim ser retirada).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: daily
+    groups:
+      esteira:
+        patterns: ["diegors-prog/esteira/*"]
+      actions:
+        patterns: ["*"]
+        exclude-patterns: ["diegors-prog/esteira/*"]
+    cooldown:
+      default-days: 3
+      exclude: ["diegors-prog/esteira/*"]
+    ignore:
+      - dependency-name: "diegors-prog/esteira/*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

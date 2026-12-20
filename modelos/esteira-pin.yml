@@ -1,0 +1,92 @@
+name: esteira-pin
+
+# Esteira · conferência do pin. Vai em .github/workflows/esteira-pin.yml, sem mudar nada.
+# Confere, antes do merge, que os 5 chamadores da esteira apontam para o commit de uma tag oficial do núcleo, todos o
+# mesmo, no formato uses: diegors-prog/esteira/.github/workflows/esteira-<nome>.yml@<SHA de 40> # vX.Y.Z, e que nenhum
+# outro workflow usa o núcleo. Um commit que só existe num fork também resolve pelo nome do núcleo ("impostor
+# commit"), e um núcleo impostor não se confere sozinho: por isso a conferência mora no seu repositório, sem segredo.
+# O check esteira-pin precisa estar nos checks obrigatórios do ruleset da base e em ci.checks do .esteira/config.json.
+# Só no push, como a CI: o PR da esteira é aberto pelo GITHUB_TOKEN, e o check do push aparece no PR (mesmo commit).
+on:
+  push:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  esteira-pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Baixa o código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Numa tag anotada, o ls-remote só mostra o commit na linha "^{}", e só quando ela é pedida pelo nome; numa tag
+      # simples, a própria linha da tag é o commit. Por isso as duas linhas são pedidas e comparadas pelo nome exato.
+      - name: Os chamadores apontam para o commit de uma tag oficial do núcleo
+        run: |
+          set -eu
+          nucleo=https://github.com/diegors-prog/esteira
+          largo="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?diegors-prog/esteira/"
+          sha_comum=''
+          tag_comum=''
+          for nome in triagem implementar ajustar corrigir-ci guarda; do
+            f=".github/workflows/esteira-$nome.yml"
+            if [ ! -f "$f" ]; then
+              echo "::error file=$f::chamador não encontrado"
+              exit 1
+            fi
+            n=$(grep -ciE "$largo" "$f" || true)
+            if [ "$n" != 1 ]; then
+              echo "::error file=$f::esperava 1 uses do núcleo, achei $n"
+              exit 1
+            fi
+            linha=$(grep -iE "$largo" "$f")
+            regra="^[[:space:]]+uses: diegors-prog/esteira/\.github/workflows/esteira-$nome\.yml@([0-9a-f]{40}) # (v[0-9]+\.[0-9]+\.[0-9]+)$"
+            sha=$(printf '%s\n' "$linha" | sed -nE "s|$regra|\1|p")
+            tag=$(printf '%s\n' "$linha" | sed -nE "s|$regra|\2|p")
+            if [ -z "$sha" ] || [ -z "$tag" ]; then
+              echo "::error file=$f::o uses precisa ser diegors-prog/esteira/.github/workflows/esteira-$nome.yml@<SHA de 40> # vX.Y.Z"
+              exit 1
+            fi
+            if [ -z "$sha_comum" ]; then
+              sha_comum=$sha
+              tag_comum=$tag
+            fi
+            if [ "$sha" != "$sha_comum" ] || [ "$tag" != "$tag_comum" ]; then
+              echo "::error file=$f::os 5 chamadores precisam do mesmo commit e da mesma versão (este: $tag, o primeiro: $tag_comum)"
+              exit 1
+            fi
+          done
+          for f in .github/workflows/*; do
+            case "$f" in
+              .github/workflows/esteira-triagem.yml | .github/workflows/esteira-implementar.yml | \
+              .github/workflows/esteira-ajustar.yml | .github/workflows/esteira-corrigir-ci.yml | \
+              .github/workflows/esteira-guarda.yml) continue ;;
+            esac
+            if [ -f "$f" ] && grep -qiE "$largo" "$f"; then
+              echo "::error file=$f::só os 5 chamadores da esteira podem usar o núcleo"
+              exit 1
+            fi
+          done
+          if ! saida=$(git ls-remote "$nucleo" "refs/tags/$tag_comum" "refs/tags/$tag_comum^{}"); then
+            echo "::error::não consegui consultar as tags do núcleo; rode o check de novo"
+            exit 1
+          fi
+          oficial=$(printf '%s\n' "$saida" | awk -v ref="refs/tags/$tag_comum^{}" '$2 == ref { print $1 }')
+          if [ -z "$oficial" ]; then
+            oficial=$(printf '%s\n' "$saida" | awk -v ref="refs/tags/$tag_comum" '$2 == ref { print $1 }')
+          fi
+          if [ -z "$oficial" ]; then
+            echo "::error::a versão $tag_comum não existe no núcleo"
+            exit 1
+          fi
+          if [ "$sha_comum" != "$oficial" ]; then
+            echo "::error::$sha_comum não é o commit da tag $tag_comum do núcleo ($oficial)"
+            exit 1
+          fi
+          echo "Os 5 chamadores apontam para $tag_comum ($sha_comum), o commit da tag oficial do núcleo."

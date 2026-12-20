@@ -1,0 +1,21 @@
+# esteira:inicio
+# Bloco da esteira: vai no FIM do .github/CODEOWNERS, depois da linha "* @{{DONO}}" do topo. No CODEOWNERS vale a
+# última regra que casa: assim estes caminhos pedem sempre a revisão do dono, mesmo com outras regras acima.
+# São os caminhos que nenhuma obra pode tocar (os fixos do núcleo). Acrescente antes do "esteira:fim" os
+# caminhos.protegidos do seu .esteira/config.json, um por linha, com o mesmo @{{DONO}} no fim.
+/.github/ @{{DONO}}
+/.esteira/ @{{DONO}}
+/.husky/ @{{DONO}}
+/.gitignore @{{DONO}}
+/.gitattributes @{{DONO}}
+/.gitmodules @{{DONO}}
+/.mcp.json @{{DONO}}
+/.claude.json @{{DONO}}
+/.ripgreprc @{{DONO}}
+/CODEOWNERS @{{DONO}}
+/docs/CODEOWNERS @{{DONO}}
+CLAUDE.md @{{DONO}}
+CLAUDE.local.md @{{DONO}}
+AGENTS.md @{{DONO}}
+.claude/ @{{DONO}}
+# esteira:fim
