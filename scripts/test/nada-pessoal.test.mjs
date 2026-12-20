@@ -377,7 +377,7 @@ describe('nada pessoal nos arquivos versionados', () => {
     assert.deepEqual(formas(`${DONO}%2Festeira-fumaca`), ['sozinho']);
   });
 
-  it('"<dono>/claude-kit" segue barrado fora do LICENSE (liberar é decisão do passo 10)', () => {
+  it('"<dono>/claude-kit" segue barrado fora do LICENSE (libera quando o instalador existir)', () => {
     const linha = `/plugin marketplace add ${DONO}/claude-kit`;
     assert.deepEqual(formas(linha), ['sozinho']);
     assert.deepEqual(varrer([{ arquivo: 'README.md', texto: linha }], ['login']), ['README.md:1: login do dono (sozinho)']);

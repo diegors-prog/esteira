@@ -4,8 +4,9 @@
 // o script) e, no ajustar, o workspace vira a branch do PR, que o action trata como não confiável. Por isso
 // este arquivo só importa o segredos.mjs, que o acoes/isolamento copia junto e que não importa nada.
 //
-// Stop (o Claude terminou): envia a branch da obra para o GitHub, ainda dentro do passo do claude-code-action
-// (o action revoga o token do app do Claude no fim do passo; nenhum passo depois consegue enviar). Em 12/12/2026
+// Stop (o Claude terminou): envia a branch da obra para o GitHub, ainda dentro do passo do claude-code-action, com
+// o token da App de envio que o job guardou em $RUNNER_TEMP/esteira-gancho/token (tokenDeEnvio). O passo seguinte
+// revoga esse token: nenhum passo depois consegue enviar. Em 12/12/2026
 // duas implementações terminaram "com sucesso" sem a branch no GitHub: o envio era do Claude e a permissão só
 // aceitava o texto exato `git push origin HEAD`. Envia mesmo sem commit novo: a branch existir separa "o Claude
 // não mudou nada" (o job concluir lê a resposta dele) de "o envio falhou". Antes do envio, a varredura
