@@ -1,6 +1,7 @@
-// Os documentos da raiz (README, INSTALAR, SEGURANCA e CONTRATO) contra o código. Não confere a prosa: confere o que
-// ficaria errado em silêncio quando o código muda. Cada valor fixo que um documento cita vem das constantes do núcleo,
-// dos workflows ou dos modelos, e cada link relativo leva a um arquivo que existe (e a âncora, a um título dele).
+// Os documentos da raiz (README, INSTALAR, SEGURANCA, CONTRATO e CHANGELOG) contra o código. Não confere a prosa:
+// confere o que ficaria errado em silêncio quando o código muda. Cada valor fixo que um documento cita vem das
+// constantes do núcleo, dos workflows ou dos modelos, e cada link relativo leva a um arquivo que existe (e a âncora,
+// a um título dele).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, statSync } from 'node:fs';
@@ -16,10 +17,10 @@ import {
 import { FLUXOS, TURNOS, gitFechado, negacoesDeDisco, negacoesFixas } from '../montar-args.mjs';
 import { ESPECIALISTAS } from '../schemas.mjs';
 import {
-  RAIZ, chaveDoJob, existe, jobs, ler, paresDoBloco, passos, permissoesDoJob, valorNoPasso,
+  RAIZ, chaveDoJob, existe, jobs, ler, paresDoBloco, passos, permissoesDoJob, usos, valorNoPasso,
 } from './yaml-texto.mjs';
 
-const DOCUMENTOS = Object.freeze(['README.md', 'INSTALAR.md', 'SEGURANCA.md', 'CONTRATO.md']);
+const DOCUMENTOS = Object.freeze(['README.md', 'INSTALAR.md', 'SEGURANCA.md', 'CONTRATO.md', 'CHANGELOG.md']);
 const CHAMADORES = Object.freeze([...FLUXOS, 'guarda']);
 
 const contrato = () => ler('CONTRATO.md');
@@ -69,9 +70,9 @@ function arquivosDosModelos(pasta = join(RAIZ, 'modelos')) {
 }
 
 describe('documentos: links', () => {
-  it('o README aponta para o INSTALAR, o SEGURANCA, o CONTRATO e os modelos', () => {
+  it('o README aponta para o INSTALAR, o SEGURANCA, o CONTRATO, o CHANGELOG e os modelos', () => {
     const readme = ler('README.md');
-    for (const alvo of ['INSTALAR.md', 'SEGURANCA.md', 'CONTRATO.md', 'modelos/']) {
+    for (const alvo of ['INSTALAR.md', 'SEGURANCA.md', 'CONTRATO.md', 'CHANGELOG.md', 'modelos/']) {
       assert.ok(readme.includes(`](${alvo})`), `o README não aponta para ${alvo}`);
     }
   });
@@ -257,6 +258,24 @@ describe('documentos: o SEGURANCA e o código', () => {
     }
     const subcomandos = new Set(gitFechado('base-x').map((regra) => /^Bash\(git ([a-z]+)/.exec(regra)[1]));
     for (const subcomando of subcomandos) assert.ok(texto.includes(`\`${subcomando}\``), subcomando);
+  });
+});
+
+describe('documentos: o CHANGELOG e o código', () => {
+  it('a primeira entrada é a da VERSAO, com o contrato do chamador e o claude-code-action dos workflows', () => {
+    const texto = ler('CHANGELOG.md');
+    const entradas = [...texto.matchAll(/^## (v\d+\.\d+\.\d+) — (\d{4}-\d{2}-\d{2})$/gm)];
+    assert.ok(entradas.length >= 1, 'o CHANGELOG não tem nenhuma entrada "## vX.Y.Z — AAAA-MM-DD"');
+    assert.equal(entradas[0][1], ler('VERSAO').trim(), 'a primeira entrada do CHANGELOG é a da VERSAO');
+    const entrada = texto.slice(entradas[0].index, entradas[1]?.index ?? texto.length);
+    assert.ok(entrada.includes(`- Contrato do chamador: ${CONTRATO}\n`), 'a entrada diz o contrato do chamador');
+    const pins = new Set(FLUXOS.flatMap((fluxo) => usos(ler(`.github/workflows/esteira-${fluxo}.yml`))
+      .filter((uso) => uso.alvo.startsWith('anthropics/claude-code-action@'))
+      .map((uso) => `${uso.alvo.split('@')[1].slice(0, 7)} (${/# (v\S+)/.exec(uso.resto)[1]}`)));
+    assert.equal(pins.size, 1, 'os quatro fluxos usam o mesmo claude-code-action');
+    const [pin] = pins;
+    assert.ok(entrada.includes(`- claude-code-action: ${pin}`),
+      `o claude-code-action mudou (${pin}): rode a fumaça com o canário e escreva a entrada nova do CHANGELOG`);
   });
 });
 

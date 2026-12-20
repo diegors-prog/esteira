@@ -3,8 +3,6 @@
 Uma ideia vira issue, a issue vira proposta, e a proposta aprovada vira um PR feito pelo Claude, tudo no GitHub
 Actions do seu repositório. Revisar e fazer o merge continua com você.
 
-> **Em construção.** A primeira versão, `v0.1.0`, ainda não saiu.
-
 A esteira roda no **seu** GitHub, com as **suas** chaves: a sua assinatura do Claude e uma GitHub App sua. Não há
 servidor, e nada passa pelo autor da esteira.
 
@@ -38,6 +36,7 @@ esteira abre uma issue de alerta. Para pausar tudo, existe um freio: a variável
   de instalar.
 - [CONTRATO.md](CONTRATO.md): o que o seu repositório e o núcleo combinam: chamadores, config, segredos, labels e
   avisos.
+- [CHANGELOG.md](CHANGELOG.md): o que mudou em cada versão e o que fazer para atualizar.
 - [modelos/](modelos/): os arquivos que vão no seu repositório.
 
 Licença: [MIT](LICENSE).
