@@ -1,0 +1,27 @@
+# Esteira · formulário de ideia. Vai em .github/ISSUE_TEMPLATE/esteira-ideia.yml.
+# A issue nasce com o label esteira:ideia, que acorda a triagem. O label precisa existir antes: a esteira cria todos
+# os labels no primeiro push na base depois da instalação (a guarda), ou crie à mão em Issues → Labels.
+name: Ideia
+description: Sugira uma melhoria ou uma correção. A esteira lê, pode perguntar aqui mesmo e depois escreve uma proposta.
+title: "[Ideia] "
+labels: ["esteira:ideia"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Conte o que você quer, com as suas palavras. Pode ditar pelo teclado do celular: erro de digitação não tem
+        problema. A esteira lê, pode fazer perguntas aqui mesmo e depois escreve uma proposta para aprovação.
+  - type: textarea
+    id: o-que
+    attributes:
+      label: O que você quer?
+      description: A mudança ou o problema, do jeito que você vê.
+    validations:
+      required: true
+  - type: textarea
+    id: por-que
+    attributes:
+      label: Por quê? Para quem?
+      description: Quem ganha com isso e em que situação.
+    validations:
+      required: false

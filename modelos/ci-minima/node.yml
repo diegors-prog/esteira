@@ -1,0 +1,40 @@
+name: CI
+
+# Esteira · CI mínima para um repositório Node sem dependências. Vai em .github/workflows/ci.yml.
+# A esteira pede três coisas da CI:
+# - rodar no push das branches da esteira (esteira/**): aqui, no push de qualquer branch;
+# - checks com nome fixo: o nome deste workflow (CI) vai em ci.workflow do .esteira/config.json, e o do job (testes) em
+#   ci.checks e nos checks obrigatórios do ruleset da base;
+# - só no push, sem pull_request: o PR da esteira é aberto pelo GITHUB_TOKEN, e o check do push aparece no PR do mesmo
+#   jeito (mesmo commit).
+# Com dependências, ponha um "npm ci" antes do "npm test". A esteira não instala nada antes do Claude (v0.1).
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Baixa o código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instala o Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Testes
+        run: npm test

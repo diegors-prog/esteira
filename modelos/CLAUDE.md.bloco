@@ -1,0 +1,11 @@
+<!-- esteira:inicio -->
+## Esteira
+
+Este repositório usa a esteira (diegors-prog/esteira): uma ideia vira issue, a issue vira proposta, e a proposta
+aprovada vira um PR feito pelo Claude no GitHub Actions. Revisar e aprovar o PR é sempre de uma pessoa.
+
+- O que a esteira não deixa uma obra tocar: `.github/`, `.esteira/`, `CLAUDE.md`, `AGENTS.md`, as pastas `.claude/`
+  e os caminhos.protegidos do `.esteira/config.json`. Mudanças nesses caminhos são feitas à mão, num PR seu.
+- As branches da esteira são `esteira/<número da issue>-<assunto>`. Não use esse prefixo nas suas branches.
+- O contexto do produto está em `.esteira/contexto.md`.
+<!-- esteira:fim -->
