@@ -203,4 +203,4 @@ se esse canal é alcançável de dentro do isolamento nem o que ele aceita. O ca
 
 ## Como avisar de uma falha
 
-Não abra uma issue pública. Use **Security** → **Report a vulnerability** neste repositório.
+Não abra uma issue pública. Use a aba **Security and quality** → **Report a vulnerability** deste repositório.
