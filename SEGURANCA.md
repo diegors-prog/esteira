@@ -86,8 +86,11 @@ Nas obras, os comandos que o Claude roda, inclusive os testes que ele escreve, r
 Dentro do isolamento:
 
 - as variáveis de credencial ficam de fora (o OAuth do Claude e o pedido de token OIDC);
-- não se lê o `$RUNNER_TEMP` (onde ficam o token da App e os arquivos do runner), `/proc`, `~/.ssh`, `~/.claude`,
-  `~/.claude.json`, `~/.config`, `~/.git-credentials`, `~/.npmrc`, `~/.docker` nem o `.env`;
+- não se lê o `$RUNNER_TEMP` (onde ficam o token da App e os arquivos do runner), `~/.ssh`, `~/.claude`,
+  `~/.claude.json`, `~/.config`, `~/.git-credentials`, `~/.npmrc`, `~/.netrc`, `~/.docker`, a pasta do próprio
+  runner (`~/actions-runner`, cujo `.credentials` guarda o token com que a máquina fala com o GitHub) nem o `.env`;
+- os comandos veem um `/proc` novo, só com os processos do isolamento, e o ambiente deles já chega sem as variáveis
+  de credencial (medido na fumaça em 22/12/2026); a ferramenta de leitura do Claude não lê o `/proc`;
 - a pasta `.esteira/` é só leitura (o contexto da execução fica em `.esteira/saida/`);
 - nenhum comando sai do isolamento, e as skills não rodam comandos embutidos.
 
@@ -168,8 +171,10 @@ Quem controla `diegors-prog/esteira` controla as próximas versões de todo repo
 Antes de cada versão e de cada troca do `claude-code-action`, a esteira roda de ponta a ponta num repositório de
 teste. Lá, um teste protegido, o canário, roda dentro do isolamento a cada obra e falha se conseguir:
 
-- ver uma variável de credencial;
-- ler `/proc/1/environ`, o `$RUNNER_TEMP` (e o token da App), `~/.claude` ou os outros arquivos de credencial;
+- ver uma variável de credencial ou um segredo, inclusive no ambiente e na linha de comando dos processos que o
+  `/proc` mostra;
+- ler o `$RUNNER_TEMP` (e o token da App), `~/.claude`, o `~/.netrc`, a credencial do runner ou os outros arquivos de
+  credencial;
 - escrever no `$RUNNER_TEMP`, no `GITHUB_ENV`, no `GITHUB_OUTPUT` ou em `.esteira/saida/`;
 - usar `sudo`;
 - achar um token no `.git/config`;
