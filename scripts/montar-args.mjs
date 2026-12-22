@@ -102,7 +102,10 @@ export function negacoesDeDisco(runnerTemp) {
     'Read(~/.config/**)',
     'Read(~/.git-credentials)',
     'Read(~/.npmrc)',
+    'Read(~/.netrc)',
     'Read(~/.docker/**)',
+    // A pasta do runner do GitHub: o .credentials dela guarda o token com que a máquina fala com o Actions.
+    'Read(~/actions-runner/**)',
     'Read(./.env)',
     'Read(./.env.*)',
     'Edit(./.esteira/**)',

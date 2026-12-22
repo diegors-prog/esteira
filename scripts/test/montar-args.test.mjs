@@ -372,7 +372,10 @@ describe('montar-args · sanidade', () => {
   });
 
   it('negações de disco: as de leitura, o contexto e as instruções da raiz, listas estáveis', () => {
-    assert.equal(negacoesDeDisco('/x').length, 12 + INSTRUCOES_NA_RAIZ.length);
+    assert.equal(negacoesDeDisco('/x').length, 14 + INSTRUCOES_NA_RAIZ.length);
+    // Medidos pelo canário da fumaça em 22/12/2026: os dois eram legíveis no isolamento.
+    const regras = negacoesDeDisco('/x');
+    for (const regra of ['Read(~/.netrc)', 'Read(~/actions-runner/**)']) assert.ok(regras.includes(regra), regra);
     assert.equal(INSTRUCOES_NA_RAIZ.length, 4);
     assert.ok(negacoesFixas().every((n) => typeof n === 'string' && n.length > 0));
   });
