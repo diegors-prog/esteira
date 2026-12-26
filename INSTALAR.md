@@ -12,6 +12,9 @@ a esteira no meu repositório".
   `npm install`.
 - **Internet aberta nos testes.** Os testes que o Claude escreve rodam com acesso à internet, porque o GitHub não deixa
   cortar. Leia o [SEGURANCA.md](SEGURANCA.md), principalmente se o repositório for privado.
+- **Sem Docker nos testes da obra.** Antes do Claude, a esteira para o Docker do runner: de dentro do isolamento, ele
+  daria acesso a todas as chaves do job. Testes que precisam de Docker (testcontainers, docker compose) ficam para a
+  sua CI.
 - **Repositório privado.** As regras da branch exigem um plano pago do GitHub (Pro na conta pessoal, Team na
   organização). Os minutos saem da cota do plano: a triagem leva uns 3, a obra de 4 a 7, cada ajuste uns 3.
 - **Repositório de organização.** O dono da organização precisa permitir workflows de outros repositórios e deixar o

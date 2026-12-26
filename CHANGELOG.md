@@ -31,6 +31,8 @@ passou antes da tag e o que fazer para chegar nela ("Ação necessária"). As re
 - Repositório Node que roda os testes sem instalar pacotes. `stack.python` e `stack.go` estão reservados para a v0.2.
 - A rede fica aberta no isolamento: o GitHub não deixa cortar. É um risco aceito, explicado no
   [SEGURANCA.md](SEGURANCA.md#a-lacuna-a-rede-fica-aberta).
+- Testes que precisam de Docker não rodam na obra: a esteira para o Docker do runner antes do Claude, porque de
+  dentro do isolamento ele daria acesso a todas as chaves do job. Rode esses testes na sua CI.
 - No ajuste pedido no PR, o Claude não roda os testes: o `claude-code-action` não deixa, num PR aberto pelo
   `github-actions[bot]`. A CI confere no push. Pedido na issue, os testes rodam.
 - O comando `/esteira:atualizar`, citado em algumas mensagens de erro, ainda não existe. Por enquanto, atualizar é
