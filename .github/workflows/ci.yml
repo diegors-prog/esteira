@@ -86,6 +86,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # Só anota (anotação, que se lê sem login): se o usuário do runner alcança o Docker antes do isolamento, o motivo
+      # de pará-lo.
+      - name: Antes do isolamento, o Docker responde?
+        run: |
+          if curl -s --max-time 5 --unix-socket /var/run/docker.sock http://localhost/_ping >/dev/null 2>&1; then
+            echo "::notice title=Docker antes do isolamento::responde ao usuário do runner (grupos: $(id -nG))"
+          else
+            echo "::notice title=Docker antes do isolamento::não responde (grupos: $(id -nG))"
+          fi
+
       - name: Prepara o isolamento
         id: isolamento
         uses: ./acoes/isolamento
@@ -109,4 +119,11 @@ jobs:
             echo "::error::/scripts foi para o exclude, mas existe no checkout"
             exit 1
           fi
-          echo "isolamento pronto"
+          # O Docker parou: com ele, o código dos testes chegaria a root na máquina.
+          for socket in /run/docker.sock /var/run/docker.sock; do
+            if curl -s --max-time 5 --unix-socket "$socket" http://localhost/_ping >/dev/null 2>&1; then
+              echo "::error::o Docker ainda responde em $socket depois do isolamento"
+              exit 1
+            fi
+          done
+          echo "::notice title=Docker depois do isolamento::parado; o isolamento ficou pronto"

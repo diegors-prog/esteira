@@ -372,10 +372,16 @@ describe('montar-args · sanidade', () => {
   });
 
   it('negações de disco: as de leitura, o contexto e as instruções da raiz, listas estáveis', () => {
-    assert.equal(negacoesDeDisco('/x').length, 14 + INSTRUCOES_NA_RAIZ.length);
-    // Medidos pelo canário da fumaça em 22/12/2026: os dois eram legíveis no isolamento.
+    assert.equal(negacoesDeDisco('/x').length, 17 + INSTRUCOES_NA_RAIZ.length);
+    // O ~/.netrc e a pasta do runner: legíveis no isolamento, medido pelo canário da fumaça em 22/12/2026. Os sockets:
+    // no runner, nada barra a conexão a um socket, e o Docker daria root na máquina.
     const regras = negacoesDeDisco('/x');
-    for (const regra of ['Read(~/.netrc)', 'Read(~/actions-runner/**)']) assert.ok(regras.includes(regra), regra);
+    for (const regra of [
+      'Read(~/.netrc)', 'Read(~/actions-runner/**)', 'Read(//run/docker.sock)', 'Read(//var/run/docker.sock)',
+      'Read(//run/user/**)',
+    ]) {
+      assert.ok(regras.includes(regra), regra);
+    }
     assert.equal(INSTRUCOES_NA_RAIZ.length, 4);
     assert.ok(negacoesFixas().every((n) => typeof n === 'string' && n.length > 0));
   });

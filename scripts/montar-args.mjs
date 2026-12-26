@@ -106,6 +106,11 @@ export function negacoesDeDisco(runnerTemp) {
     'Read(~/.docker/**)',
     // A pasta do runner do GitHub: o .credentials dela guarda o token com que a máquina fala com o Actions.
     'Read(~/actions-runner/**)',
+    // Sockets que dariam root (o Docker) ou comandos fora do isolamento (os serviços do usuário): no runner, nada
+    // barra a conexão a um socket. O acoes/isolamento também para o Docker.
+    'Read(//run/docker.sock)',
+    'Read(//var/run/docker.sock)',
+    'Read(//run/user/**)',
     'Read(./.env)',
     'Read(./.env.*)',
     'Edit(./.esteira/**)',

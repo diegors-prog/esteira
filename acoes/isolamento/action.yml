@@ -72,6 +72,21 @@ runs:
             falha "o isolamento dos comandos do Claude (bubblewrap) não ficou pronto no runner; tente de novo"
           fi
           echo "isolamento pronto: $(bwrap --version)"
+
+          # No runner, o isolamento do Claude Code roda sem o filtro que barra a conexão a sockets: o código dos testes
+          # alcançaria o Docker, que é root na máquina, e com ele leria todas as chaves do job. Nada do job do Claude
+          # usa o Docker. Ele para aqui; se ainda responder (ou não der para conferir), o isolamento não fica pronto.
+          if command -v systemctl >/dev/null && command -v sudo >/dev/null; then
+            sudo systemctl stop docker.socket >/dev/null 2>&1 || true
+            sudo systemctl stop docker.service >/dev/null 2>&1 || true
+          fi
+          for socket in /run/docker.sock /var/run/docker.sock; do
+            [ -S "$socket" ] || continue
+            command -v curl >/dev/null || falha "não deu para conferir que o Docker parou (sem curl no runner)"
+            if curl -s --max-time 5 --unix-socket "$socket" http://localhost/_ping >/dev/null 2>&1; then
+              falha "o Docker continua respondendo no runner ($socket); com ele, o isolamento não protege as chaves"
+            fi
+          done
         fi
 
         # O isolamento do Claude Code cria arquivos vazios (máscaras) nos caminhos negados à escrita que não existem:

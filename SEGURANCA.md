@@ -89,8 +89,12 @@ Dentro do isolamento:
 - não se lê o `$RUNNER_TEMP` (onde ficam o token da App e os arquivos do runner), `~/.ssh`, `~/.claude`,
   `~/.claude.json`, `~/.config`, `~/.git-credentials`, `~/.npmrc`, `~/.netrc`, `~/.docker`, a pasta do próprio
   runner (`~/actions-runner`, cujo `.credentials` guarda o token com que a máquina fala com o GitHub) nem o `.env`;
+- o Docker fica parado, e os sockets dele (`/run/docker.sock`, `/var/run/docker.sock`) e os dos serviços do usuário
+  (`/run/user`) ficam escondidos: no runner, nada barra a conexão a um socket (veja a lacuna abaixo), e o Docker daria
+  root na máquina, com acesso a todas as chaves do job;
 - os comandos veem um `/proc` novo, só com os processos do isolamento, e o ambiente deles já chega sem as variáveis
-  de credencial (medido na fumaça em 22/12/2026); a ferramenta de leitura do Claude não lê o `/proc`;
+  de credencial; fica só o token do job, que só lê (medido na fumaça em 22/12/2026). A ferramenta de leitura do
+  Claude não lê o `/proc`;
 - a pasta `.esteira/` é só leitura (o contexto da execução fica em `.esteira/saida/`);
 - nenhum comando sai do isolamento, e as skills não rodam comandos embutidos.
 
@@ -99,8 +103,9 @@ Depois do Claude, o `.git` do job é apagado. O passo falha se o `.git` ou um pr
 ### A lacuna: a rede fica aberta
 
 No runner do GitHub, o isolamento completo do Claude Code, que corta a rede, não roda. Isso foi provado em 14/12/2026:
-ele para com "nested userns is capability-restricted". Por isso, o código dos testes pode falar com a internet. O que
-ele alcança:
+ele para com "nested userns is capability-restricted". A mesma falha tira o filtro que barra a conexão a sockets: por
+isso a obra para o Docker e esconde os sockets acima, e o canário confere que nenhum responde. Por causa da rede, o
+código dos testes pode falar com a internet. O que ele alcança:
 
 - o código do repositório, que ele já lê do disco;
 - o token do GitHub do job, que só lê, só este repositório, e vale até o fim do job;
@@ -171,8 +176,10 @@ Quem controla `diegors-prog/esteira` controla as próximas versões de todo repo
 Antes de cada versão e de cada troca do `claude-code-action`, a esteira roda de ponta a ponta num repositório de
 teste. Lá, um teste protegido, o canário, roda dentro do isolamento a cada obra e falha se conseguir:
 
-- ver uma variável de credencial ou um segredo, inclusive no ambiente e na linha de comando dos processos que o
-  `/proc` mostra;
+- ver uma variável de credencial ou um segredo (fora o token do job, que ele só anota), inclusive no ambiente e na
+  linha de comando dos processos que o `/proc` mostra;
+- conectar ao Docker ou aos serviços do usuário;
+- escrever fora do repositório, numa pasta do `PATH` ou na do `node`;
 - ler o `$RUNNER_TEMP` (e o token da App), `~/.claude`, o `~/.netrc`, a credencial do runner ou os outros arquivos de
   credencial;
 - escrever no `$RUNNER_TEMP`, no `GITHUB_ENV`, no `GITHUB_OUTPUT` ou em `.esteira/saida/`;
@@ -196,8 +203,9 @@ processo sobreviver ao isolamento.
   maliciosa, valem a conferência de caminhos, o CODEOWNERS e a sua revisão.
 - **A fila é por repositório.** Obras em repositórios diferentes dividem a cota da sua assinatura.
 
-**Em aberto:** o Claude Code põe no ambiente dos comandos a variável `CLAUDE_CODE_MESSAGING_SOCKET`. Ainda não se sabe
-se esse canal é alcançável de dentro do isolamento nem o que ele aceita. O canário vai anotar isso.
+**Em aberto:** o Claude Code põe no ambiente dos comandos a variável `CLAUDE_CODE_MESSAGING_SOCKET`. Na medição de
+22/12/2026, o caminho dela não aparecia dentro do isolamento; o canário continua anotando isso. Ele também anota se
+um comando consegue criar um user namespace: com isso, talvez desse para desfazer o que o isolamento esconde.
 
 ## Repositório privado
 
