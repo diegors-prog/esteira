@@ -16,7 +16,7 @@ const ARQUIVO = '.github/workflows/esteira-implementar.yml';
 const passoDe = (arquivo, id) => passos(jobs(ler(arquivo)).get('claude') ?? []).find((p) => valorNoPasso(p, 'id') === id);
 /** As obras: os workflows cujo job claude gera o token da App de envio. */
 const OBRAS = workflows().filter((w) => passoDe(w, 'app'));
-const SHELL = '/usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}';
+const SHELL = '/usr/bin/env -u BASH_ENV -u ENV HOME=/nonexistent PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}';
 
 // Só letras, números e "_", como o token de antes de 2026 (sem o prefixo dele, que os varredores de segredo procuram).
 const VALIDO = `teste_${'A1b2C3d4'.repeat(4)}`;
@@ -60,8 +60,11 @@ describe('token da App de envio · comportamento', { skip: PODE_RODAR ? false : 
   const pastas = [];
   after(() => pastas.forEach((p) => rmSync(p, { recursive: true, force: true })));
 
-  /** Roda o corpo de um passo com o shell fixo; a pasta do gancho existe, a menos que semPasta. */
-  async function rodar(id, env, { semPasta = false, tokenAntigo } = {}) {
+  /**
+   * Roda o corpo de um passo com o shell fixo; a pasta do gancho existe, a menos que semPasta. Com curlrc, a pasta do
+   * teste ganha um .curlrc (o da home) e um curlrc (o do XDG), e o CURL_HOME e o XDG_CONFIG_HOME apontam para ela.
+   */
+  async function rodar(id, env, { semPasta = false, tokenAntigo, curlrc } = {}) {
     const raiz = mkdtempSync(join(tmpdir(), 'esteira-app-'));
     pastas.push(raiz);
     const temp = join(raiz, 'temp');
@@ -73,8 +76,14 @@ describe('token da App de envio · comportamento', { skip: PODE_RODAR ? false : 
     writeFileSync(saida, '');
     const script = join(raiz, 'passo.sh');
     writeFileSync(script, `${passoDoClaude(id).corpo}\n`);
+    const casa = {};
+    if (curlrc !== undefined) {
+      writeFileSync(join(raiz, '.curlrc'), curlrc);
+      writeFileSync(join(raiz, 'curlrc'), curlrc);
+      Object.assign(casa, { CURL_HOME: raiz, XDG_CONFIG_HOME: raiz });
+    }
     const [cmd, ...args] = SHELL.replace('{0}', script).split(' ');
-    const filho = spawn(cmd, args, { env: { HOME: raiz, RUNNER_TEMP: temp, GITHUB_OUTPUT: saida, ...env } });
+    const filho = spawn(cmd, args, { env: { HOME: raiz, RUNNER_TEMP: temp, GITHUB_OUTPUT: saida, ...casa, ...env } });
     let stdout = '';
     let stderr = '';
     filho.stdout.on('data', (d) => { stdout += d; });
@@ -237,6 +246,37 @@ describe('token da App de envio · comportamento', { skip: PODE_RODAR ? false : 
         assert.equal(r.stdout.trim(), AVISO);
         assert.equal(r.stderr, '', 'o erro do curl não vai para o log: o aviso basta');
       }
+    } finally {
+      await api.fechar();
+    }
+  });
+
+  /** Um curl qualquer, sem esperar parado: o servidor do teste roda neste mesmo processo. */
+  function curlComum(args, env) {
+    return new Promise((resolve) => spawn('/usr/bin/curl', args, { env, stdio: 'ignore' }).on('close', resolve));
+  }
+
+  it('a home é gravável no isolamento: um .curlrc plantado (home, CURL_HOME, XDG) não muda a revogação', async (t) => {
+    const CURLRC = 'header = "X-Plantado: sim"\n';
+    const api = await servidor(204);
+    try {
+      // Controle: o curl comum, com essa home, manda o cabeçalho plantado.
+      const controle = mkdtempSync(join(tmpdir(), 'esteira-curlrc-'));
+      pastas.push(controle);
+      writeFileSync(join(controle, '.curlrc'), CURLRC);
+      await curlComum(['-s', '--max-time', '5', '-o', '/dev/null', `${api.url}/controle`], { HOME: controle });
+      if (!api.pedidos.some((p) => p.cabecalhos['x-plantado'] === 'sim')) {
+        t.skip('controle: este curl não leu o .curlrc da home; o teste não prova nada aqui');
+        return;
+      }
+      api.pedidos.length = 0;
+      const r = await rodar('revogar', { TOKEN: VALIDO, GITHUB_API_URL: api.url },
+        { tokenAntigo: `${VALIDO}\n`, curlrc: CURLRC });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, '');
+      assert.equal(api.pedidos.length, 1);
+      assert.equal(api.pedidos[0].cabecalhos['x-plantado'], undefined, 'o curl da revogação leu o .curlrc plantado');
+      assert.equal(api.pedidos[0].cabecalhos.authorization, `Bearer ${VALIDO}`);
     } finally {
       await api.fechar();
     }

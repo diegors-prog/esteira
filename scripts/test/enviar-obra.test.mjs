@@ -9,8 +9,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  ENVIOS, ERROS_DA_API, PREFIXO_BRANCH, REGEX_BRANCH_ESTEIRA, REGEX_REF, REGEX_SHA, SEM_GRAFTS, TETO_DA_VARREDURA,
-  baseValida, classificarErroPush, codigoDoErroPush, configBlindada, contarPendentes, enviarObra, gitBlindado,
+  AMBIENTE_FIXO, ENVIOS, ERROS_DA_API, PREFIXO_BRANCH, REGEX_BRANCH_ESTEIRA, REGEX_REF, REGEX_SHA, SEM_CASA, SEM_GRAFTS,
+  TETO_DA_VARREDURA, baseValida, classificarErroPush, codigoDoErroPush, configBlindada, contarPendentes, enviarObra, gitBlindado,
   linhaDoResumo, linhasQueEntram, protocolosDoAmbiente, registrarCodigo, tokenDeEnvio, varrerEnvio,
 } from '../enviar-obra.mjs';
 import { acharSegredos } from '../segredos.mjs';
@@ -330,6 +330,52 @@ describe('enviar-obra: o git do gancho é blindado contra um .git plantado', () 
     assert.equal(enviarObra({ branch, base: BASE, sha, gitFn }).status, 'enviado');
     assert.equal(existsSync(marca), false, 'o git blindado seguiu o commondir plantado');
     assert.equal(topoRemoto(gitRemoto, branch), gitFn(['rev-parse', 'HEAD']));
+  });
+
+  it('a home do git do gancho não existe, e a configuração global é o /dev/null', () => {
+    assert.equal(existsSync(SEM_CASA), false);
+    assert.deepEqual({ ...AMBIENTE_FIXO }, {
+      GIT_CONFIG_GLOBAL: '/dev/null', HOME: SEM_CASA, XDG_CONFIG_HOME: `${SEM_CASA}/.config`,
+    });
+  });
+
+  it('a home é gravável no isolamento: um ~/.gitconfig plantado não desvia o envio, nem pelo ambiente do push', (t) => {
+    const { repo, remoto, git, gitRemoto, branch, sha } = montar(raiz, 'casa');
+    commitar(git, repo, 'c.txt', 'c\n');
+    const desvio = join(raiz, 'casa-desvio.git');
+    execFileSync('git', ['init', '--quiet', '--bare', desvio]);
+    // A home plantada: o ~/.gitconfig e o do XDG trocam o remoto por outro (com o token, seria outro servidor).
+    const casa = join(raiz, 'casa-plantada');
+    mkdirSync(join(casa, '.config', 'git'), { recursive: true });
+    const plantada = `[url "${desvio}"]\n\tinsteadOf = ${remoto}\n`;
+    writeFileSync(join(casa, '.gitconfig'), plantada);
+    writeFileSync(join(casa, '.config', 'git', 'config'), plantada);
+    const daCasa = { HOME: casa, XDG_CONFIG_HOME: join(casa, '.config') };
+    const comum = { ...process.env, ...daCasa };
+    delete comum.GIT_CONFIG_GLOBAL;
+    try {
+      execFileSync('git', ['push', '--quiet', 'origin', 'HEAD:refs/heads/controle'], { cwd: repo, env: comum, stdio: 'ignore' });
+    } catch { /* só o controle */ }
+    if (topoRemoto(gitNoRemoto(desvio), 'controle') === '') {
+      t.skip('controle: este git não seguiu o insteadOf da home; o teste não prova nada aqui');
+      return;
+    }
+    // O gancho roda com a home do runner no ambiente: o git blindado é montado com a home plantada.
+    const salvo = Object.fromEntries(Object.keys(daCasa).map((k) => [k, process.env[k]]));
+    let gitFn;
+    try {
+      Object.assign(process.env, daCasa);
+      gitFn = gitBlindado(repo, COM_FILE);
+    } finally {
+      for (const [k, v] of Object.entries(salvo)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+    const envPush = { ...daCasa, GIT_CONFIG_GLOBAL: join(casa, '.gitconfig') };
+    assert.equal(enviarObra({ branch, base: BASE, sha, gitFn, envPush }).status, 'enviado');
+    assert.equal(topoRemoto(gitRemoto, branch), git(['rev-parse', 'HEAD']));
+    assert.equal(topoRemoto(gitNoRemoto(desvio), branch), '', 'o envio foi para o remoto da home plantada');
   });
 });
 

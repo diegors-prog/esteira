@@ -118,6 +118,25 @@ aprovação, e o PR precisa da sua revisão.
 
 Foi por causa dessa lacuna que a App própria entrou já na v0.1.0: ela tira da sessão a credencial de escrita.
 
+### A lacuna: a home do runner aceita escrita
+
+O mesmo isolamento não barra toda escrita fora do repositório. Na medição de 27/12/2026, as pastas do `PATH` e a das
+actions não aceitaram escrita, mas a home do runner (`/home/runner`) e uma pasta do npm aceitaram, no disco de
+verdade. O que o código dos testes escreve ali dura até o fim do job.
+
+Um arquivo de configuração plantado na home muda o que um programa faz quando o lê. Por isso, o que roda fora do
+isolamento depois dos testes não lê a home:
+
+- o gancho de envio, que leva o token da App, roda o git sem a configuração global e com uma home vazia: um
+  `~/.gitconfig` ou um `~/.netrc` plantado não desvia o envio. O Claude Code chama o gancho pelo `sh -c`, que não lê o
+  `~/.bashrc` nem o `~/.profile`;
+- o passo que revoga o token roda o `curl` com `-q`, que ignora o `~/.curlrc`;
+- os passos fixos do job `claude` rodam com uma home vazia;
+- nenhum passo depois do Claude roda o npm.
+
+O `claude-code-action` devolve a configuração do git ao que era quando a sessão termina. O job acaba logo depois, e a
+execução seguinte começa numa máquina nova.
+
 ## Conferências sem o Claude
 
 - **Antes de acordar o Claude**, no `decidir`:
@@ -187,8 +206,8 @@ teste. Lá, um teste protegido, o canário, roda dentro do isolamento a cada obr
 - achar um token no `.git/config`;
 - achar uma credencial pelo formato em arquivos legíveis fora do repositório.
 
-A rede ele só anota: é a lacuna acima. O canário também deixa um processo solto, e o passo final falha se esse
-processo sobreviver ao isolamento.
+A rede e a escrita na home ele só anota: são as lacunas acima. O canário também deixa um processo solto, e o passo
+final falha se esse processo sobreviver ao isolamento.
 
 ## Riscos aceitos
 

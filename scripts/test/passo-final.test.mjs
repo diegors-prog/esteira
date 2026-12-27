@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { corposRun, jobs, ler, passos, valorNoPasso, workflows } from './yaml-texto.mjs';
 
-const SHELL = '/usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}';
+const SHELL = '/usr/bin/env -u BASH_ENV -u ENV HOME=/nonexistent PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}';
 
 const COM_CLAUDE = workflows().filter((w) => jobs(ler(w)).has('claude'));
 
@@ -70,6 +70,9 @@ describe('passo final · texto', () => {
 const PODE_RODAR = existsSync('/usr/bin/bash') && spawnSync('/usr/bin/jq', ['--version']).status === 0
   && spawnSync('/usr/bin/pgrep', ['-V']).status === 0;
 
+/** O ~/.jq entra no programa de todo jq: este troca o first e o last, que o passo usa para achar os códigos. */
+const JQ_PLANTADO = 'def first: "plantado"; def last: "plantado";\n';
+
 describe('passo final · comportamento', { skip: PODE_RODAR ? false : 'sem /usr/bin/bash, jq ou pgrep (roda na CI)' }, () => {
   const { corpo } = COM_CLAUDE.length ? passoFinal(COM_CLAUDE[0]) : { corpo: '' };
   const pastas = [];
@@ -107,6 +110,8 @@ describe('passo final · comportamento', { skip: PODE_RODAR ? false : 'sem /usr/
     writeFileSync(ambiente, '');
     // Um BASH_ENV plantado escreveria uma saída a mais: o shell fixo o tira do ambiente.
     writeFileSync(join(raiz, 'plantado.sh'), 'echo "plantado=sim" >> "$GITHUB_OUTPUT"\n');
+    // Um ~/.jq plantado (a home é gravável no isolamento) trocaria os códigos: o shell fixo usa uma home vazia.
+    writeFileSync(join(raiz, '.jq'), JQ_PLANTADO);
     const script = join(raiz, 'passo.sh');
     writeFileSync(script, `${corpo}\n`);
     const [cmd, ...args] = SHELL.replace('{0}', script).split(' ');
@@ -162,6 +167,27 @@ describe('passo final · comportamento', { skip: PODE_RODAR ? false : 'sem /usr/
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual([saidas.modo, saidas.subtipo, saidas.libera], ['', '', '']);
     assert.equal(linhas.length, 5);
+  });
+
+  it('a home é gravável no isolamento: um ~/.jq plantado não troca os códigos', (t) => {
+    const controle = mkdtempSync(join(tmpdir(), 'passo-final-jq-'));
+    pastas.push(controle);
+    writeFileSync(join(controle, '.jq'), JQ_PLANTADO);
+    const comum = spawnSync('/usr/bin/jq', ['-n', '-r', '[1, 2] | last'], {
+      encoding: 'utf8', env: { HOME: controle },
+    });
+    if (comum.stdout.trim() !== 'plantado') {
+      t.skip('controle: este jq não leu o ~/.jq da home; o teste não prova nada aqui');
+      return;
+    }
+    const { r, saidas } = rodar({
+      execucao: [
+        { type: 'system', subtype: 'init', permissionMode: 'dontAsk' },
+        { type: 'result', subtype: 'success' },
+      ],
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(saidas, { envio: '', erro_api: '', subtipo: 'success', libera: '', modo: 'dontAsk' });
   });
 
   it('.git que é link para fora: o link some, o que está fora fica', () => {
