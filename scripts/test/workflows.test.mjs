@@ -105,8 +105,8 @@ const ehSetupNode = (passo) => /^actions\/setup-node@/.test(valorNoPasso(passo, 
 /** O passo é um actions/checkout. */
 const ehCheckout = (passo) => /^actions\/checkout@/.test(valorNoPasso(passo, 'uses') ?? '');
 
-/** O shell fixo dos passos em bash do job claude: sem BASH_ENV, sem ENV, PATH só do sistema. */
-const SHELL_BLINDADO = '/usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}';
+/** O shell fixo dos passos em bash do job claude: sem BASH_ENV, sem ENV, uma home vazia, PATH só do sistema. */
+const SHELL_BLINDADO = '/usr/bin/env -u BASH_ENV -u ENV HOME=/nonexistent PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}';
 
 /**
  * As saídas que um script do núcleo grava: os escreverSaida('nome', ...) do código. O portão grava também, num laço,
@@ -655,6 +655,8 @@ describe('esteira-implementar.yml', () => {
     assert.doesNotMatch(corpo, /exit 1/);
     assert.match(corpo, /printf 'Authorization: Bearer %s\\n' "\$TOKEN" \\\n\s+\| \/usr\/bin\/curl .*-H @-/);
     assert.doesNotMatch(corpo, /-H ["']Authorization|Bearer \$/, 'o token nunca vai na linha de comando do curl');
+    // A home é gravável no isolamento: o curl não lê o ~/.curlrc (o -q só vale como primeiro argumento).
+    assert.match(corpo, /\| \/usr\/bin\/curl -q -sS /);
   });
 
   it('o concluir: resultado, a base com o histórico, caminhos, PR e aviso; na falha, pausa e avisa, com o aviso de reserva', () => {

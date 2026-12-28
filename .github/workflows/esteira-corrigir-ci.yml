@@ -183,7 +183,7 @@ jobs:
       - name: Guarda o token para o gancho
         id: token
         if: steps.isolamento.outputs.pronto == 'true'
-        shell: /usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        shell: /usr/bin/env -u BASH_ENV -u ENV HOME=/nonexistent PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}
         env:
           APP: ${{ steps.app.outcome }}
           TOKEN: ${{ steps.app.outputs.token }}
@@ -238,18 +238,19 @@ jobs:
           claude_args: ${{ steps.preparar.outputs.claude_args }}
 
       # Apaga o arquivo e revoga o token. Nunca derruba o passo: sem a revogação, o token expira sozinho em 1 hora. O
-      # cabeçalho vai pela entrada padrão do curl, nunca na linha de comando (que outro processo poderia ler).
+      # cabeçalho vai pela entrada padrão do curl, nunca na linha de comando (que outro processo poderia ler). A home é
+      # gravável no isolamento: o -q vem primeiro (o curl não lê o ~/.curlrc), e o shell fixo usa uma home vazia.
       - name: Revoga o token da App
         id: revogar
         if: always() && steps.app.outcome == 'success'
-        shell: /usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        shell: /usr/bin/env -u BASH_ENV -u ENV HOME=/nonexistent PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}
         env:
           TOKEN: ${{ steps.app.outputs.token }}
         run: |
           rm -f -- "$RUNNER_TEMP/esteira-gancho/token" || true
           if [ -n "$TOKEN" ]; then
             printf 'Authorization: Bearer %s\n' "$TOKEN" \
-              | /usr/bin/curl -sS --fail --max-time 30 -X DELETE -H @- \
+              | /usr/bin/curl -q -sS --fail --max-time 30 -X DELETE -H @- \
                   -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
                   "$GITHUB_API_URL/installation/token" > /dev/null 2>&1 \
               || echo "::warning::não consegui revogar o token da App de envio (ele expira sozinho em 1 hora)"
@@ -258,7 +259,7 @@ jobs:
       - name: Descarta o .git e lê o resultado
         id: fim
         if: always()
-        shell: /usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        shell: /usr/bin/env -u BASH_ENV -u ENV HOME=/nonexistent PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}
         env:
           EXECUCAO: ${{ steps.claude.outputs.execution_file }}
         run: |

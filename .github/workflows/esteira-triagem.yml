@@ -161,7 +161,7 @@ jobs:
       - name: Descarta o .git e lê o resultado
         id: fim
         if: always()
-        shell: /usr/bin/env -u BASH_ENV -u ENV PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        shell: /usr/bin/env -u BASH_ENV -u ENV HOME=/nonexistent PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -eo pipefail {0}
         env:
           EXECUCAO: ${{ steps.claude.outputs.execution_file }}
         run: |

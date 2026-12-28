@@ -23,9 +23,11 @@
 // dentro do isolamento). Já o .git que este gancho lê é gravável pelo código dos testes que o Claude roda no
 // implementar e no corrigir-ci (é o que deixa o Claude commitar): por isso todo git daqui é blindado (gitBlindado:
 // pasta do repositório fixa, sem fsmonitor, sem hooks, sem descer em submódulo, e a história de verdade, sem os
-// atalhos que um .git plantado usaria para esconder um commit da varredura). A varredura pega o segredo posto por
-// descuido, não o disfarçado de propósito (em base64, por exemplo): a defesa contra uma obra maliciosa é a
-// conferência de caminhos no job sem Claude (caminhos.mjs), o CODEOWNERS e a revisão de quem aprova o PR.
+// atalhos que um .git plantado usaria para esconder um commit da varredura). A home também é gravável pelo código
+// dos testes (no disco de verdade; medido na fumaça em 27/12/2026): o git daqui não lê a configuração global nem
+// nada da home (SEM_CASA). A varredura pega o segredo posto por descuido, não o disfarçado de propósito (em base64,
+// por exemplo): a defesa contra uma obra maliciosa é a conferência de caminhos no job sem Claude (caminhos.mjs), o
+// CODEOWNERS e a revisão de quem aprova o PR.
 //
 // Ambiente: ESTEIRA_OBRA_BRANCH (branch da obra; sem ela não faz nada), ESTEIRA_OBRA_BASE (a base do config,
 // obrigatória nas obras: sem ela, nada é enviado), ESTEIRA_OBRA_SHA (o commit que o portão conferiu, de onde a
@@ -94,6 +96,20 @@ export function protocolosDoAmbiente(env = process.env) {
 /** Um caminho que nunca existe (/dev/null não é pasta): no GIT_GRAFT_FILE, o git não lê nenhum info/grafts. */
 export const SEM_GRAFTS = '/dev/null/esteira-sem-grafts';
 
+/**
+ * A home do git do gancho: uma pasta que não existe e que o código dos testes não cria (a / é do root). Dentro do
+ * isolamento, a home do runner é gravável, no disco de verdade (medido na fumaça em 27/12/2026): um ~/.gitconfig
+ * plantado (proxy, sslVerify, url.insteadOf) ou um ~/.netrc mudaria o envio, que leva o token da App. O
+ * GIT_CONFIG_GLOBAL=/dev/null tira a configuração global (~/.gitconfig e a do XDG); a home e o XDG vazios tiram o
+ * resto (o ~/.netrc que o curl do git lê, os arquivos de atributos). A configuração do sistema é do root.
+ */
+export const SEM_CASA = '/nonexistent';
+
+/** O que nenhum ambiente muda no git do gancho, nem o do push: vem depois de tudo. */
+export const AMBIENTE_FIXO = Object.freeze({
+  GIT_CONFIG_GLOBAL: '/dev/null', HOME: SEM_CASA, XDG_CONFIG_HOME: `${SEM_CASA}/.config`,
+});
+
 /** O teto da saída de um git do gancho, o mesmo padrão do Node; a varredura pede o dela (TETO_DA_VARREDURA). */
 const SAIDA_PADRAO = 1024 * 1024;
 
@@ -101,8 +117,9 @@ const SAIDA_PADRAO = 1024 * 1024;
  * git preso ao repositório em `raiz`: GIT_DIR e GIT_COMMON_DIR fixos (um .git/commondir plantado não redireciona a
  * configuração para uma pasta dos testes) e configBlindada em toda chamada. E a história de verdade: sem refs/replace
  * (GIT_NO_REPLACE_OBJECTS: o git log mostraria o commit trocado, e o push manda o de verdade) e sem info/grafts
- * (GIT_GRAFT_FILE: um grafts plantado tira um commit do git log). execFile com lista: nada passa por shell. O teto
- * da saída vai por chamada; acima dele, o execFileSync falha com ENOBUFS.
+ * (GIT_GRAFT_FILE: um grafts plantado tira um commit do git log). Nada da home (AMBIENTE_FIXO, por último: nem o
+ * ambiente do push o troca). execFile com lista: nada passa por shell. O teto da saída vai por chamada; acima dele, o
+ * execFileSync falha com ENOBUFS.
  */
 export function gitBlindado(raiz, { protocolos = ['https'] } = {}) {
   const pastaGit = join(raiz, '.git');
@@ -112,8 +129,8 @@ export function gitBlindado(raiz, { protocolos = ['https'] } = {}) {
   };
   const config = configBlindada(protocolos);
   return (args, extra = {}, { maxBuffer = SAIDA_PADRAO } = {}) => execFileSync('git', [...config, ...args], {
-    cwd: raiz, env: { ...env, ...extra }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 150_000,
-    maxBuffer,
+    cwd: raiz, env: { ...env, ...extra, ...AMBIENTE_FIXO }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 150_000, maxBuffer,
   }).trim();
 }
 
