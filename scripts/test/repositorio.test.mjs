@@ -30,6 +30,23 @@ describe('actions de terceiros fixadas', () => {
       }
     }
   });
+
+  it('cada action externa tem um pin só em todo o núcleo (o Dependabot troca todos juntos)', () => {
+    const pins = new Map();
+    for (const arquivo of ARQUIVOS_YAML) {
+      for (const { alvo, resto, numero } of usos(ler(arquivo))) {
+        if (alvo.startsWith('./') || alvo.startsWith('$/') || alvo.startsWith('docker://')) continue;
+        const nome = alvo.replace(/@.*/s, '');
+        const pin = `${alvo} ${(/#\s*(v\S+)/.exec(resto) ?? [])[1] ?? ''}`;
+        if (!pins.has(nome)) pins.set(nome, new Map());
+        pins.get(nome).set(pin, `${arquivo}:${numero}`);
+      }
+    }
+    assert.ok(pins.has('actions/create-github-app-token'), 'o teste não achou o action do token');
+    for (const [nome, vistos] of pins) {
+      assert.equal(vistos.size, 1, `${nome} com pins diferentes: ${[...vistos].map(([p, o]) => `${o} → ${p}`).join('; ')}`);
+    }
+  });
 });
 
 describe('actions do próprio núcleo', () => {
