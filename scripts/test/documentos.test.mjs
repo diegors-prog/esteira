@@ -6,7 +6,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { CONTRATO, MAX_CORRECOES_CI, TRAILER_CI } from '../autorizar.mjs';
+import { PROIBIDOS_POR_NOME } from '../alvo.mjs';
+import { ATUALIZAR, CONTRATO, MAX_CORRECOES_CI, TRAILER_CI } from '../autorizar.mjs';
 import {
   CANAIS, DUAS_PALAVRAS_PROIBIDAS, PADROES, PRIMEIRAS_PALAVRAS_PROIBIDAS, VERSAO_CONFIG,
 } from '../config.mjs';
@@ -47,6 +48,15 @@ const ancorasDe = (texto) => linhasForaDoCodigo(texto)
   .map(({ linha }) => /^#{1,6}\s+(.+?)\s*$/.exec(linha)?.[1])
   .filter(Boolean)
   .map(ancora);
+
+/** O texto de uma seção de um Markdown: do título que começa com "inicio" até o próximo título "## ". */
+function secaoDe(texto, inicio) {
+  const linhas = texto.split('\n');
+  const de = linhas.findIndex((l) => l.startsWith(inicio));
+  assert.ok(de >= 0, `falta a seção ${inicio}`);
+  const ate = linhas.findIndex((l, i) => i > de && l.startsWith('## '));
+  return linhas.slice(de, ate === -1 ? undefined : ate).join('\n');
+}
 
 /** As células de uma linha de tabela que começa com a célula dada, ou null. */
 function linhaDaTabela(texto, primeira) {
@@ -296,6 +306,51 @@ describe('documentos: o INSTALAR e os modelos', () => {
     }
     assert.ok(texto.includes(`\`${FREIO}\``));
     assert.ok(ler('README.md').includes(`\`${FREIO}\``));
+  });
+
+  it('o passo que a mensagem do contrato cita (ATUALIZAR) é o que copia os chamadores', () => {
+    const [, passo] = /\(INSTALAR\.md, passo (\d+)\)$/.exec(ATUALIZAR) ?? [];
+    assert.ok(passo, ATUALIZAR);
+    assert.ok(ATUALIZAR.includes('modelos/chamadores/'), ATUALIZAR);
+    const titulo = instalar().split('\n').find((l) => l.startsWith(`## ${passo}. `));
+    assert.equal(titulo, `## ${passo}. Copie os arquivos`);
+  });
+
+  it('o "Antes de começar" cita cada arquivo que a esteira recusa pelo nome e aponta para a lista inteira', () => {
+    const texto = instalar();
+    const nomes = PROIBIDOS_POR_NOME.map((padrao) => `\`${padrao.split('/').at(-1)}\``);
+    const antes = secaoDe(texto, '## Antes de começar');
+    for (const nome of nomes) assert.ok(antes.includes(nome), nome);
+    assert.ok(antes.includes('](#nunca-ponha-no-repositório)'));
+    const nunca = secaoDe(texto, '## Nunca ponha no repositório');
+    for (const nome of nomes) assert.ok(nunca.includes(nome), nome);
+  });
+
+  it('o passo 3 cita cada ação de fora que o núcleo usa, e as que o claude-code-action usa por dentro', () => {
+    const passo3 = secaoDe(instalar(), '## 3. ');
+    const arquivos = [
+      ...readdirSync(join(RAIZ, '.github/workflows')).filter((n) => n.startsWith('esteira-')).map((n) => `.github/workflows/${n}`),
+      ...readdirSync(join(RAIZ, 'acoes')).map((n) => `acoes/${n}/action.yml`),
+    ];
+    const acoes = new Set();
+    const pins = new Set();
+    for (const arquivo of arquivos) {
+      for (const { alvo } of usos(ler(arquivo))) {
+        if (alvo.startsWith('$/') || alvo.startsWith('./')) continue;
+        const [nome, ref] = alvo.split('@');
+        acoes.add(nome.split('/').slice(0, 2).join('/'));
+        if (nome === 'anthropics/claude-code-action') pins.add(ref);
+      }
+    }
+    assert.ok(acoes.has('anthropics/claude-code-action'));
+    for (const acao of acoes) assert.ok(passo3.includes(`\`${acao}\``), acao);
+    // As ações que o action.yml do claude-code-action usa por dentro, por pin. Ao trocar o pin, confira no action.yml
+    // dele (raw.githubusercontent.com/anthropics/claude-code-action/<pin>/action.yml) e atualize o INSTALAR.
+    const ANINHADAS = { bbf0250c9672175517039bce8e01e0ec1dfc7b23: ['oven-sh/setup-bun'] };
+    assert.equal(pins.size, 1);
+    const [pin] = pins;
+    assert.ok(Object.hasOwn(ANINHADAS, pin), `o claude-code-action mudou (${pin}): confira as ações que ele usa por dentro`);
+    for (const acao of ANINHADAS[pin]) assert.ok(passo3.includes(`\`${acao}\``), acao);
   });
 });
 

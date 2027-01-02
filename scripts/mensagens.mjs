@@ -118,6 +118,12 @@ export function avisoPerguntas(saida, { repositorio, numero, titulo, urlIssue })
   ]);
 }
 
+/**
+ * O pedido de aprovação, no comentário e no aviso da proposta. A aprovação precisa COMEÇAR com o comando (ehComando,
+ * do lib): "Aprovado!" e "aprovado, pode seguir" servem, mas "ok, aprovado" vira pedido de mudança ao PO.
+ */
+export const FRASE_APROVAR = 'Responda começando por "aprovado" para implementar, ou diga o que mudar.';
+
 /** extras do marcador: { hash } da proposta gravada no corpo (o implementar confere antes da obra). */
 export function comentarioProposta(saida, extras = {}) {
   const linhas = [
@@ -136,7 +142,7 @@ export function comentarioProposta(saida, extras = {}) {
     }
     linhas.push('', '</details>');
   }
-  linhas.push('', 'Responda "aprovado" para implementar, ou diga o que mudar.');
+  linhas.push('', FRASE_APROVAR);
   return linhas.join('\n');
 }
 
@@ -146,7 +152,7 @@ export function avisoProposta(saida, { repositorio, numero, titulo, urlIssue }) 
     `Proposta pronta (tamanho ${saida.tamanho}, ${saida.tipo}).`,
     textoDoAviso(saida.mensagem_aviso),
     resumoEspecialistas(saida.pareceres, textoDoAviso),
-    'Responda "aprovado" para implementar, ou diga o que mudar.',
+    FRASE_APROVAR,
     urlIssue,
   ]);
 }

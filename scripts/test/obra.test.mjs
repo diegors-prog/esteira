@@ -10,7 +10,9 @@ import {
 } from '../dependencias.mjs';
 import { arquivoDoChamador } from '../autorizar.mjs';
 import { labelsParaTirar, limparEstado, prontasParaDesbloquear } from '../desbloquear.mjs';
-import { MOTIVO_SEM_COMECEI, escolherBranch, nomeBranch, planejarObra } from '../preparar-obra.mjs';
+import {
+  MOTIVO_SEM_COMECEI, escolherBranch, mensagemTamanhoNaoPermitido, nomeBranch, planejarObra,
+} from '../preparar-obra.mjs';
 import { aplicarBlocoProposta } from '../mensagens.mjs';
 import { ESTADOS, ehBranchDaEsteira, hashProposta, marcadorBot } from '../lib.mjs';
 import { rodarScript } from './cli-decidir.mjs';
@@ -86,6 +88,24 @@ describe('planejarObra', () => {
     assert.equal(planejar({ corpo: corpoCom(), labels: [] }).acao, 'sem_tamanho');
     const soP = { ...CONFIG, implementar_tamanhos: ['P'] };
     assert.equal(planejar({ config: soP, corpo: corpoCom(), labels: ['tamanho:M'] }).acao, 'tamanho_nao_permitido');
+  });
+  it('tamanho fora da config: a recusa diz o que fazer (pedir uma proposta menor ou mudar a config, e aprovar de novo)', () => {
+    // O config do modelo implementa só P: uma proposta M ganha os dois caminhos.
+    const soP = planejar({ config: { ...CONFIG, implementar_tamanhos: ['P'] }, corpo: corpoCom(), labels: ['tamanho:M'] });
+    assert.equal(soP.mensagem, 'Esta proposta é M, e a config da esteira só implementa sozinha P. Para seguir, comente '
+      + 'na issue pedindo ao PO uma proposta menor e responda "aprovado" à nova, ou ponha "M" em implementar_tamanhos '
+      + 'na config (num PR seu) e responda "aprovado" de novo.');
+    // Só M: não há proposta menor que a config implemente, então o único caminho é mudar a config.
+    const soM = planejar({ config: { ...CONFIG, implementar_tamanhos: ['M'] }, corpo: corpoCom(), labels: ['tamanho:P'] });
+    assert.equal(soM.acao, 'tamanho_nao_permitido');
+    assert.equal(soM.mensagem, 'Esta proposta é P, e a config da esteira só implementa sozinha M. Para seguir, ponha '
+      + '"P" em implementar_tamanhos na config (num PR seu) e responda "aprovado" de novo.');
+    assert.ok(!soM.mensagem.includes('menor'));
+    // A mensagem é a da função exportada.
+    assert.equal(soP.mensagem, mensagemTamanhoNaoPermitido('M', ['P']));
+    // O G tem fluxo próprio (o comentário "grande"): nunca chega à recusa por tamanho.
+    const g = planejar({ config: { ...CONFIG, implementar_tamanhos: ['P'] }, corpo: corpoCom(), labels: ['tamanho:G'] });
+    assert.equal(g.acao, 'grande');
   });
   it('proposta editada depois do PO (ou sem a marca do PO) → não implementa', () => {
     const aprovado = hashProposta(corpoCom());

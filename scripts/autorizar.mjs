@@ -116,12 +116,37 @@ export function podeAcionar(config, login, permissao) {
   return config?.auth?.credencial !== 'assinatura' || ehTitular(config, login);
 }
 
+/** O começo do motivo quando a pessoa não pode acionar: os testes e quem lê a anotação contam com ele. */
+export const MOTIVO_PESSOA = 'pessoa não autorizada';
+
+/**
+ * Por que o login não pode acionar (podeAcionar), ou '' quando pode. Começa sempre por MOTIVO_PESSOA e diz qual login
+ * foi recusado e o que conferir no .esteira/config.json: sem isso, a anotação não diz a quem instala o que consertar
+ * (o caso comum é o seu-login do modelo esquecido no config). O login vem do evento (o do GitHub só tem letras,
+ * números e hífen) e passa pelo nomeSeguro: nada nele quebra a anotação.
+ */
+export function motivoDaPessoa(config, login, permissao) {
+  if (podeAcionar(config, login, permissao)) return '';
+  if (typeof login !== 'string' || !login) return `${MOTIVO_PESSOA}: o evento veio sem o login de quem disparou`;
+  const quem = nomeSeguro(login);
+  if (!pode(config, login, permissao)) {
+    const lembrete = config?.auth?.credencial === 'assinatura' && !ehTitular(config, login)
+      ? '; com a credencial assinatura, só o titular (auth.titular) aciona'
+      : '';
+    return `${MOTIVO_PESSOA}: ${quem} não está em pessoas do .esteira/config.json com a permissão `
+      + `${permissao}${lembrete}`;
+  }
+  return `${MOTIVO_PESSOA}: ${quem} não é o titular (auth.titular do .esteira/config.json); com a credencial `
+    + 'assinatura, só o titular aciona';
+}
+
 /**
  * Filtro barato (sem API): reexecução, tipo de evento, anti-loop e pessoa autorizada. Devolve null quando passa, ou o
  * resultado "ignorar".
  *  - disparador: o GITHUB_TRIGGERING_ACTOR (quem clicou no Re-run); a reexecução é conferida antes de tudo;
  *  - botsDeEnvio: os bots que fazem push nas branches da esteira (a App de envio, que o passo das obras passa); só
  *    logins de bot contam.
+ * Pessoa sem permissão: o motivo sai do motivoDaPessoa (o login recusado e o que conferir no config).
  */
 export function filtroInicial({ modo, evento, config, ator, disparador, botsDeEnvio = [] }) {
   const nome = evento?.nome;
@@ -137,23 +162,23 @@ export function filtroInicial({ modo, evento, config, ator, disparador, botsDeEn
       if (p.action !== 'labeled') return ignorar('ação de issue não tratada');
       if (p.label?.name !== 'esteira:ideia') return ignorar('label não é esteira:ideia');
       if (ehBot(p.sender)) return ignorar('autor é bot');
-      if (!podeAcionar(config, p.sender?.login, 'pedir')) return ignorar('pessoa não autorizada');
-      return null;
+      const pessoa = motivoDaPessoa(config, p.sender?.login, 'pedir');
+      return pessoa ? ignorar(pessoa) : null;
     }
     if (nome === 'issue_comment') {
       if (p.action !== 'created') return ignorar('ação de comentário não tratada');
       if (p.issue?.pull_request) return ignorar('comentário em PR');
       if (ehBot(p.comment?.user)) return ignorar('autor é bot');
       if (temMarcadorBot(p.comment?.body)) return ignorar('comentário da esteira');
-      if (!podeAcionar(config, p.comment?.user?.login, permissaoComentario)) return ignorar('pessoa não autorizada');
-      return null;
+      const pessoa = motivoDaPessoa(config, p.comment?.user?.login, permissaoComentario);
+      return pessoa ? ignorar(pessoa) : null;
     }
     if (nome === 'workflow_dispatch') {
       if (!numeroDoEvento(evento)) return ignorar('input issue inválido');
       const login = ator ?? p.sender?.login;
       if (modo === 'implementar' && login === BOT_DISPATCH) return null;
-      if (!podeAcionar(config, login, modo === 'triagem' ? 'pedir' : 'aprovar')) return ignorar('pessoa não autorizada');
-      return null;
+      const pessoa = motivoDaPessoa(config, login, modo === 'triagem' ? 'pedir' : 'aprovar');
+      return pessoa ? ignorar(pessoa) : null;
     }
     return ignorar(`evento não tratado: ${nome}`);
   }
@@ -171,8 +196,8 @@ export function filtroInicial({ modo, evento, config, ator, disparador, botsDeEn
     if (temMarcadorBot(p.comment?.body)) return ignorar('comentário da esteira');
     // Em modo agente o action não confere o gatilho: este é o único portão do "@claude" (contemGatilho, do lib).
     if (!contemGatilho(p.comment?.body)) return ignorar('sem @claude');
-    if (!podeAcionar(config, p.comment?.user?.login, 'responder')) return ignorar('pessoa não autorizada');
-    return null;
+    const pessoa = motivoDaPessoa(config, p.comment?.user?.login, 'responder');
+    return pessoa ? ignorar(pessoa) : null;
   }
 
   if (modo === 'corrigir-ci') {
@@ -188,7 +213,14 @@ export function filtroInicial({ modo, evento, config, ator, disparador, botsDeEn
     const login = wr.actor?.login ?? ator;
     const doEnvio = (Array.isArray(botsDeEnvio) ? botsDeEnvio : [])
       .some((bot) => ehLoginDeBot(bot) && typeof login === 'string' && bot.toLowerCase() === login.toLowerCase());
-    if (!doEnvio && !podeAcionar(config, login, 'aprovar')) return ignorar('push de pessoa não autorizada');
+    if (!doEnvio && !podeAcionar(config, login, 'aprovar')) {
+      // Um bot nunca entra em pessoas: o único aceito é o da App de envio, e o motivo aponta para o app.slug. O login
+      // já passou pelo ehLoginDeBot (letras, números, hífen e [bot]) e entra como está.
+      const motivo = ehLoginDeBot(login)
+        ? `${MOTIVO_PESSOA}: ${login} não é o bot da App de envio (app.slug do .esteira/config.json)`
+        : motivoDaPessoa(config, login, 'aprovar');
+      return ignorar(`push de ${motivo}`);
+    }
     return null;
   }
 
@@ -455,19 +487,26 @@ export function arquivoDoChamador(fluxo) {
   return `esteira-${fluxo}.yml`;
 }
 
-const ATUALIZAR = 'rode /esteira:atualizar';
+/**
+ * O que fazer quando o chamador não bate com o núcleo: copiar de novo os chamadores da versão do uses:. É o que
+ * funciona hoje (não há comando de atualizar), e vale nos dois sentidos: chamador mais velho ou mais novo que o
+ * núcleo. O documentos.test confere que o passo citado é o do INSTALAR que copia os chamadores.
+ */
+export const ATUALIZAR = 'copie de novo os 5 chamadores de modelos/chamadores/, da versão que está no uses: deles '
+  + '(INSTALAR.md, passo 4)';
 
 /**
- * Erros do contrato (lista vazia = ok), uma frase por causa, e o "rode /esteira:atualizar" só quando atualizar
- * resolve. O workflow_ref (<dono>/<repo>/<caminho>@<ref>) precisa ser o chamador de nome fixo deste repositório (o
- * dono/repo sem diferenciar maiúsculas, o caminho exato), rodando da branch padrão: isso barra um chamador editado
- * noutra branch (Run workflow) e o que roda de refs/pull/N/merge. Sem a branch padrão no evento, falha fechada. Os
- * nomes que vêm de fora passam por nomeSeguro.
+ * Erros do contrato (lista vazia = ok), uma frase por causa, e a instrução de copiar de novo os chamadores
+ * (ATUALIZAR) só quando isso resolve. O workflow_ref (<dono>/<repo>/<caminho>@<ref>) precisa ser o chamador de nome
+ * fixo deste repositório (o dono/repo sem diferenciar maiúsculas, o caminho exato), rodando da branch padrão: isso
+ * barra um chamador editado noutra branch (Run workflow) e o que roda de refs/pull/N/merge. Sem a branch padrão no
+ * evento, falha fechada. Os nomes que vêm de fora passam por nomeSeguro.
  */
 export function errosDoContrato({ modo, chamador, workflowRef, repositorio, base, padrao }) {
   const erros = [];
   if (chamador !== CONTRATO) {
-    erros.push(`chamador desatualizado (contrato "${String(chamador ?? '').slice(0, 10)}", este núcleo usa "${CONTRATO}"): ${ATUALIZAR}`);
+    erros.push(`chamador e núcleo com contratos diferentes (chamador "${String(chamador ?? '').slice(0, 10)}", núcleo `
+      + `"${CONTRATO}"): ${ATUALIZAR}`);
   }
   const arquivo = `.github/workflows/${arquivoDoChamador(modo)}`;
   const texto = typeof workflowRef === 'string' ? workflowRef : '';

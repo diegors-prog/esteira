@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
+  ATUALIZAR,
   CONTRATO,
   ESTADO_PR_ABERTO,
   FLUXOS,
   MAX_ANOTACOES_CONFIG,
   MODOS,
   MODOS_COM_ALVO,
+  MOTIVO_PESSOA,
   arquivoDoChamador,
   botsDeEnvioDoConfig,
   erroDaChaveDaApp,
@@ -23,6 +25,7 @@ import {
   filtroInicial,
   linhaDaDecisao,
   linhaPara,
+  motivoDaPessoa,
   motivoDoComentario,
   numeroDoEvento,
   pessoasCom,
@@ -63,6 +66,13 @@ const SCRIPT = fileURLToPath(new URL('../autorizar.mjs', import.meta.url));
 const pausa = (etapa) => comentario(BOT_ACTIONS, `${marcadorBot('pausa', { etapa })}\nParei.`);
 const perguntas = () => comentario(BOT_ACTIONS, `${marcadorBot('perguntas')}\n1. ?`);
 
+/** O motivo (motivoDaPessoa) do titular sem a permissão pedida: nada de lembrar do titular a ele mesmo. */
+const semPermissao = (login, permissao) => `pessoa não autorizada: ${login} não está em pessoas do `
+  + `.esteira/config.json com a permissão ${permissao}`;
+/** O motivo de quem está fora do config, com a credencial assinatura: também o lembrete do titular. */
+const foraDoConfig = (login, permissao) => `${semPermissao(login, permissao)}; com a credencial assinatura, só o `
+  + 'titular (auth.titular) aciona';
+
 function triagem(evento, { labels = [], comentarios = [], ator = TITULAR.login, issue = ISSUE_ABERTA, config = CONFIG } = {}) {
   return decidir({ modo: 'triagem', evento, config, labels, comentarios, ator, issue });
 }
@@ -83,7 +93,7 @@ describe('decidir · triagem', () => {
     assert.equal(triagem(eventoLabel('esteira:ideia', { sender: ESTRANHO })).rodar, false);
     const r = triagem(eventoComentario('minha resposta', { user: ESTRANHO }), { labels: ['esteira:perguntas'] });
     assert.equal(r.rodar, false);
-    assert.equal(r.motivo, 'pessoa não autorizada');
+    assert.equal(r.motivo, foraDoConfig('alguem-de-fora', 'responder'));
   });
   it('bot e marcador da esteira saem cedo (anti-loop)', () => {
     assert.equal(triagem(eventoComentario('oi', { user: BOT_ACTIONS }), { labels: ['esteira:perguntas'] }).rodar, false);
@@ -132,13 +142,13 @@ describe('decidir · triagem', () => {
     // Quem não está no config não responde, mesmo sendo a pessoa de outro config.
     const fora = triagem(resposta, { labels: ['esteira:perguntas'], ator: PESSOA_B.login });
     assert.equal(fora.rodar, false);
-    assert.equal(fora.motivo, 'pessoa não autorizada');
+    assert.equal(fora.motivo, foraDoConfig('pessoa-b', 'responder'));
   });
   it('quem só responde não pede: label e disparo manual são ignorados', () => {
     const label = triagem(eventoLabel('esteira:ideia', { sender: PESSOA_B }), { config: CONFIG_SO_RESPONDE, ator: PESSOA_B.login });
-    assert.equal(label.motivo, 'pessoa não autorizada');
+    assert.equal(label.motivo, semPermissao('pessoa-b', 'pedir'));
     const manual = triagem(eventoDispatch(7, PESSOA_B), { config: CONFIG_SO_RESPONDE, ator: PESSOA_B.login });
-    assert.equal(manual.motivo, 'pessoa não autorizada');
+    assert.equal(manual.motivo, semPermissao('pessoa-b', 'pedir'));
   });
   it('workflow_dispatch: pessoa com "pedir" roda; input inválido não', () => {
     assert.equal(triagem(eventoDispatch(7), { labels: ['esteira:ideia'] }).acao, 'manual');
@@ -166,12 +176,22 @@ describe('decidir · implementar', () => {
       labels: ['esteira:proposta'], config: CONFIG_SO_RESPONDE, ator: PESSOA_B.login,
     });
     assert.equal(soResponde.rodar, false);
-    assert.equal(soResponde.motivo, 'pessoa não autorizada');
+    assert.equal(soResponde.motivo, semPermissao('pessoa-b', 'aprovar'));
     const manual = implementar(eventoDispatch(7, PESSOA_B), {
       labels: ['esteira:proposta'], config: CONFIG_SO_RESPONDE, ator: PESSOA_B.login,
     });
     assert.equal(manual.rodar, false);
+    assert.equal(manual.motivo, semPermissao('pessoa-b', 'aprovar'));
     assert.equal(implementar(eventoComentario('aprovado', { user: ESTRANHO }), { labels: ['esteira:proposta'] }).rodar, false);
+  });
+  it('o Run workflow do implementar exige "aprovar": com pedir e responder, o titular só dispara a triagem', () => {
+    // Um config válido: na assinatura, o titular pode ter só parte das permissões.
+    const semAprovar = { ...CONFIG, pessoas: { 'pessoa-a': { pode: ['pedir', 'responder'] } } };
+    assert.deepEqual(validarConfig(semAprovar).erros, []);
+    assert.equal(triagem(eventoDispatch(7), { labels: ['esteira:ideia'], config: semAprovar }).acao, 'manual');
+    const manual = implementar(eventoDispatch(7), { labels: ['esteira:proposta'], config: semAprovar });
+    assert.equal(manual.rodar, false);
+    assert.equal(manual.motivo, semPermissao('pessoa-a', 'aprovar'));
   });
   it('estado errado não implementa', () => {
     assert.equal(implementar(eventoComentario('aprovado'), { labels: ['esteira:perguntas'] }).rodar, false);
@@ -266,7 +286,7 @@ describe('decidir · ajustar', () => {
     }
   });
   it('estranho, bot e marcador da esteira → não roda', () => {
-    assert.equal(ajustar(evento('@claude oi', ESTRANHO)).motivo, 'pessoa não autorizada');
+    assert.equal(ajustar(evento('@claude oi', ESTRANHO)).motivo, foraDoConfig('alguem-de-fora', 'responder'));
     assert.equal(ajustar(evento('@claude oi', BOT_ACTIONS)).motivo, 'autor é bot');
     assert.equal(ajustar(evento('<!-- esteira:bot tipo=pr -->\n@claude oi')).motivo, 'comentário da esteira');
   });
@@ -385,7 +405,7 @@ describe('decidir · ajustar pela issue', () => {
     }
   });
   it('o filtro é o mesmo do PR: estranho, bot, marcador, sem gatilho e o número do comentário', () => {
-    assert.equal(ajustar(evento('@claude oi', ESTRANHO)).motivo, 'pessoa não autorizada');
+    assert.equal(ajustar(evento('@claude oi', ESTRANHO)).motivo, foraDoConfig('alguem-de-fora', 'responder'));
     assert.equal(ajustar(evento('@claude oi', BOT_ACTIONS)).motivo, 'autor é bot');
     assert.equal(ajustar(evento('<!-- esteira:bot tipo=pausa etapa=ajustar -->\n@claude oi')).motivo, 'comentário da esteira');
     assert.equal(ajustar(evento('troca o texto')).motivo, 'sem @claude');
@@ -513,6 +533,9 @@ describe('decidir · corrigir-ci', () => {
     },
   });
   const BOTS = ['app-de-envio[bot]'];
+  /** O motivo do push de um bot que não é o da App de envio: aponta para o app.slug, não para pessoas. */
+  const botDeFora = (login) => `push de pessoa não autorizada: ${login} não é o bot da App de envio (app.slug do `
+    + '.esteira/config.json)';
   const corrigir = (evento, extra = {}) => decidir({
     modo: 'corrigir-ci', evento, config: CONFIG, botsDeEnvio: BOTS, prs: [prCru()], topoAtual: SHA_CI, comentarios: [], ...extra,
   });
@@ -544,14 +567,14 @@ describe('decidir · corrigir-ci', () => {
     assert.equal(corrigir(wr(), { topoAtual: 'd'.repeat(40) }).sha, undefined);
   });
   it('o app do Claude não é mais quem envia: claude[bot] é recusado, e sem a lista de bots de envio a App também', () => {
-    assert.equal(corrigir(wr({ actor: { login: 'claude[bot]', type: 'Bot' } })).motivo, 'push de pessoa não autorizada');
-    assert.equal(corrigir(wr(), { botsDeEnvio: undefined }).motivo, 'push de pessoa não autorizada');
-    assert.equal(corrigir(wr(), { botsDeEnvio: [] }).motivo, 'push de pessoa não autorizada');
+    assert.equal(corrigir(wr({ actor: { login: 'claude[bot]', type: 'Bot' } })).motivo, botDeFora('claude[bot]'));
+    assert.equal(corrigir(wr(), { botsDeEnvio: undefined }).motivo, botDeFora('app-de-envio[bot]'));
+    assert.equal(corrigir(wr(), { botsDeEnvio: [] }).motivo, botDeFora('app-de-envio[bot]'));
     assert.equal(corrigir(wr({ actor: { login: 'APP-DE-ENVIO[bot]', type: 'Bot' } })).rodar, true);
   });
   it('só login de bot conta na lista de bots de envio: uma pessoa ali não passa por cima das permissões', () => {
     const r = corrigir(wr({ actor: { ...ESTRANHO } }), { botsDeEnvio: [ESTRANHO.login] });
-    assert.equal(r.motivo, 'push de pessoa não autorizada');
+    assert.equal(r.motivo, `push de ${foraDoConfig('alguem-de-fora', 'aprovar')}`);
   });
   it('o titular também pode empurrar na branch da esteira (com a permissão aprovar)', () => {
     assert.equal(corrigir(wr({ actor: { ...TITULAR } }), { botsDeEnvio: [] }).rodar, true);
@@ -721,12 +744,18 @@ describe('contrato do chamador', () => {
     assert.equal(CONTRATO, '1');
   });
 
-  it('chamador desatualizado (o padrão do input é "0")', () => {
+  it('chamador e núcleo com contratos diferentes (o padrão do input é "0"; o chamador pode ser mais novo): frase neutra, com os dois valores', () => {
     for (const chamador of ['0', '', undefined, '2', '1 ']) {
       const erros = errosDoContrato({ ...certo, chamador });
       assert.equal(erros.length, 1, String(chamador));
-      assert.match(erros[0], /chamador desatualizado/);
+      assert.equal(erros[0], `chamador e núcleo com contratos diferentes (chamador "${chamador ?? ''}", núcleo "1"): ${ATUALIZAR}`);
     }
+  });
+
+  it('a instrução é a que funciona hoje: copiar de novo os chamadores da versão do uses: (nenhum comando que não existe)', () => {
+    assert.equal(ATUALIZAR, 'copie de novo os 5 chamadores de modelos/chamadores/, da versão que está no uses: deles '
+      + '(INSTALAR.md, passo 4)');
+    assert.ok(!ATUALIZAR.includes('/esteira:'));
   });
 
   it('chamador certo rodando de outro lugar (outra branch, tag, refs/pull, outra caixa, sem ref): diz onde rodou e qual branch usar, sem mandar atualizar', () => {
@@ -762,12 +791,12 @@ describe('contrato do chamador', () => {
     ]) {
       const [caminho] = workflowRef.split('@');
       assert.deepEqual(errosDoContrato({ ...certo, workflowRef }), [
-        `o chamador precisa ser o .github/workflows/esteira-triagem.yml deste repositório (veio ${caminho}): rode /esteira:atualizar`,
+        `o chamador precisa ser o .github/workflows/esteira-triagem.yml deste repositório (veio ${caminho}): ${ATUALIZAR}`,
       ], workflowRef);
     }
     for (const workflowRef of ['', undefined, null, 42]) {
       assert.deepEqual(errosDoContrato({ ...certo, workflowRef }), [
-        'o chamador precisa ser o .github/workflows/esteira-triagem.yml deste repositório (veio nenhum): rode /esteira:atualizar',
+        `o chamador precisa ser o .github/workflows/esteira-triagem.yml deste repositório (veio nenhum): ${ATUALIZAR}`,
       ], String(workflowRef));
     }
   });
@@ -820,7 +849,7 @@ describe('contrato do chamador', () => {
   it('cada causa tem a sua frase, e todas saem juntas', () => {
     const erros = errosDoContrato({ ...certo, chamador: '0', workflowRef: 'dono/repo/.github/workflows/esteira-triagem.yml@refs/heads/teste', padrao: undefined });
     assert.equal(erros.length, 3);
-    assert.match(erros[0], /^chamador desatualizado/);
+    assert.match(erros[0], /^chamador e núcleo com contratos diferentes /);
     assert.match(erros[1], /^o chamador rodou de refs\/heads\/teste;/);
     assert.equal(erros[2], 'o evento não trouxe a branch padrão do repositório');
   });
@@ -843,7 +872,8 @@ describe('contrato do chamador', () => {
 
   it('o número do chamador é cortado na mensagem', () => {
     const [erro] = errosDoContrato({ ...certo, chamador: 'x'.repeat(500) });
-    assert.ok(erro.length < 200);
+    assert.ok(erro.includes(`(chamador "${'x'.repeat(10)}", `), erro);
+    assert.ok(!erro.includes('x'.repeat(11)), erro);
   });
 });
 
@@ -966,12 +996,14 @@ describe('titular: com a assinatura, só ele aciona', () => {
     assert.equal(podeAcionar(CONFIG_SO_RESPONDE, 'pessoa-b', 'aprovar'), false);
     for (const login of [undefined, '', 'alguem-de-fora']) assert.equal(podeAcionar(CONFIG, login, 'pedir'), false, String(login));
   });
-  it('a 2ª pessoa é ignorada no filtro, nos 3 jeitos de acionar', () => {
+  it('a 2ª pessoa é ignorada no filtro, nos 3 jeitos de acionar, e o motivo diz que falta ser o titular', () => {
     const b = { login: 'pessoa-b', type: 'User' };
-    assert.equal(decidir({ modo: 'triagem', evento: eventoLabel('esteira:ideia', { sender: b }), config: COM_SEGUNDA, labels: [], comentarios: [] }).motivo, 'pessoa não autorizada');
-    assert.equal(decidir({ modo: 'triagem', evento: eventoComentario('oi', { user: b }), config: COM_SEGUNDA, labels: [], comentarios: [] }).motivo, 'pessoa não autorizada');
-    assert.equal(decidir({ modo: 'implementar', evento: eventoDispatch(7, b), config: COM_SEGUNDA, ator: 'pessoa-b', labels: [], comentarios: [] }).motivo, 'pessoa não autorizada');
-    assert.equal(decidir({ modo: 'ajustar', evento: eventoComentario('@claude oi', { user: b, numero: 9, pr: true }), config: COM_SEGUNDA, pr: prCru() }).motivo, 'pessoa não autorizada');
+    const naoTitular = 'pessoa não autorizada: pessoa-b não é o titular (auth.titular do .esteira/config.json); com a '
+      + 'credencial assinatura, só o titular aciona';
+    assert.equal(decidir({ modo: 'triagem', evento: eventoLabel('esteira:ideia', { sender: b }), config: COM_SEGUNDA, labels: [], comentarios: [] }).motivo, naoTitular);
+    assert.equal(decidir({ modo: 'triagem', evento: eventoComentario('oi', { user: b }), config: COM_SEGUNDA, labels: [], comentarios: [] }).motivo, naoTitular);
+    assert.equal(decidir({ modo: 'implementar', evento: eventoDispatch(7, b), config: COM_SEGUNDA, ator: 'pessoa-b', labels: [], comentarios: [] }).motivo, naoTitular);
+    assert.equal(decidir({ modo: 'ajustar', evento: eventoComentario('@claude oi', { user: b, numero: 9, pr: true }), config: COM_SEGUNDA, pr: prCru() }).motivo, naoTitular);
     const push = {
       nome: 'workflow_run',
       payload: {
@@ -983,7 +1015,7 @@ describe('titular: com a assinatura, só ele aciona', () => {
         },
       },
     };
-    assert.equal(decidir({ modo: 'corrigir-ci', evento: push, config: COM_SEGUNDA, prs: [prCru()], topoAtual: 'c'.repeat(40), comentarios: [] }).motivo, 'push de pessoa não autorizada');
+    assert.equal(decidir({ modo: 'corrigir-ci', evento: push, config: COM_SEGUNDA, prs: [prCru()], topoAtual: 'c'.repeat(40), comentarios: [] }).motivo, `push de ${naoTitular}`);
     assert.equal(decidir({ modo: 'corrigir-ci', evento: push, config: { ...COM_SEGUNDA, auth: { ...CONFIG.auth, titular: 'pessoa-b' } }, prs: [prCru()], topoAtual: 'c'.repeat(40), comentarios: [] }).rodar, true);
   });
   it('ehTitular sem diferenciar maiúsculas, e nunca sem login ou sem titular', () => {
@@ -996,6 +1028,63 @@ describe('titular: com a assinatura, só ele aciona', () => {
     for (const login of ['github-actions[bot]', 'app-x[bot]', 'A1[bot]', 'x[bot]']) assert.equal(ehLoginDeBot(login), true, login);
     for (const login of ['x[bot]x', '[bot]', 'pessoa-a', '-x[bot]', 'x-[bot]', 'x [bot]', 'x[Bot]', undefined, 7]) {
       assert.equal(ehLoginDeBot(login), false, String(login));
+    }
+  });
+});
+
+describe('motivoDaPessoa: o login recusado e o que conferir no config', () => {
+  const COM_SEGUNDA = { ...CONFIG, pessoas: { ...CONFIG.pessoas, 'pessoa-b': { pode: ['pedir', 'responder', 'aprovar'] } } };
+
+  it('quem pode acionar não tem motivo (vazio), sem diferenciar maiúsculas', () => {
+    for (const permissao of ['pedir', 'responder', 'aprovar']) {
+      assert.equal(motivoDaPessoa(CONFIG, 'pessoa-a', permissao), '', permissao);
+      assert.equal(motivoDaPessoa(CONFIG, 'PESSOA-A', permissao), '', permissao);
+    }
+    assert.equal(motivoDaPessoa(CONFIG_SO_RESPONDE, 'pessoa-b', 'responder'), '');
+  });
+  it('fora do config: o login, a permissão e, com a assinatura, o lembrete do titular', () => {
+    assert.equal(motivoDaPessoa(CONFIG, 'alguem-de-fora', 'pedir'), foraDoConfig('alguem-de-fora', 'pedir'));
+    assert.equal(motivoDaPessoa(CONFIG, 'alguem-de-fora', 'aprovar'), 'pessoa não autorizada: alguem-de-fora não está '
+      + 'em pessoas do .esteira/config.json com a permissão aprovar; com a credencial assinatura, só o titular '
+      + '(auth.titular) aciona');
+    // Sem a assinatura (um config montado à mão), nada de lembrete do titular.
+    const semAssinatura = { ...CONFIG, auth: { credencial: 'outra' } };
+    assert.equal(motivoDaPessoa(semAssinatura, 'alguem-de-fora', 'pedir'), semPermissao('alguem-de-fora', 'pedir'));
+  });
+  it('o titular sem a permissão pedida: só a permissão, sem lembrar a ele que é o titular', () => {
+    assert.equal(motivoDaPessoa(CONFIG_SO_RESPONDE, 'pessoa-b', 'pedir'), semPermissao('pessoa-b', 'pedir'));
+    assert.equal(motivoDaPessoa(CONFIG_SO_RESPONDE, 'PESSOA-B', 'aprovar'), semPermissao('PESSOA-B', 'aprovar'));
+  });
+  it('em pessoas, com a permissão, mas sem ser o titular (config montado à mão): falta ser o titular', () => {
+    assert.equal(motivoDaPessoa(COM_SEGUNDA, 'pessoa-b', 'pedir'), 'pessoa não autorizada: pessoa-b não é o titular '
+      + '(auth.titular do .esteira/config.json); com a credencial assinatura, só o titular aciona');
+  });
+  it('sem login no evento: diz isso, sem inventar um nome', () => {
+    for (const login of [undefined, null, '', 42, {}]) {
+      assert.equal(motivoDaPessoa(CONFIG, login, 'pedir'), 'pessoa não autorizada: o evento veio sem o login de quem disparou',
+        String(login));
+    }
+  });
+  it('começa sempre por MOTIVO_PESSOA, a frase que os testes e quem lê a anotação procuram', () => {
+    assert.equal(MOTIVO_PESSOA, 'pessoa não autorizada');
+    const casos = [
+      [CONFIG, 'alguem-de-fora', 'pedir'], [CONFIG_SO_RESPONDE, 'pessoa-b', 'aprovar'], [COM_SEGUNDA, 'pessoa-b', 'pedir'],
+      [CONFIG, undefined, 'responder'], [undefined, 'pessoa-a', 'pedir'],
+    ];
+    for (const [config, login, permissao] of casos) {
+      assert.ok(motivoDaPessoa(config, login, permissao).startsWith(`${MOTIVO_PESSOA}: `), `${login} ${permissao}`);
+    }
+  });
+  it('um login com caractere estranho sai pelo nomeSeguro: a anotação fica numa linha, sem bidi nem controle', () => {
+    for (const login of ['x\u202Ey', 'a\nb', 'a\r::error::b', 'x%0Ay']) {
+      const motivo = motivoDaPessoa(CONFIG, login, 'pedir');
+      assert.ok(motivo.startsWith(`pessoa não autorizada: ${nomeSeguro(login)} não está em pessoas`), motivo);
+      assert.ok(!/[\u202E\n\r%]/.test(motivo), motivo);
+      const linha = linhaDaDecisao('triagem', { rodar: false, acao: 'ignorar', motivo });
+      assert.equal(linha.split('\n').length, 1, linha);
+      // Nenhum outro comando do runner: o único "::" depois do começo é o que fecha o ::notice::.
+      assert.ok(linha.startsWith('::notice::'), linha);
+      assert.equal(linha.lastIndexOf('::'), '::notice'.length, linha);
     }
   });
 });
@@ -1215,7 +1304,9 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     assert.equal(r.resumo, '');
     const { saidas } = r;
     assert.equal(saidas.rodar, 'false');
-    assert.equal(saidas.motivo, 'pessoa não autorizada');
+    assert.equal(saidas.motivo, foraDoConfig('alguem-de-fora', 'responder'));
+    // A anotação, que se lê sem login, traz o login recusado e o que conferir no config.
+    assert.deepEqual(r.avisos, [`::notice::triagem: não roda (ignorar: ${foraDoConfig('alguem-de-fora', 'responder')})`]);
     assert.equal(saidas.pessoas_responder, 'pessoa-a');
     for (const [nome, valor] of Object.entries(saidasDoConfig(CONFIG, 'triagem'))) assert.equal(saidas[nome], valor, nome);
     assert.equal(saidas.config, JSON.stringify(CONFIG));
@@ -1570,7 +1661,8 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     const deOutra = await rodarDecidir({ modo: 'corrigir-ci', evento: pelo('outra-app[bot]'), env: contrato('corrigir-ci'), rotas });
     assert.equal(deOutra.status, 0, deOutra.stderr);
     assert.equal(deOutra.saidas.rodar, 'false');
-    assert.equal(deOutra.saidas.motivo, 'push de pessoa não autorizada');
+    assert.equal(deOutra.saidas.motivo, 'push de pessoa não autorizada: outra-app[bot] não é o bot da App de envio '
+      + '(app.slug do .esteira/config.json)');
   });
 
   it('corrigir-ci: dois PRs da esteira na branch fica verde, com o motivo, sem ler a branch nem os comentários', async () => {
@@ -1603,7 +1695,7 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     for (const freio of ['false', '1', '']) {
       const r = await rodarDecidir({ evento: eventoComentario('oi', { user: ESTRANHO }), env: { ESTEIRA_DESLIGADA: freio } });
       assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.saidas.motivo, 'pessoa não autorizada', freio);
+      assert.equal(r.saidas.motivo, foraDoConfig('alguem-de-fora', 'responder'), freio);
       assert.equal(r.saidas.canal, 'nenhum', freio);
     }
   });
@@ -1626,7 +1718,7 @@ describe('decidir pelo CLI de verdade (config da branch padrão)', () => {
     assert.deepEqual(r.erros, [
       '::error::o chamador rodou de refs/heads/teste; a esteira só roda pelo chamador da branch padrão (trunk). No Run workflow, use a branch trunk',
     ]);
-    assert.ok(!r.stderr.includes('/esteira:atualizar'));
+    assert.ok(!r.stderr.includes('copie de novo'));
     assert.equal(r.output, '');
   });
 

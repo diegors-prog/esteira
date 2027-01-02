@@ -319,7 +319,7 @@ describe('modelos/ruleset-main.json', () => {
     for (const c of checks) assert.equal(c.integration_id, 15368, c.context);
   });
 
-  it('sem a aprovação extra para mudança sem autor, que travaria o PR da esteira', () => {
+  it('sem a aprovação extra para PR sem autor (hoje só vale para o Copilot; prevenção se o GitHub estender a outras Apps)', () => {
     const { parameters } = ruleset.rules.find((r) => r.type === 'pull_request');
     assert.equal(parameters.require_extra_approval_for_unattributed_changes, false);
     assert.equal(parameters.require_code_owner_review, true);

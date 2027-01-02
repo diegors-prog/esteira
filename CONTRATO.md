@@ -53,8 +53,9 @@ O texto exato de cada um está em [modelos/chamadores/](modelos/chamadores/). Po
 
 ### esteira-pin
 
-O `.github/workflows/esteira-pin.yml` é o [modelos/esteira-pin.yml](modelos/esteira-pin.yml), sem mudança. Ele roda
-no push, sem segredo, e falha quando:
+O `.github/workflows/esteira-pin.yml` é o [modelos/esteira-pin.yml](modelos/esteira-pin.yml), sem mudança sua. O
+Dependabot pode trocar a versão das actions dentro dele (o grupo `actions` do `dependabot.yml`). Ele roda no push, sem
+segredo, e falha quando:
 
 - falta um dos cinco chamadores, ou um deles usa o núcleo em mais de uma linha;
 - a linha `uses:` não está no formato exato acima;
@@ -96,14 +97,14 @@ desconhecida é erro em qualquer nível, e todos os erros saem juntos no resumo 
 | `verificacao.teste` | o comando, dentre os `comandos`, que roda os testes | obrigatório |
 | `caminhos.editaveis` | de 1 a 30 padrões do que o Claude pode mudar. Nenhum pode cair num protegido nem liberar o repositório inteiro | obrigatório |
 | `caminhos.protegidos` | até 30 padrões, somados aos protegidos fixos | `[]` |
-| `ci.workflow` | o `name:` da CI que roda no push das branches da esteira | obrigatório |
+| `ci.workflow` | o `name:` da CI que roda no push das branches da esteira (sem `name:`, o caminho do arquivo, como `.github/workflows/ci.yml`) | obrigatório |
 | `ci.checks` | de 1 a 10 nomes de check, com `esteira-pin`. Todos precisam estar nos checks obrigatórios do ruleset | obrigatório |
 | `modelos.triagem` e `modelos.obra` | `haiku`, `sonnet`, `opus` ou um nome que começa com `claude-` | `sonnet` e `opus` |
 | `rodadas_perguntas` | de 1 a 5: quantas rodadas de perguntas antes da proposta | `2` |
 | `implementar_tamanhos` | `["P"]`, `["M"]` ou `["P", "M"]`: o que a esteira implementa sozinha. `G` nunca | obrigatório |
 | `especialistas` | lista, que pode ser vazia, com `ux`, `front-web`, `back-end`, `seguranca` e `arquiteto` | os cinco |
-| `comandos.aprovar` | de 1 a 10 frases de até 40 caracteres, sem `@claude` | `aprovado`, `aprovada`, `aprovo` e `pode implementar` |
-| `comandos.tentar_de_novo` | de 1 a 10 frases de até 40 caracteres, sem `@claude` | `tentar de novo` e `tenta de novo` |
+| `comandos.aprovar` | de 1 a 10 frases de até 40 caracteres, sem `@claude`. O comentário precisa começar por uma delas ("Aprovado!" serve; "ok, aprovado" não) | `aprovado`, `aprovada`, `aprovo` e `pode implementar` |
+| `comandos.tentar_de_novo` | de 1 a 10 frases de até 40 caracteres, sem `@claude`. O comentário precisa começar por uma delas | `tentar de novo` e `tenta de novo` |
 | `aviso.canal` | `telegram`, `webhook` ou `nenhum` | `nenhum` |
 | `aviso.origens` | até 10 chaves (`a-z`, `0-9` e hífen, até 30 caracteres), cada uma com um rótulo de até 40 caracteres numa linha só | `{}` |
 
@@ -154,7 +155,9 @@ virou `rodadas_perguntas`, `branch_base` virou `branches.base`, e `branches.pref
   aprovação velha descartada a cada push; sem force push (`non_fast_forward`); e cada nome de `ci.checks` nos checks
   obrigatórios. O núcleo confere antes de cada obra: se faltar algo, a obra não começa, e o motivo lista o que falta.
   Modelo: [modelos/ruleset-main.json](modelos/ruleset-main.json).
-- **CI no push** das branches `esteira/**`, com o `name:` de `ci.workflow` e os jobs com os nomes de `ci.checks`.
+- **CI no push** das branches `esteira/**`, com o nome de `ci.workflow` (o `name:` do workflow ou, sem ele, o caminho
+  do arquivo) e os checks de `ci.checks`. Como o ruleset exige os checks em todo PR para a branch principal (o do
+  Dependabot também), a CI roda também nos outros PRs: em todo push ou em `pull_request`.
 - **Uma GitHub App sua**, só com Contents (Read & write), instalada só neste repositório. O App ID e o slug vão no
   config (`app`), e a chave privada no segredo `ESTEIRA_APP_PRIVATE_KEY`.
 - **Allow GitHub Actions to create and approve pull requests** ligado: o PR da esteira é aberto com o token do

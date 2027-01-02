@@ -1,5 +1,6 @@
-# Esteira · ajustar. Gerado a partir do núcleo {{VERSAO}}. Não edite à mão: a atualização regenera este arquivo.
-# Lógica e segurança em diegors-prog/esteira. Os filtros do if: fazem parte do contrato 1 (CONTRATO.md).
+# Esteira · ajustar. Veio de modelos/chamadores/ do núcleo diegors-prog/esteira, onde ficam a lógica e a segurança.
+# Não edite à mão além dos marcadores que a instalação troca. A versão em uso é a do uses: abaixo, que o Dependabot
+# atualiza. Os filtros do if: fazem parte do contrato 1 (CONTRATO.md).
 name: Esteira · ajustar
 on:
   issue_comment:

@@ -71,6 +71,23 @@ export const MENSAGEM_PROPOSTA_EDITADA = 'A proposta no corpo da issue foi edita
   + 'Não implemento texto que ninguém aprovou. Comente pedindo para o PO refazer a proposta e aprove de novo.';
 
 /**
+ * A recusa de um tamanho que a config não implementa sozinha (implementar_tamanhos), com o que fazer. A config é
+ * relida da branch padrão a cada "aprovado", e numa issue em esteira:proposta um comentário que não começa com
+ * "aprovado" vira pedido de mudança ao PO. Por isso há dois caminhos: pedir outra proposta ou mudar a config, e nos
+ * dois responder "aprovado" de novo. Pedir uma proposta menor só aparece quando a config implementa um tamanho menor
+ * (o G tem fluxo próprio e nunca chega aqui). O texto vai no comentário e no aviso: "na issue", nunca "aqui". Sem o
+ * caminho do arquivo: só os scripts que leem o config o citam (config.test).
+ */
+export function mensagemTamanhoNaoPermitido(tamanho, permitidos) {
+  const mudarConfig = `ponha "${tamanho}" em implementar_tamanhos na config (num PR seu) e responda "aprovado" de novo`;
+  const caminhos = tamanho === 'M' && permitidos.includes('P')
+    ? `comente na issue pedindo ao PO uma proposta menor e responda "aprovado" à nova, ou ${mudarConfig}`
+    : mudarConfig;
+  return `Esta proposta é ${tamanho}, e a config da esteira só implementa sozinha ${permitidos.join(' e ')}. `
+    + `Para seguir, ${caminhos}.`;
+}
+
+/**
  * Decisão pura da obra.
  * hashAprovado: hash que a esteira gravou no comentário da última proposta (ultimoHashProposta).
  */
@@ -86,7 +103,8 @@ export function planejarObra({ numero, titulo, corpo, labels, abertas, config, h
   if (!tamanho) return { acao: 'sem_tamanho', mensagem: 'A issue está sem label tamanho:P/M/G. Rode a triagem antes de aprovar.' };
   if (tamanho === 'G') return { acao: 'grande', partes: extrairPartes(corpo) };
   if (!config.implementar_tamanhos.includes(tamanho)) {
-    return { acao: 'tamanho_nao_permitido', mensagem: `A config não implementa tamanho ${tamanho} automaticamente.` };
+    const mensagem = mensagemTamanhoNaoPermitido(tamanho, config.implementar_tamanhos);
+    return { acao: 'tamanho_nao_permitido', mensagem };
   }
   if (abertas.length) return { acao: 'bloqueada', abertas };
   return { acao: 'implementar', branch: nomeBranch(numero, titulo) };

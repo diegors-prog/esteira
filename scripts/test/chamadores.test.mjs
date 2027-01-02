@@ -55,6 +55,20 @@ describe('modelos de chamador', () => {
         assert.ok(existe(`.github/workflows/${nome}`));
       });
 
+      it('cabeçalho sem marcador: de onde veio, sem edição à mão além dos marcadores, a versão é a do uses:', () => {
+        // O PR do Dependabot troca só a linha do uses:; um cabeçalho com a versão ficaria velho depois dele.
+        const linhas = texto.split('\n');
+        const cabecalho = linhas.slice(0, linhas.findIndex((l) => !l.startsWith('#'))).map((l) => l.replace(/^# ?/, ''))
+          .join(' ');
+        assert.ok(linhas[0].startsWith(`# Esteira · ${fluxo}. `), linhas[0]);
+        assert.doesNotMatch(cabecalho, /\{\{/);
+        assert.match(cabecalho, /modelos\/chamadores\/ do núcleo diegors-prog\/esteira/);
+        assert.match(cabecalho, /Não edite à mão além dos marcadores/);
+        assert.match(cabecalho, /A versão em uso é a do uses: abaixo, que o Dependabot atualiza\./);
+        // Nenhuma ferramenta que não existe (um comando de atualizar que regenera o arquivo).
+        assert.doesNotMatch(cabecalho, /regenera|\/esteira:/);
+      });
+
       it('topo sem permissões e um job só, esteira', () => {
         assert.match(texto, /^permissions: \{\}\s*$/m);
         assert.deepEqual([...lista.keys()], ['esteira']);
