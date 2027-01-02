@@ -2,8 +2,8 @@ name: Esteira · implementar (núcleo)
 
 # Workflow reutilizável, chamado pelo .github/workflows/esteira-implementar.yml do repositório alvo (o chamador, que
 # filtra o evento e põe a corrida na fila esteira-obra). Quatro jobs:
-#   desbloquear → só quando uma issue fecha, sem Claude: acorda as issues bloqueadas que ficaram livres (dispara o
-#                 chamador pelo workflow_dispatch, na base).
+#   desbloquear → só quando uma issue fecha, sem Claude: tira o label de estado da issue que fechou e acorda as issues
+#                 bloqueadas que ficaram livres (dispara o chamador pelo workflow_dispatch, na base).
 #   decidir     → portão, sem Claude: freio, config da branch padrão, pessoa, estado, contrato, credenciais, base
 #                 protegida e repositório; depois prepara a obra (labels, "comecei", a branch e o hash da proposta).
 #   claude      → o único job com o Claude: baixa o commit conferido, cria a branch, gera o token da App de envio (só o
@@ -44,7 +44,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      issues: read
+      issues: write
       actions: write
     steps:
       - name: Localiza o núcleo
@@ -66,8 +66,11 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
-      # O GITHUB_TOKEN pode disparar workflow_dispatch (a exceção à regra "token do workflow não dispara workflow").
-      - name: Acorda as issues que ficaram livres
+      # Na issue que fechou, tira o label de estado: lê a issue na hora e deixa esteira:recusada, esteira:alerta, o
+      # tamanho e o tipo. Uma falha aí vira um warning e não impede o resto. Depois acorda as bloqueadas que ficaram
+      # livres: o GITHUB_TOKEN pode disparar workflow_dispatch (a exceção à regra "token do workflow não dispara
+      # workflow").
+      - name: Tira o label de estado da issue fechada e acorda as que ficaram livres
         id: desbloquear
         env:
           GITHUB_TOKEN: ${{ github.token }}

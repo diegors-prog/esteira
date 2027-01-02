@@ -1,6 +1,6 @@
 # Esteira · configuração do actionlint. Vai em .github/actionlint.yaml, e só faz falta se a sua CI roda o actionlint.
-# Os chamadores da esteira usam concurrency.queue: max (a fila que não perde corrida). O actionlint 1.7.12 ainda não
-# conhece a chave e acusa erro de sintaxe: só esse erro é ignorado.
+# Os chamadores da esteira usam concurrency.queue: max (até 100 execuções esperam na fila, em vez de a nova trocar a
+# que espera). O actionlint 1.7.12 ainda não conhece a chave e acusa erro de sintaxe: só esse erro é ignorado.
 paths:
   .github/workflows/**/*.{yml,yaml}:
     ignore:

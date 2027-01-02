@@ -1,5 +1,6 @@
 // Aplica a saída estruturada da triagem (contrato §9.1) na issue: valida ANTES de escrever qualquer coisa.
 // Saída inválida → escreve "motivo" e falha (o workflow pausa a issue com esse motivo).
+// Issue que fechou enquanto o PO trabalhava → não escreve nada nela, sem aviso, e sai 0 com um notice.
 // CLI (env): ESTEIRA_CONFIG, SAIDA, ISSUE, RODADA  → saídas: aviso (sucesso) | motivo (falha)
 
 import { lerConfig } from './config.mjs';
@@ -8,6 +9,7 @@ import {
   acharSegredos,
   aplicarPlanoLabels,
   caminhoRepo,
+  comandoAnotacao,
   ehExecucaoDireta,
   escreverSaida,
   gh,
@@ -174,6 +176,12 @@ async function main() {
   if (deps.erros.length) falhar(`saída do PO inválida: ${deps.erros.join('; ')}`);
 
   const issue = await gh('GET', `${caminhoRepo()}/issues/${numero}`);
+  // A triagem roda na fila esteira-conversa e pode terminar depois que a issue fechou (o fechamento tira o label de
+  // estado): escrever agora devolveria um label à issue fechada. Sem a saída aviso, o workflow não avisa nem pausa.
+  if (issue.state !== 'open') {
+    console.log(comandoAnotacao('notice', `a #${numero} fechou enquanto o PO trabalhava: não escrevi nada nela`));
+    return;
+  }
   const plano = planejarTriagem({
     saida,
     repositorio: repo(),

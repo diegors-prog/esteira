@@ -7,7 +7,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ESTADOS,
+  ESTADOS_VIVOS,
+  ESTADO_FINAL,
   LABELS,
+  LABEL_ALERTA,
   PREFIXO_BRANCH,
   PROTEGIDOS_EM_QUALQUER_PASTA,
   PROTEGIDOS_RAIZ,
@@ -228,6 +231,15 @@ describe('labels', () => {
   it('tabela tem 8 estados e as cores do contrato', () => {
     assert.equal(ESTADOS.length, 8);
     assert.equal(LABELS.find((l) => l.nome === 'esteira:pausada').cor, 'D93F0B');
+  });
+  it('os estados vivos (que saem quando a issue fecha): os 7 que não são a recusa; o alerta nunca é estado', () => {
+    assert.equal(ESTADO_FINAL, 'esteira:recusada');
+    assert.ok(ESTADOS.includes(ESTADO_FINAL));
+    assert.equal(ESTADOS_VIVOS.length, 7);
+    assert.deepEqual(ESTADOS_VIVOS, ESTADOS.filter((e) => e !== 'esteira:recusada'));
+    assert.equal(LABEL_ALERTA.nome, 'esteira:alerta');
+    assert.ok(!ESTADOS_VIVOS.includes(LABEL_ALERTA.nome));
+    assert.ok(Object.isFrozen(ESTADOS_VIVOS));
   });
   it('troca de estado remove o anterior e põe o novo', () => {
     const plano = planoTrocaEstado([{ name: 'esteira:proposta' }, { name: 'tamanho:M' }], 'esteira:implementando');

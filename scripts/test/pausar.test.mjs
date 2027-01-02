@@ -1,5 +1,6 @@
 // A pausa (pausar.mjs) rodando de verdade, com um GitHub falso: onde o comentário fica (na issue ou no PR), quando o
-// label muda (só nas etapas da issue) e o ajuste pedido na issue (ONDE=issue), que pausa na issue sem mudar o label.
+// label muda (só nas etapas da issue), o ajuste pedido na issue (ONDE=issue), que pausa na issue sem mudar o label, e a
+// issue que já fechou, onde as etapas da issue não escrevem nada.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,14 +16,14 @@ const RUN = `https://github.com/${REPOSITORIO}/actions/runs/77`;
 const LINHA = linhaAviso(REPOSITORIO, 7, 'Filtro de concluídas');
 const MOTIVO = 'o Claude falhou.';
 
-function rodar(args, env = {}) {
+function rodar(args, env = {}, issue = issueCrua()) {
   return rodarScript({
     script: SCRIPT,
     args,
     config: false,
     env: { GITHUB_RUN_ID: '77', ...env },
     rotas: {
-      [`GET ${API}/issues/7`]: issueCrua(),
+      [`GET ${API}/issues/7`]: issue,
       [`GET ${API}/pulls/9`]: prCru(),
       [`POST ${API}/issues/7/labels`]: () => ({ status: 200, corpo: [] }),
       [`DELETE ${API}/issues/7/labels/${encodeURIComponent('esteira:pr-aberto')}`]: () => ({ status: 200, corpo: [] }),
@@ -70,6 +71,24 @@ describe('pausar.mjs: onde a pausa fica', () => {
       assert.equal(r.saidas.aviso, esperado.aviso, etapa);
       assert.match(r.saidas.aviso, /Responda "tentar de novo"/, etapa);
     }
+  });
+
+  it('etapa da issue com a issue fechada: nenhum label, nenhum comentário, sem aviso; sai 0 com um notice', async () => {
+    for (const etapa of ['triagem', 'implementar']) {
+      const r = await rodar(['7', etapa, MOTIVO], {}, issueCrua({ state: 'closed' }));
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(caminhos(r), [`GET ${API}/issues/7`], etapa);
+      assert.deepEqual(r.saidas, {}, etapa);
+      assert.deepEqual(r.avisos, [`::notice::a #7 está fechada: não registrei a pausa nela (${MOTIVO})`], etapa);
+      assert.ok(!r.stdout.includes('pausa registrada'), etapa);
+    }
+  });
+
+  it('o ajuste pedido na issue (ONDE=issue) fica como era, mesmo com a issue fechada: só o comentário, sem label', async () => {
+    const r = await rodar(['7', 'ajustar', MOTIVO], { ONDE: 'issue' }, issueCrua({ state: 'closed' }));
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(caminhos(r), [`GET ${API}/issues/7`, `POST ${API}/issues/7/comments`]);
+    assert.match(r.saidas.aviso, /Comente @claude na issue/);
   });
 
   it('ONDE fora de pr e issue, ou ONDE=issue numa etapa que não é o ajustar: falha antes da API, sem aviso', async () => {

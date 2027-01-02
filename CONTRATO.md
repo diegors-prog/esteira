@@ -44,8 +44,9 @@ O texto exato de cada um está em [modelos/chamadores/](modelos/chamadores/). Po
 - **Confiável:** autor que não é bot, com associação `OWNER`, `MEMBER` ou `COLLABORATOR`, num comentário sem o marcador
   da esteira (`<!-- esteira:bot`). O filtro só descarta o que o núcleo com certeza ignoraria. Quem decide é o portão do
   núcleo, que exige a pessoa do config.
-- **Fila:** `concurrency: { group: <fila>, cancel-in-progress: false, queue: max }`. As execuções esperam em ordem, e
-  nenhuma é cancelada.
+- **Fila:** `concurrency: { group: <fila>, cancel-in-progress: false, queue: max }`. Cada fila roda uma execução por
+  vez, e a que está rodando nunca é cancelada. Até 100 esperam; passando disso, as novas são canceladas. Elas saem na
+  ordem em que entraram na fila, mas o GitHub não garante essa ordem.
 - **Segredos passados:** os quatro com Claude passam `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`,
   `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `ESTEIRA_WEBHOOK_URL` e `ESTEIRA_APP_PRIVATE_KEY`. A guarda passa só os três
   do aviso.
@@ -163,7 +164,7 @@ virou `rodadas_perguntas`, `branch_base` virou `branches.base`, e `branches.pref
 
 ## Labels
 
-A esteira cria os que faltam no push na branch principal (a guarda) e antes de cada obra.
+A esteira cria os que faltam no push na branch principal (a guarda), antes de aplicar a triagem e antes de cada obra.
 
 | Label | Significado |
 |---|---|
@@ -178,6 +179,16 @@ A esteira cria os que faltam no push na branch principal (a guarda) e antes de c
 | `esteira:alerta` | alerta da guarda (um commit chegou na base sem PR) |
 | `tamanho:P`, `tamanho:M`, `tamanho:G` | o tamanho da proposta |
 | `tipo:feature`, `tipo:fix` | o tipo da proposta |
+
+**Quando a issue fecha** (merge com `Closes #N` ou à mão, por qualquer pessoa), sai o label de estado: todos os
+`esteira:` da tabela, menos `esteira:recusada` e `esteira:alerta`. Ficam esses dois, `tamanho:*` e `tipo:*`.
+
+- A limpeza espera a fila `esteira-obra`: se uma obra está rodando, o label sai quando ela terminar.
+- Com o freio ligado, nada sai, nem depois que o freio desliga: tire o label à mão.
+- Uma issue fechada por uma automação que usa o token do workflow (como a `actions/stale`) não dispara nada, e o
+  label fica.
+- Reabrir não devolve o label. Ponha de volta à mão o que saiu (a linha do tempo da issue mostra qual), ou ponha
+  `esteira:ideia` para triar de novo (antes, feche o PR antigo, se ele ainda estiver aberto).
 
 ## Marcadores e textos
 

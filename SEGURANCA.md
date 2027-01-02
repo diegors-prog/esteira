@@ -39,8 +39,9 @@ Cada fluxo tem três jobs:
 | ajustar | contents R, issues R, pull-requests R | contents R, issues R, pull-requests R | contents R, issues W, pull-requests W |
 | corrigir-ci | contents R, issues R, pull-requests R | contents R, actions R, pull-requests R | contents R, issues W, pull-requests W |
 
-O implementar tem também o `desbloquear` (contents R, issues R, actions W), que só dispara o próprio chamador para uma
-issue desbloqueada. A guarda tem um job só: contents R, issues W, pull-requests R. Nenhum job pede `id-token`.
+O implementar tem também o `desbloquear` (contents R, issues W, actions W), que tira o label de estado da issue que
+fechou e dispara o próprio chamador para uma issue desbloqueada.
+A guarda tem um job só: contents R, issues W, pull-requests R. Nenhum job pede `id-token`.
 
 ## A App de envio
 

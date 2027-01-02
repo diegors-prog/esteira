@@ -1,12 +1,16 @@
 // Pausa depois de falha. Etapas da issue (triagem, implementar): label esteira:pausada + comentário
-// tipo=pausa etapa=... ("tentar de novo" retoma a etapa certa). Etapas do PR (ajustar, corrigir-ci):
+// tipo=pausa etapa=... ("tentar de novo" retoma a etapa certa). Nessas duas etapas, se a issue já fechou, não escreve
+// nada (nem label, nem comentário, nem aviso) e sai 0 com um notice: issue fechada não anda na esteira, e o fechamento
+// tira o label de estado (desbloquear.mjs). Etapas do PR (ajustar, corrigir-ci):
 // só comentário no PR (a issue segue em esteira:pr-aberto; retoma com @claude).
-// O ajuste pedido na issue (env ONDE=issue) pausa na issue: <n> é a issue, só o comentário, e o label não muda.
+// O ajuste pedido na issue (env ONDE=issue) pausa na issue: <n> é a issue, só o comentário, e o label não muda. Com a
+// issue fechada, ele comenta e grava o aviso do mesmo jeito.
 // CLI: node pausar.mjs <n> <etapa> <motivo>  → saída: aviso (só depois que a pausa foi registrada)
 //   env ONDE (só no ajustar): pr (o padrão, também vazio) ou issue.
 
 import {
   caminhoRepo,
+  comandoAnotacao,
   ehExecucaoDireta,
   escreverSaida,
   gh,
@@ -35,6 +39,10 @@ async function main() {
   let linha;
   if (ETAPAS_ISSUE.includes(etapa)) {
     const issue = await gh('GET', `${caminhoRepo()}/issues/${numero}`);
+    if (issue.state === 'closed') {
+      console.log(comandoAnotacao('notice', `a #${numero} está fechada: não registrei a pausa nela (${motivo})`));
+      return;
+    }
     linha = linhaAviso(repo(), numero, issue.title);
     const { comentario, aviso } = montarPausa({ etapa, motivo, runUrl, linha });
     await trocarEstado(numero, 'esteira:pausada', { labelsAtuais: issue.labels });

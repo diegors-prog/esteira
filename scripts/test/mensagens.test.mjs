@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import {
   FRASE_CI_DO_PUSH_FALHOU,
   MAX_AVISO,
@@ -32,7 +33,8 @@ import { extrairDependencias } from '../dependencias.mjs';
 import {
   PROPOSTA_FIM, extrairCloses, extrairPartes, hashProposta, lerMarcadorBot, linhaAvisoPR, separarProposta, temFechamento,
 } from '../lib.mjs';
-import { REPOSITORIO, saidaAjuste, saidaImplementacao, saidaTriagemProposta } from './fixtures.mjs';
+import { rodarScript } from './cli-decidir.mjs';
+import { CONFIG, REPOSITORIO, saidaAjuste, saidaImplementacao, saidaTriagemProposta } from './fixtures.mjs';
 
 const DADOS = {
   repositorio: REPOSITORIO,
@@ -453,6 +455,57 @@ describe('planejarTriagem', () => {
       assert.equal(primeira(plano.aviso), '🛠 Esteira · pessoa-a/app-exemplo #12 T', nome);
       assert.throws(() => planejarTriagem({ ...base, repositorio: undefined, saida, labelsAtuais: [] }), /repositório inválido/, nome);
     }
+  });
+});
+
+describe('aplicar-triagem pelo CLI (GitHub falso): a issue que fechou enquanto o PO trabalhava', () => {
+  const SCRIPT = fileURLToPath(new URL('../aplicar-triagem.mjs', import.meta.url));
+  const API = `/repos/${REPOSITORIO}`;
+  /**
+   * A #12 em esteira:ideia (aberta ou fechada) e a proposta que depende da #5: aplicada, ela escreve o corpo, os labels,
+   * o comentário e a dependência nativa.
+   */
+  const rodar = (state) => rodarScript({
+    script: SCRIPT,
+    config: false,
+    env: {
+      ESTEIRA_CONFIG: JSON.stringify(CONFIG),
+      SAIDA: JSON.stringify(saidaTriagemProposta({ depende_de: [5] })),
+      ISSUE: '12',
+      RODADA: '1',
+    },
+    rotas: {
+      [`GET ${API}/issues/5`]: { number: 5, id: 5005, state: 'open', title: 'Base' },
+      [`GET ${API}/issues/12`]: {
+        number: 12, state, title: DADOS.titulo, body: 'Pedido original.', html_url: DADOS.urlIssue,
+        labels: [{ name: 'esteira:ideia' }],
+      },
+      [`PATCH ${API}/issues/12`]: () => ({ corpo: {} }),
+      [`POST ${API}/issues/12/labels`]: () => ({ corpo: [] }),
+      [`DELETE ${API}/issues/12/labels/esteira%3Aideia`]: () => ({ corpo: [] }),
+      [`POST ${API}/issues/12/comments`]: () => ({ status: 201, corpo: { id: 1 } }),
+      [`POST ${API}/issues/12/dependencies/blocked_by`]: () => ({ status: 201, corpo: {} }),
+    },
+  });
+  const escritas = (r) => r.chamadas.filter((c) => c.metodo !== 'GET').map((c) => `${c.metodo} ${c.caminho}`);
+
+  it('aberta: escreve o corpo, os labels, o comentário e a dependência nativa, e grava o aviso', async () => {
+    const r = await rodar('open');
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(escritas(r), [
+      `PATCH ${API}/issues/12`, `POST ${API}/issues/12/labels`, `DELETE ${API}/issues/12/labels/esteira%3Aideia`,
+      `POST ${API}/issues/12/comments`, `POST ${API}/issues/12/dependencies/blocked_by`,
+    ]);
+    assert.equal(primeira(r.saidas.aviso), LINHA);
+    assert.deepEqual(r.avisos, []);
+  });
+
+  it('fechada: nenhuma escrita (PATCH, POST, DELETE), sem aviso, e sai 0 com um notice', async () => {
+    const r = await rodar('closed');
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(escritas(r), []);
+    assert.deepEqual(r.saidas, {});
+    assert.deepEqual(r.avisos, ['::notice::a #12 fechou enquanto o PO trabalhava: não escrevi nada nela']);
   });
 });
 

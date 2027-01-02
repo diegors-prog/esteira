@@ -34,6 +34,13 @@ export const LABEL_ALERTA = Object.freeze({
 
 export const ESTADOS = Object.freeze(LABELS.filter((l) => l.estado).map((l) => l.nome));
 
+/**
+ * Quando a issue fecha, o estado final (a recusa do PO) fica e os vivos saem (desbloquear.mjs). O esteira:alerta
+ * (LABEL_ALERTA), o tamanho:* e o tipo:* nunca saem.
+ */
+export const ESTADO_FINAL = 'esteira:recusada';
+export const ESTADOS_VIVOS = Object.freeze(ESTADOS.filter((e) => e !== ESTADO_FINAL));
+
 export const TIPOS_MARCADOR = Object.freeze([
   'perguntas', 'proposta', 'recusa', 'grande', 'bloqueada', 'comecei', 'pr', 'pausa', 'ci', 'alerta', 'ajuste',
 ]);

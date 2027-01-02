@@ -9,10 +9,10 @@ import {
   extrairDependencias,
 } from '../dependencias.mjs';
 import { arquivoDoChamador } from '../autorizar.mjs';
-import { prontasParaDesbloquear } from '../desbloquear.mjs';
+import { labelsParaTirar, limparEstado, prontasParaDesbloquear } from '../desbloquear.mjs';
 import { MOTIVO_SEM_COMECEI, escolherBranch, nomeBranch, planejarObra } from '../preparar-obra.mjs';
 import { aplicarBlocoProposta } from '../mensagens.mjs';
-import { ehBranchDaEsteira, hashProposta, marcadorBot } from '../lib.mjs';
+import { ESTADOS, ehBranchDaEsteira, hashProposta, marcadorBot } from '../lib.mjs';
 import { rodarScript } from './cli-decidir.mjs';
 import {
   BOT_ACTIONS, CONFIG, CONFIG_SO_RESPONDE, PESSOA_B, REPOSITORIO, TITULAR, comentario, saidaTriagemProposta,
@@ -161,11 +161,11 @@ describe('desbloquear pelo CLI (GitHub falso): o freio e o nome do chamador', ()
   const corpoBloqueado = aplicarBlocoProposta('Pedido', saidaTriagemProposta({ depende_de: [10] }));
   const rodar = (extra) => rodarScript({ script: SCRIPT_DESBLOQUEAR, args: ['10'], ...extra });
 
-  it('com o freio ligado, sai 0 sem ler o config nem chamar o GitHub', async () => {
+  it('com o freio ligado, sai 0 sem ler o config nem chamar o GitHub: nada tirado nem disparado', async () => {
     const r = await rodar({ config: false, env: { ESTEIRA_DESLIGADA: ' TRUE ' } });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(r.chamadas, []);
-    assert.ok(r.stdout.includes('#10 fechou; freio ligado (variável ESTEIRA_DESLIGADA): nada disparado'), r.stdout);
+    assert.ok(r.stdout.includes('#10 fechou; freio ligado (variável ESTEIRA_DESLIGADA): nada tirado nem disparado'), r.stdout);
   });
 
   it('a bloqueada que ficou livre dispara o chamador do implementar (o nome que o portão confere), na base do config', async () => {
@@ -181,6 +181,241 @@ describe('desbloquear pelo CLI (GitHub falso): o freio e o nome do chamador', ()
     const disparos = r.chamadas.filter((c) => c.metodo === 'POST');
     assert.deepEqual(disparos.map((c) => c.caminho), [`${API}/actions/workflows/${arquivoDoChamador('implementar')}/dispatches`]);
     assert.deepEqual(disparos[0].corpo, { ref: CONFIG.branches.base, inputs: { issue: '13' } });
+  });
+});
+
+describe('limpeza do estado ao fechar', () => {
+  const fechada = (labels, extra = {}) => ({ number: 10, state: 'closed', labels, ...extra });
+  const objetos = (nomes) => nomes.map((name) => ({ name }));
+
+  it('só o estado vivo sai: esteira:recusada, esteira:alerta, o tamanho e o tipo ficam', () => {
+    const issue = fechada(objetos(['esteira:pr-aberto', 'esteira:recusada', 'esteira:alerta', 'tamanho:M', 'tipo:fix']));
+    assert.deepEqual(labelsParaTirar(issue), ['esteira:pr-aberto']);
+  });
+
+  it('cada estado sai, menos esteira:recusada', () => {
+    for (const estado of ESTADOS) {
+      assert.deepEqual(labelsParaTirar(fechada(objetos([estado]))), estado === 'esteira:recusada' ? [] : [estado], estado);
+    }
+  });
+
+  it('issue aberta, PR, sem labels, sem lista de labels, sem state ou nula: nada sai', () => {
+    assert.deepEqual(labelsParaTirar(fechada(objetos(['esteira:pausada']), { state: 'open' })), []);
+    assert.deepEqual(labelsParaTirar(fechada(objetos(['esteira:pr-aberto']), { pull_request: { url: 'x' } })), []);
+    assert.deepEqual(labelsParaTirar(fechada([])), []);
+    assert.deepEqual(labelsParaTirar(fechada(undefined)), []);
+    assert.deepEqual(labelsParaTirar(fechada('esteira:pr-aberto')), []);
+    assert.deepEqual(labelsParaTirar({ labels: objetos(['esteira:pausada']) }), []);
+    assert.deepEqual(labelsParaTirar(null), []);
+    assert.deepEqual(labelsParaTirar(undefined), []);
+  });
+
+  it('dois estados vivos ao mesmo tempo saem os dois, na ordem em que aparecem; o label vem como texto ou { name }', () => {
+    const issue = fechada(['esteira:pausada', { name: 'tamanho:P' }, { name: 'esteira:pr-aberto' }]);
+    assert.deepEqual(labelsParaTirar(issue), ['esteira:pausada', 'esteira:pr-aberto']);
+  });
+
+  it('limparEstado nunca lança: sem rede ou com uma resposta estranha da API, vira warning e o laço segue', async () => {
+    const responde = (corpo) => ({ ok: true, status: 200, text: async () => JSON.stringify(corpo) });
+    const semRede = async () => {
+      throw new TypeError('fetch failed');
+    };
+    // Estranhas: os labels como texto, a issue sem state e o corpo vazio (o gh devolve null).
+    const estranhas = [
+      async () => responde({ state: 'closed', labels: 'esteira:pr-aberto' }),
+      async () => responde({ labels: objetos(['esteira:pr-aberto']) }),
+      async () => ({ ok: true, status: 200, text: async () => '' }),
+    ];
+    const soLeitura = async (url, init) => {
+      if (init.method === 'GET') return responde(fechada(objetos(['esteira:pausada', 'esteira:pr-aberto'])));
+      throw new TypeError('fetch failed');
+    };
+    const anterior = { repositorio: process.env.GITHUB_REPOSITORY, log: console.log };
+    const linhas = [];
+    process.env.GITHUB_REPOSITORY = REPOSITORIO;
+    console.log = (...partes) => linhas.push(partes.join(' '));
+    try {
+      for (const fetch of [semRede, ...estranhas, soLeitura]) {
+        assert.deepEqual(await limparEstado(10, { fetch, token: 'token-de-teste' }), []);
+      }
+    } finally {
+      console.log = anterior.log;
+      if (anterior.repositorio === undefined) delete process.env.GITHUB_REPOSITORY;
+      else process.env.GITHUB_REPOSITORY = anterior.repositorio;
+    }
+    const estranha = '::warning::a API devolveu a #10 sem o state closed ou sem a lista de labels: não tirei nada';
+    assert.deepEqual(linhas, [
+      '::warning::não consegui ler a #10 (fetch failed): não tirei o label de estado',
+      estranha,
+      estranha,
+      estranha,
+      '::warning::não consegui tirar esteira:pausada da #10 (fetch failed)',
+      '::warning::não consegui tirar esteira:pr-aberto da #10 (fetch failed)',
+      '#10 fechou; não consegui tirar o label de estado',
+    ]);
+  });
+
+  describe('pela linha de comando (GitHub falso): a #10 fechou, e a #13 depende dela', () => {
+    const corpoBloqueado = aplicarBlocoProposta('Pedido', saidaTriagemProposta({ depende_de: [10] }));
+    const DISPARO = `${API}/actions/workflows/${arquivoDoChamador('implementar')}/dispatches`;
+    const LISTA = `${API}/issues?state=open&labels=esteira%3Abloqueada&per_page=100&page=1`;
+    const TIRA_PR_ABERTO = `${API}/issues/10/labels/esteira%3Apr-aberto`;
+    const erro = (status) => ({ status, corpo: { message: `erro ${status}` } });
+
+    /**
+     * A #10 fechada pela titular, como concluída, com estes labels: libera a #13. leitura(vez) troca a resposta de um
+     * GET da #10 (a 1ª vez é a da limpeza; a 2ª, a da dependência); undefined = a issue. porLabel troca a resposta do
+     * DELETE de cada estado; disparo, a do workflow_dispatch; bloqueadas, a lista das issues esteira:bloqueada.
+     */
+    function rotas({
+      labels = ['esteira:pr-aberto', 'tamanho:P', 'tipo:fix'], issue = {}, leitura = () => undefined, porLabel = {},
+      disparo = { status: 204 }, bloqueadas = [{ number: 13, body: corpoBloqueado }],
+    } = {}) {
+      const dez = {
+        number: 10, state: 'closed', state_reason: 'completed', closed_by: TITULAR, labels: objetos(labels), ...issue,
+      };
+      let vezes = 0;
+      const respostas = {
+        [`GET ${API}/issues/10`]: () => leitura((vezes += 1)) ?? { corpo: dez },
+        [`GET ${LISTA}`]: bloqueadas,
+        [`POST ${DISPARO}`]: () => disparo,
+      };
+      for (const nome of ESTADOS) {
+        respostas[`DELETE ${API}/issues/10/labels/${encodeURIComponent(nome)}`] = () => porLabel[nome] ?? { corpo: [] };
+      }
+      return respostas;
+    }
+    const rodar = (opcoes, extra = {}) => rodarScript({
+      script: SCRIPT_DESBLOQUEAR, args: ['10'], env: { ESTEIRA_DESLIGADA: 'false' }, rotas: rotas(opcoes), ...extra,
+    });
+    const apagados = (r) => r.chamadas.filter((c) => c.metodo === 'DELETE').map((c) => c.caminho);
+    const disparados = (r) => r.chamadas.filter((c) => c.metodo === 'POST' && c.caminho === DISPARO).map((c) => c.corpo.inputs.issue);
+    const alertas = (r) => r.stdout.split('\n').filter((l) => l.startsWith('::warning::'));
+    const posicao = (r, metodo, caminho) => r.chamadas.findIndex((c) => c.metodo === metodo && c.caminho === caminho);
+
+    it('tira só esteira:pr-aberto (o tamanho e o tipo ficam), sai 0 e depois desbloqueia a #13', async () => {
+      const r = await rodar();
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(apagados(r), [TIRA_PR_ABERTO]);
+      assert.ok(r.stdout.includes('#10 fechou; tirei esteira:pr-aberto'), r.stdout);
+      assert.deepEqual(alertas(r), []);
+      assert.deepEqual(disparados(r), ['13']);
+      // Contra o GET da lista, e não contra o disparo: sem o await, a limpeza correria junto com o desbloqueio.
+      assert.ok(posicao(r, 'DELETE', TIRA_PR_ABERTO) < posicao(r, 'GET', LISTA),
+        'a limpeza termina antes de procurar as bloqueadas');
+    });
+
+    it('sem nenhuma issue bloqueada (o caso mais comum): o label sai do mesmo jeito, e nada é disparado', async () => {
+      const r = await rodar({ bloqueadas: [] });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(apagados(r), [TIRA_PR_ABERTO]);
+      assert.ok(r.stdout.includes('#10 fechou; tirei esteira:pr-aberto'), r.stdout);
+      assert.ok(r.stdout.includes('#10 fechou; nenhuma issue bloqueada'), r.stdout);
+      assert.deepEqual(alertas(r), []);
+      assert.deepEqual(disparados(r), []);
+    });
+
+    it('quem fechou e como não importam: como not planned, por alguém fora do config ou por um bot, o label sai', async () => {
+      const casos = {
+        'not planned, pela titular': { state_reason: 'not_planned' },
+        'concluída, por alguém fora do config': { closed_by: PESSOA_B },
+        'concluída, por um bot': { closed_by: { login: 'outro-app[bot]', type: 'Bot' } },
+      };
+      for (const [caso, issue] of Object.entries(casos)) {
+        const r = await rodar({ issue });
+        assert.equal(r.status, 0, `${caso}: ${r.stderr}`);
+        assert.deepEqual(apagados(r), [TIRA_PR_ABERTO], caso);
+        assert.ok(r.stdout.includes('#10 fechou; tirei esteira:pr-aberto'), `${caso}: ${r.stdout}`);
+        assert.deepEqual(alertas(r), [], caso);
+        assert.deepEqual(disparados(r), [], `${caso}: só a pessoa do config, fechando como concluída, libera a #13`);
+      }
+    });
+
+    it('DELETE com 404 ou 410 (o label ou a issue já não estão) conta como feito: sai 0, sem warning', async () => {
+      for (const status of [404, 410]) {
+        const r = await rodar({ porLabel: { 'esteira:pr-aberto': erro(status) } });
+        assert.equal(r.status, 0, r.stderr);
+        assert.deepEqual(apagados(r), [TIRA_PR_ABERTO], String(status));
+        assert.deepEqual(alertas(r), [], String(status));
+        assert.ok(r.stdout.includes('#10 fechou; tirei esteira:pr-aberto'), r.stdout);
+        assert.deepEqual(disparados(r), ['13'], String(status));
+      }
+    });
+
+    it('DELETE com 500: warning, sai 0, e a #13 é disparada mesmo assim', async () => {
+      const r = await rodar({ porLabel: { 'esteira:pr-aberto': erro(500) } });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(alertas(r), ['::warning::não consegui tirar esteira:pr-aberto da #10 (500)']);
+      assert.ok(r.stdout.includes('#10 fechou; não consegui tirar o label de estado'), r.stdout);
+      assert.deepEqual(disparados(r), ['13']);
+    });
+
+    it('um DELETE que falha não para o laço: com dois estados, o segundo sai mesmo com o primeiro dando 500', async () => {
+      const r = await rodar({ labels: ['esteira:pausada', 'esteira:pr-aberto'], porLabel: { 'esteira:pausada': erro(500) } });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(apagados(r), [`${API}/issues/10/labels/esteira%3Apausada`, TIRA_PR_ABERTO]);
+      assert.deepEqual(alertas(r), ['::warning::não consegui tirar esteira:pausada da #10 (500)']);
+      assert.ok(r.stdout.includes('#10 fechou; tirei esteira:pr-aberto'), r.stdout);
+    });
+
+    it('o GET da #10 falha na limpeza (500): warning, nenhum DELETE, e o disparo segue', async () => {
+      const r = await rodar({ leitura: (vez) => (vez === 1 ? erro(500) : undefined) });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(apagados(r), []);
+      assert.deepEqual(alertas(r), ['::warning::não consegui ler a #10 (500): não tirei o label de estado']);
+      assert.deepEqual(disparados(r), ['13']);
+    });
+
+    it('a #10 sumiu (404 ou 410: apagada ou transferida): notice, nada a tirar, e a #13 segue bloqueada', async () => {
+      for (const status of [404, 410]) {
+        const r = await rodar({ leitura: () => erro(status) });
+        assert.equal(r.status, 0, r.stderr);
+        assert.deepEqual(apagados(r), [], String(status));
+        assert.deepEqual(r.avisos, ['::notice::a #10 não está mais no repositório (apagada ou transferida): nada a tirar'],
+          String(status));
+        assert.deepEqual(alertas(r), [], String(status));
+        assert.deepEqual(disparados(r), [], `${status}: a dependência que não existe segura a obra`);
+      }
+    });
+
+    it('reaberta (state open, em esteira:pausada): nenhum DELETE', async () => {
+      const r = await rodar({ labels: ['esteira:pausada', 'tamanho:P'], issue: { state: 'open', state_reason: 'reopened' } });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(apagados(r), []);
+      assert.ok(r.stdout.includes('#10 foi reaberta: não tirei nada'), r.stdout);
+      assert.deepEqual(alertas(r), []);
+      assert.deepEqual(disparados(r), [], 'aberta, a #10 segura a #13');
+    });
+
+    it('com esteira:recusada e esteira:proposta, só a proposta sai', async () => {
+      const r = await rodar({ labels: ['esteira:recusada', 'esteira:proposta'] });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(apagados(r), [`${API}/issues/10/labels/esteira%3Aproposta`]);
+      assert.ok(r.stdout.includes('#10 fechou; tirei esteira:proposta'), r.stdout);
+    });
+
+    it('um PR: nada sai', async () => {
+      const r = await rodar({ issue: { pull_request: { url: 'x' } } });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(apagados(r), []);
+      assert.ok(r.stdout.includes('#10 é um PR: não tirei nada'), r.stdout);
+    });
+
+    it('sem config: a limpeza vem antes e acontece, e o passo sai 1 (o desbloqueio precisa do config)', async () => {
+      const r = await rodar({}, { config: false });
+      assert.equal(r.status, 1);
+      assert.deepEqual(apagados(r), [TIRA_PR_ABERTO]);
+      assert.deepEqual(disparados(r), []);
+      assert.ok(r.erros.some((l) => l.includes('falta o .esteira/config.json')), r.stderr);
+    });
+
+    it('o disparo falha (500): sai 1, e o label já tinha saído', async () => {
+      const r = await rodar({ disparo: erro(500) });
+      assert.equal(r.status, 1);
+      assert.deepEqual(apagados(r), [TIRA_PR_ABERTO]);
+      assert.deepEqual(disparados(r), ['13']);
+      assert.ok(posicao(r, 'DELETE', TIRA_PR_ABERTO) < posicao(r, 'GET', LISTA), 'o label saiu antes do desbloqueio');
+    });
   });
 });
 

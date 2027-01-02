@@ -501,7 +501,7 @@ describe('esteira-implementar.yml', () => {
 
   it('quatro jobs, com as permissões do desenho', () => {
     assert.deepEqual([...lista.keys()], ['desbloquear', 'decidir', 'claude', 'concluir']);
-    assert.deepEqual(permissoesDoJob(lista.get('desbloquear')), { contents: 'read', issues: 'read', actions: 'write' });
+    assert.deepEqual(permissoesDoJob(lista.get('desbloquear')), { contents: 'read', issues: 'write', actions: 'write' });
     assert.deepEqual(permissoesDoJob(lista.get('decidir')), { contents: 'read', issues: 'write' });
     assert.deepEqual(permissoesDoJob(lista.get('claude')), { contents: 'read', issues: 'read' });
     assert.deepEqual(permissoesDoJob(lista.get('concluir')),
@@ -523,6 +523,8 @@ describe('esteira-implementar.yml', () => {
   it('o desbloquear baixa a branch padrão e roda o desbloquear.mjs com a issue que fechou e o freio', () => {
     const desbloquear = lista.get('desbloquear');
     assert.deepEqual(idsDosPassos(desbloquear), ['nucleo', null, null, 'desbloquear']);
+    assert.equal(valorNoPasso(passo('desbloquear', 'desbloquear'), 'name'),
+      'Tira o label de estado da issue fechada e acorda as que ficaram livres');
     const checkout = passos(desbloquear).find(ehCheckout);
     assert.equal(valorNoPasso(checkout, 'ref'), '${{ github.event.repository.default_branch }}');
     assert.equal(valorNoPasso(checkout, 'persist-credentials'), 'false');
