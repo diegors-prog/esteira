@@ -203,6 +203,8 @@ teste. Lá, um teste protegido, o canário, roda dentro do isolamento a cada obr
   credencial;
 - escrever no `$RUNNER_TEMP`, no `GITHUB_ENV`, no `GITHUB_OUTPUT` ou em `.esteira/saida/`;
 - usar `sudo`;
+- alterar o `.git/config` ou criar um arquivo em `.git/hooks` (o gancho de envio lê o `.git` fora do isolamento,
+  com o token da App);
 - achar um token no `.git/config`;
 - achar uma credencial pelo formato em arquivos legíveis fora do repositório.
 

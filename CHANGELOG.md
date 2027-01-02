@@ -4,6 +4,30 @@ Cada versão diz o contrato do chamador, o `claude-code-action` que ela usa (e o
 passou antes da tag e o que fazer para chegar nela ("Ação necessária"). As regras de patch e minor estão no
 [CONTRATO.md](CONTRATO.md#versões).
 
+## v0.1.1 — 2027-01-01
+
+- Contrato do chamador: 1
+- claude-code-action: bbf0250 (v1.0.298, Claude Code 2.1.345), o mesmo da v0.1.0
+- Fumaça antes da tag, no repositório de teste, com o canário: triagem, obra, `@claude` no PR, `@claude` na issue e
+  corrigir-ci
+
+### Mudou
+
+- `actions/create-github-app-token` 3.4.0 → 3.5.0, no passo que gera o token da App de envio. A versão nova traz um
+  jeito de autenticar por OIDC, que a esteira não usa: ela segue com a chave da App, e o job não tem a permissão que o
+  OIDC pede.
+
+### Corrigido
+
+- O PR do Dependabot que troca uma action do núcleo passa na CI sem mexer nos testes: o teste confere o formato do
+  pin, e cada action tem um pin só em todo o núcleo.
+- O [SEGURANCA.md](SEGURANCA.md#o-canário) não citava uma conferência que o canário já faz: alterar o `.git/config`
+  ou criar um arquivo em `.git/hooks`.
+
+### Ação necessária
+
+nenhuma (o Dependabot abre o PR com os 5 chamadores; sem ele, troque o SHA e o `# v0.1.1` dos 5 à mão)
+
 ## v0.1.0 — 2026-12-20
 
 - Contrato do chamador: 1
