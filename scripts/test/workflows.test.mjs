@@ -606,7 +606,9 @@ describe('esteira-implementar.yml', () => {
 
   it('B+: o token sai do action fixado, só com Contents de escrita, só neste repositório, e não é revogado no fim do job', () => {
     const app = passo('claude', 'app');
-    assert.equal(valorNoPasso(app, 'uses'), 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0');
+    // O SHA exato não fica aqui: o Dependabot troca o pin dos 3 workflows juntos (o mesmo em todos, no
+    // repositorio.test.mjs), e o PR dele passa na CI sem mexer no teste.
+    assert.match(valorNoPasso(app, 'uses'), /^actions\/create-github-app-token@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
     assert.equal(valorNoPasso(app, 'if'), "steps.isolamento.outputs.pronto == 'true'");
     assert.equal(valorNoPasso(app, 'continue-on-error'), 'true');
     // Sem owner nem repositories: o token vale só para o repositório do job.
