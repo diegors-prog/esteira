@@ -613,9 +613,10 @@ describe('esteira-implementar.yml', () => {
     assert.match(valorNoPasso(app, 'uses'), /^actions\/create-github-app-token@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
     assert.equal(valorNoPasso(app, 'if'), "steps.isolamento.outputs.pronto == 'true'");
     assert.equal(valorNoPasso(app, 'continue-on-error'), 'true');
-    // Sem owner nem repositories: o token vale só para o repositório do job.
+    // Sem owner nem repositories: o token vale só para o repositório do job. O client-id recebe o App ID (o app_id):
+    // o action aceita os dois, e a entrada app-id está obsoleta.
     assert.deepEqual(Object.fromEntries(entradasDoPasso(app)), {
-      'app-id': '${{ needs.decidir.outputs.app_id }}',
+      'client-id': '${{ needs.decidir.outputs.app_id }}',
       'private-key': '${{ secrets.ESTEIRA_APP_PRIVATE_KEY }}',
       'permission-contents': 'write',
       'skip-token-revoke': 'true',

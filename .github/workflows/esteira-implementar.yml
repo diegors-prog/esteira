@@ -235,7 +235,9 @@ jobs:
         continue-on-error: true
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          app-id: ${{ needs.decidir.outputs.app_id }}
+          # O client-id recebe o App ID (o número do app.id do config): o valor vai para o iss do JWT, e o GitHub
+          # aceita ali o client ID ou o App ID. A entrada app-id faz o mesmo, mas está obsoleta e dá um aviso amarelo.
+          client-id: ${{ needs.decidir.outputs.app_id }}
           private-key: ${{ secrets.ESTEIRA_APP_PRIVATE_KEY }}
           permission-contents: write
           skip-token-revoke: true
